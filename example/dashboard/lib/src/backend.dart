@@ -221,6 +221,13 @@ class SupabaseBackend implements Backend {
 String describeError(Object error) => switch (error) {
   PostgrestException(:final message, :final code) =>
     code == null ? message : '$message ($code)',
+  // gotrue's text when this browser has no verifier for the code that came
+  // back: the sign-in started in another browser (a link e-mailed from a
+  // computer and opened on a phone), or the link was used already.
+  AuthException(:final message)
+      when message.startsWith('Code verifier could not be found') =>
+    "This sign-in link can't be used here. Open it in the browser where you "
+        'asked for it, or sign in again.',
   AuthException(:final message) => message,
   _ => '$error',
 };

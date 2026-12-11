@@ -403,6 +403,14 @@ void main() {
       describeError(const AuthException('Invalid login')),
       'Invalid login',
     );
+    expect(
+      describeError(
+        const AuthException(
+          'Code verifier could not be found in local storage.',
+        ),
+      ),
+      startsWith("This sign-in link can't be used here."),
+    );
     expect(describeError(Exception('x')), 'Exception: x');
   });
 }
