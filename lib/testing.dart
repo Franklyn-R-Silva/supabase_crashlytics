@@ -23,21 +23,25 @@ import 'src/core/core.dart';
 /// test, [flush], and read what arrived in [items]:
 ///
 /// ```dart
-/// setUp(() => SharedPreferences.setMockInitialValues({}));
-/// tearDown(SupabaseCrashlytics.dispose);
+/// void main() {
+///   // initialize reads WidgetsBinding.instance; a plain test() has none.
+///   TestWidgetsFlutterBinding.ensureInitialized();
+///   setUp(() => SharedPreferences.setMockInitialValues({}));
+///   tearDown(SupabaseCrashlytics.dispose);
 ///
-/// test('checkout logs a purchase', () async {
-///   final backend = FakeCrashlyticsBackend();
-///   await SupabaseCrashlytics.initialize(backend.client);
+///   test('checkout logs a purchase', () async {
+///     final backend = FakeCrashlyticsBackend();
+///     await SupabaseCrashlytics.initialize(backend.client);
 ///
-///   await checkout(cart);
-///   await backend.flush();
+///     await checkout(cart);
+///     await backend.flush();
 ///
-///   expect(
-///     backend.itemsOfType('event').where((e) => e['name'] == 'purchase'),
-///     hasLength(1),
-///   );
-/// });
+///     expect(
+///       backend.itemsOfType('event').where((e) => e['name'] == 'purchase'),
+///       hasLength(1),
+///     );
+///   });
+/// }
 /// ```
 ///
 /// It answers as `supabase/crashlytics.sql` does for a valid batch: every

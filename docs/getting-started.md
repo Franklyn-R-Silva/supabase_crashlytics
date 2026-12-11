@@ -265,6 +265,7 @@ import 'package:supabase_crashlytics/supabase_crashlytics.dart';
 import 'package:supabase_crashlytics/testing.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized(); // initialize needs a binding
   setUp(() => SharedPreferences.setMockInitialValues({}));
   tearDown(SupabaseCrashlytics.dispose);
 
