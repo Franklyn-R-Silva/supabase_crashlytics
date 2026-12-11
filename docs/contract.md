@@ -279,8 +279,8 @@ Other functions (all `set search_path = ''`):
 |---|---|---|
 | `crashlytics_is_admin()` | authenticated | true when `auth.uid()` is in `crashlytics_admins` |
 | `crashlytics_dash_*(…)` | authenticated, admins only (others get `42501`) | the dashboard's reads and issue status changes (defined in the dashboard section of the SQL file, section 9) |
-| `crashlytics_unsymbolicated(p_build_id text default null, p_limit int default 100)` | service_role | crashes with `obfuscated = true` and no `symbolicated_stack_trace` |
-| `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text)` | service_role | stores the readable trace and moves the crash to the issue of the new fingerprint (created if needed); the old issue's count drops and an issue left with no crashes is deleted |
+| `crashlytics_unsymbolicated(p_build_id text default null, p_limit int default 100, p_after_occurred_at timestamptz default null, p_after_id uuid default null)` | service_role | whole rows of the crashes with `obfuscated = true` and no `symbolicated_stack_trace`, of build `p_build_id` or all, ordered by `(occurred_at, id)`, at most `p_limit`. For the next page pass the `occurred_at` and `id` of the last row, so crashes that cannot be symbolicated do not come back; `p_after_occurred_at` alone starts after every crash at that time |
+| `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text, p_exception_type text default null)` | service_role | stores the readable trace (at most 128 KiB) as `symbolicated_stack_trace`, replaces frames, fingerprint, title and subtitle (at most 200 characters each), and `exception_type` (at most 1024) when given; moves the crash to the issue of the new fingerprint (created if needed), the old issue's count drops and an issue left with no crashes is deleted. Returns the crash's issue id. `22023` for an argument out of these limits, `P0002` for an unknown crash, `40001` (call again) when another call moved it meanwhile |
 | `crashlytics_prune()` | service_role (and pg_cron) | deletes the installs not seen for `retention_days` (with their user properties; one that calls again starts over as new), events, traces, sessions (by `started_at`) and crashes older than that, then issues with no crashes left |
 
 `crashlytics_ingest`, `crashlytics_symbolicate` and `crashlytics_prune` lock
@@ -481,8 +481,11 @@ crash:
 | `signal` on Android | `llvm-symbolizer` (NDK) | unstripped `.so` files, matched by build ID |
 | `signal`/`nsexception` on iOS | `atos` (macOS only) | dSYM bundles, matched by UUID |
 
+It pages through `crashlytics_unsymbolicated` by `(occurred_at, id)`, so a
+crash it cannot symbolicate (debug info missing) is skipped, not read again.
 Then it recomputes frames, fingerprint, title and subtitle with the function
-of section 6 and calls `crashlytics_symbolicate`. An app that sets
+of section 6 and calls `crashlytics_symbolicate`, with the exception type when
+symbolication renamed it (`retrace` on a JVM class). An app that sets
 `inAppPackages` passes the same packages with `--in-app-package` (repeatable),
 so the symbolicated crash groups like the original.
 

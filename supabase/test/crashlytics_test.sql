@@ -1405,6 +1405,82 @@ begin
 end
 $$;
 
+\echo '== crashlytics_unsymbolicated pages by (occurred_at, id), from where the last page ended'
+do $$
+declare
+  v_t timestamptz := now() - interval '1 hour';
+  v_ids uuid[];
+  v_page uuid[];
+  v_last public.crashlytics_crashes;
+  v_seen uuid[] := '{}';
+begin
+  perform test.reset();
+  -- Seven obfuscated crashes, three of them at v_t; 5 is of build b2.
+  perform test.ingest((select jsonb_agg(test.item('crash', jsonb_build_object('id', x.id, 'obfuscated', true, 'build_id', x.b,
+                                                                              'at', test.iso(x.at))))
+                         from (values (md5('1')::uuid, 'b1', v_t), (md5('2')::uuid, 'b1', v_t), (md5('3')::uuid, 'b1', v_t),
+                                      (md5('4')::uuid, 'b1', v_t - interval '1 minute'),
+                                      (md5('5')::uuid, 'b2', v_t + interval '1 minute'),
+                                      (md5('6')::uuid, 'b1', v_t + interval '2 minutes'),
+                                      (md5('7')::uuid, 'b1', v_t + interval '3 minutes')) x(id, b, at)));
+  -- 4, then the three at v_t by id, then 5, 6, 7.
+  v_ids := (select array_agg(c.id order by c.occurred_at, c.id) from public.crashlytics_crashes c);
+
+  perform test.act_as('service_role');
+  loop
+    v_page := (select array_agg(c.id order by c.occurred_at, c.id)
+                 from public.crashlytics_unsymbolicated(null, 2, v_last.occurred_at, v_last.id) c);
+    exit when v_page is null;
+    perform test.expect(cardinality(v_page) <= 2, true, 'a page of at most 2');
+    v_seen := v_seen || v_page;
+    select * into v_last from public.crashlytics_crashes c where c.id = v_page[cardinality(v_page)];
+  end loop;
+  perform test.expect(v_seen, v_ids, 'pages of two: every crash once, in order');
+  perform test.expect((select array_agg(c.id) from public.crashlytics_unsymbolicated(null, 10, v_t, v_ids[2]) c),
+                      v_ids[3:7], 'after the first at v_t');
+  perform test.expect((select array_agg(c.id) from public.crashlytics_unsymbolicated(null, 10, v_t) c),
+                      v_ids[5:7], 'after every crash at v_t');
+  perform test.expect((select array_agg(c.id) from public.crashlytics_unsymbolicated('b1', 10, v_t) c),
+                      v_ids[6:7], 'of build b1, after v_t');
+  perform test.expect((select array_agg(c.id) from public.crashlytics_unsymbolicated(p_limit => 0) c), null, 'a page of 0');
+  perform public.crashlytics_symbolicate(v_ids[3], 'readable', '[]', repeat('a', 64), 'title', null);
+  perform test.expect((select array_agg(c.id) from public.crashlytics_unsymbolicated() c),
+                      v_ids[1:2] || v_ids[4:7], 'without the one symbolicated');
+  perform test.act_as('postgres');
+  perform test.expect(row(to_regprocedure('public.crashlytics_unsymbolicated(text, integer)'),
+                          to_regprocedure('public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text)'))::text,
+                      '(,)', 'the signatures of the first version are gone');
+end
+$$;
+
+\echo '== crashlytics_symbolicate sets exception_type when given, and takes at most 128 KiB of trace'
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object(
+    'id', md5('J')::uuid, 'kind', 'jvm', 'exception_type', 'a.b', 'obfuscated', true))));
+  perform public.crashlytics_symbolicate(md5('J')::uuid, 'readable', '[]', repeat('a', 64), 't', null);
+  perform test.expect((select exception_type from public.crashlytics_crashes), 'a.b', 'no p_exception_type');
+  perform public.crashlytics_symbolicate(md5('J')::uuid, repeat('é', 65536), '[]', repeat('a', 64), 't', null,
+                                         'java.lang.IllegalStateException');
+  perform test.expect((select row(exception_type, octet_length(symbolicated_stack_trace))::text
+                         from public.crashlytics_crashes),
+                      '(java.lang.IllegalStateException,131072)', 'p_exception_type, and 128 KiB of trace');
+  perform public.crashlytics_symbolicate(md5('J')::uuid, 'again', '[]', repeat('a', 64), 't', null);
+  perform test.expect((select exception_type from public.crashlytics_crashes), 'java.lang.IllegalStateException',
+                      'kept when not given again');
+  perform public.crashlytics_symbolicate(md5('J')::uuid, 'again', '[]', repeat('a', 64), 't', null, repeat('E', 1024));
+  perform test.expect((select char_length(exception_type) from public.crashlytics_crashes), 1024, '1024 characters');
+
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                   md5('J')::uuid, repeat('é', 65536) || 'x', '[]', repeat('a', 64), 't'), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null, %L)',
+                                   md5('J')::uuid, 'again', '[]', repeat('a', 64), 't', repeat('E', 1025)), '22023');
+  perform test.expect((select row(char_length(exception_type), symbolicated_stack_trace)::text
+                         from public.crashlytics_crashes), '(1024,again)', 'refused calls change nothing');
+end
+$$;
+
 -- =============================================================================
 -- Retention
 -- =============================================================================
@@ -1674,6 +1750,15 @@ begin
     'admins', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_admins a)))::text, false);
 end
 $$;
+-- What an install of the first version has: the old signatures and index.
+create function public.crashlytics_unsymbolicated(p_build_id text, p_limit integer)
+  returns setof public.crashlytics_crashes language sql as $$ select * from public.crashlytics_crashes limit 0 $$;
+create function public.crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text,
+                                               p_title text, p_subtitle text)
+  returns bigint language sql as $$ select 0::bigint $$;
+drop index public.crashlytics_crashes_unsymbolicated_page_idx;
+create index crashlytics_crashes_unsymbolicated_idx on public.crashlytics_crashes (occurred_at)
+  where obfuscated and symbolicated_stack_trace is null;
 \ir ../crashlytics.sql
 do $$
 begin
@@ -1687,6 +1772,13 @@ begin
     'traces', (select jsonb_agg(to_jsonb(t)) from public.crashlytics_traces t),
     'admins', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_admins a))),
     current_setting('test.before')::jsonb, 'every row after running the script again');
+  perform test.expect(row(to_regprocedure('public.crashlytics_unsymbolicated(text, integer)'),
+                          to_regprocedure('public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text)'),
+                          to_regclass('public.crashlytics_crashes_unsymbolicated_idx'),
+                          to_regclass('public.crashlytics_crashes_unsymbolicated_page_idx'))::text,
+                      '(,,,crashlytics_crashes_unsymbolicated_page_idx)', 'the first version''s signatures and index replaced');
+  perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
+                         and proname like 'crashlytics\_%'), 30::bigint, 'functions after running the script again');
 end
 $$;
 

@@ -143,6 +143,7 @@ create table if not exists public.crashlytics_crashes (
   user_id                  text,
   fatal                    boolean not null,
   kind                     text not null,
+  -- Replaced by crashlytics_symbolicate when it is given one.
   exception_type           text not null,
   message                  text,
   reason                   text,
@@ -170,7 +171,10 @@ create index if not exists crashlytics_crashes_issue_id_occurred_at_idx on publi
 create index if not exists crashlytics_crashes_occurred_at_idx on public.crashlytics_crashes (occurred_at);
 -- For marking a session crashed when its row arrives after its fatal crash.
 create index if not exists crashlytics_crashes_fatal_session_id_idx on public.crashlytics_crashes (session_id) where fatal;
-create index if not exists crashlytics_crashes_unsymbolicated_idx on public.crashlytics_crashes (occurred_at)
+-- crashlytics_unsymbolicated pages through it by (occurred_at, id). The
+-- index of earlier versions had occurred_at alone.
+drop index if exists public.crashlytics_crashes_unsymbolicated_idx;
+create index if not exists crashlytics_crashes_unsymbolicated_page_idx on public.crashlytics_crashes (occurred_at, id)
   where obfuscated and symbolicated_stack_trace is null;
 
 create table if not exists public.crashlytics_traces (
@@ -758,29 +762,46 @@ $$;
 -- Symbolication
 -- =============================================================================
 
--- The crashes whose frames have no symbols yet, oldest first, of one build
--- (build_id) or of all. For the symbolize command, with the service role key.
-create or replace function public.crashlytics_unsymbolicated(p_build_id text default null, p_limit integer default 100)
+-- The signatures of earlier versions, without paging and without
+-- p_exception_type: replaced, not overloaded.
+drop function if exists public.crashlytics_unsymbolicated(text, integer);
+drop function if exists public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text);
+
+-- The crashes whose frames have no symbols yet, of one build (build_id) or of
+-- all, ordered by (occurred_at, id). For the symbolize command, with the
+-- service role key. Pages: pass the occurred_at and id of the last crash of a
+-- page to get the crashes after it, so a crash that cannot be symbolicated
+-- does not come back on every page. p_after_occurred_at alone is after every
+-- crash at that time.
+create or replace function public.crashlytics_unsymbolicated(p_build_id text default null, p_limit integer default 100,
+                                                             p_after_occurred_at timestamptz default null,
+                                                             p_after_id uuid default null)
 returns setof public.crashlytics_crashes
 language sql
 stable
 set search_path = ''
 as $$
+  -- crashlytics_crashes_unsymbolicated_page_idx, from the cursor on. coalesce,
+  -- not an or: a row comparison the index can start from.
   select c.*
     from public.crashlytics_crashes c
    where c.obfuscated and c.symbolicated_stack_trace is null
+     and (c.occurred_at, c.id) > (coalesce(p_after_occurred_at, '-infinity'),
+                                  coalesce(p_after_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff'))
      and (p_build_id is null or c.build_id = p_build_id)
    order by c.occurred_at, c.id
    limit p_limit
 $$;
 
--- Stores the readable trace of a crash with its frames, fingerprint, title
--- and subtitle recomputed from it, and moves the crash to the issue of that
--- fingerprint, made if new. The old issue counts one crash less and is
--- deleted when it has none left. Returns the crash's issue. Running it again
--- with the same arguments changes nothing more.
+-- Stores the readable trace of a crash (at most 128 KiB) with its frames,
+-- fingerprint, title and subtitle recomputed from it, and its exception_type
+-- when p_exception_type is given (retrace renames a class), and moves the
+-- crash to the issue of that fingerprint, made if new. The old issue counts
+-- one crash less and is deleted when it has none left. Returns the crash's
+-- issue. Running it again with the same arguments changes nothing more.
 create or replace function public.crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb,
-                                                          p_fingerprint text, p_title text, p_subtitle text)
+                                                          p_fingerprint text, p_title text, p_subtitle text,
+                                                          p_exception_type text default null)
 returns bigint
 language plpgsql
 security definer
@@ -794,6 +815,8 @@ declare
 begin
   if p_stack_trace is null then
     raise exception 'crashlytics: no stack_trace' using errcode = '22023';
+  elsif octet_length(p_stack_trace) > 131072 then
+    raise exception 'crashlytics: stack_trace larger than 128 KiB' using errcode = '22023';
   elsif jsonb_typeof(p_frames) is distinct from 'array' or not public.crashlytics_frames_ok(p_frames) then
     raise exception 'crashlytics: invalid frames' using errcode = '22023';
   elsif p_fingerprint is null or p_fingerprint !~ '^[0-9a-f]{64}$' then
@@ -804,6 +827,8 @@ begin
     raise exception 'crashlytics: title longer than 200 characters' using errcode = '22023';
   elsif char_length(p_subtitle) > 200 then
     raise exception 'crashlytics: subtitle longer than 200 characters' using errcode = '22023';
+  elsif char_length(p_exception_type) > 1024 then
+    raise exception 'crashlytics: exception_type longer than 1024 characters' using errcode = '22023';
   end if;
 
   select * into v_crash from public.crashlytics_crashes c where c.id = p_crash_id;
@@ -839,7 +864,8 @@ begin
 
   update public.crashlytics_crashes c
      set issue_id = v_issue, symbolicated_stack_trace = p_stack_trace, frames = p_frames,
-         fingerprint = p_fingerprint, title = p_title, subtitle = p_subtitle
+         fingerprint = p_fingerprint, title = p_title, subtitle = p_subtitle,
+         exception_type = coalesce(p_exception_type, c.exception_type)
    where c.id = p_crash_id;
 
   if v_issue <> v_crash.issue_id then
@@ -933,16 +959,16 @@ revoke all on function
   public.crashlytics_auth_uid(),
   public.crashlytics_ingest(jsonb),
   public.crashlytics_is_admin(),
-  public.crashlytics_unsymbolicated(text, integer),
-  public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text),
+  public.crashlytics_unsymbolicated(text, integer, timestamptz, uuid),
+  public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text, text),
   public.crashlytics_prune()
   from public, anon, authenticated, service_role;
 
 grant execute on function public.crashlytics_ingest(jsonb) to anon, authenticated;
 grant execute on function public.crashlytics_is_admin() to authenticated;
 grant execute on function
-  public.crashlytics_unsymbolicated(text, integer),
-  public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text),
+  public.crashlytics_unsymbolicated(text, integer, timestamptz, uuid),
+  public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text, text),
   public.crashlytics_prune()
   to service_role;
 
