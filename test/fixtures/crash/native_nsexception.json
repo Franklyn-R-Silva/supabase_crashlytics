@@ -1,0 +1,115 @@
+{
+  "v": 1,
+  "id": "e1d2c3b4-a5f6-4789-8abc-def012345678",
+  "kind": "nsexception",
+  "fatal": true,
+  "at_ms": 1765460400789,
+  "exception_type": "NSInvalidArgumentException",
+  "message": "*** -[__NSArrayM insertObject:atIndex:]: object cannot be nil",
+  "thread": "main",
+  "stack_trace": "0   CoreFoundation                  0x1a2b3c4d50 __exceptionPreprocess\n1   libobjc.A.dylib                 0x1a1f2e3d40 objc_exception_throw\n2   CoreFoundation                  0x1a2b3b9f10 -[__NSArrayM insertObject:atIndex:]\n3   Runner                          0x1002a4f3c 0x24f3c\n4   App                             0x1058c2d1c 0x2a7d1c\n5   Flutter                         0x106f13a88 0x5f13a8\n6   libdyld.dylib                   0x1a0c1d2e3c start",
+  "frames": [
+    {
+      "module": "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+      "address": "0x1a2b3c4d50",
+      "offset": "0xa4d50",
+      "symbol": "__exceptionPreprocess",
+      "file": null,
+      "line": null
+    },
+    {
+      "module": "/usr/lib/libobjc.A.dylib",
+      "address": "0x1a1f2e3d40",
+      "offset": "0x1bd40",
+      "symbol": "objc_exception_throw",
+      "file": null,
+      "line": null
+    },
+    {
+      "module": "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+      "address": "0x1a2b3b9f10",
+      "offset": "0x21f10",
+      "symbol": "-[__NSArrayM insertObject:atIndex:]",
+      "file": null,
+      "line": null
+    },
+    {
+      "module": "/private/var/containers/Bundle/Application/5B2C7D1E-8F3A-4E6B-9C0D-1A2B3C4D5E6F/Runner.app/Runner",
+      "address": "0x1002a4f3c",
+      "offset": "0x24f3c",
+      "symbol": null,
+      "file": null,
+      "line": null
+    },
+    {
+      "module": "/private/var/containers/Bundle/Application/5B2C7D1E-8F3A-4E6B-9C0D-1A2B3C4D5E6F/Runner.app/Frameworks/App.framework/App",
+      "address": "0x1058c2d1c",
+      "offset": "0x2a7d1c",
+      "symbol": null,
+      "file": null,
+      "line": null
+    },
+    {
+      "module": "/private/var/containers/Bundle/Application/5B2C7D1E-8F3A-4E6B-9C0D-1A2B3C4D5E6F/Runner.app/Frameworks/Flutter.framework/Flutter",
+      "address": "0x106f13a88",
+      "offset": "0x5f13a8",
+      "symbol": null,
+      "file": null,
+      "line": null
+    },
+    {
+      "module": "/usr/lib/system/libdyld.dylib",
+      "address": "0x1a0c1d2e3c",
+      "offset": "0x1e3c",
+      "symbol": "start",
+      "file": null,
+      "line": null
+    }
+  ],
+  "images": [
+    {
+      "name": "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+      "base": "0x1a2b398000",
+      "build_id": "0ae1b2c3d4e5f60718293a4b5c6d7e8f"
+    },
+    {
+      "name": "/usr/lib/libobjc.A.dylib",
+      "base": "0x1a1f2c2000",
+      "build_id": "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+    },
+    {
+      "name": "/private/var/containers/Bundle/Application/5B2C7D1E-8F3A-4E6B-9C0D-1A2B3C4D5E6F/Runner.app/Runner",
+      "base": "0x100280000",
+      "build_id": "4c6e8a0b2d4f46a8b0c2e4f6a8b0c2d4"
+    },
+    {
+      "name": "/private/var/containers/Bundle/Application/5B2C7D1E-8F3A-4E6B-9C0D-1A2B3C4D5E6F/Runner.app/Frameworks/App.framework/App",
+      "base": "0x10561a000",
+      "build_id": "7d8a1f3c9b2e44c1a06f5e3b2d9c8a71"
+    },
+    {
+      "name": "/private/var/containers/Bundle/Application/5B2C7D1E-8F3A-4E6B-9C0D-1A2B3C4D5E6F/Runner.app/Frameworks/Flutter.framework/Flutter",
+      "base": "0x106920000",
+      "build_id": "3b5d7f91a3c5e7f9b1d3f5a7c9e1b3d5"
+    },
+    {
+      "name": "/usr/lib/system/libdyld.dylib",
+      "base": "0x1a0c1d1000",
+      "build_id": "6a7b8c9d0e1f42a3b4c5d6e7f8091a2b"
+    }
+  ],
+  "metadata": {
+    "install_id": "8f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+    "session_id": "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+    "user_id": "u-42",
+    "keys": {
+      "screen": "checkout"
+    },
+    "logs": [],
+    "app": {
+      "version": "1.4.0",
+      "build": "37",
+      "package": "com.example.shop"
+    }
+  }
+}

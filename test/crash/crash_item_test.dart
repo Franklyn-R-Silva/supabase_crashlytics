@@ -1,0 +1,85 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_crashlytics/src/crash/crash_item.dart';
+
+void main() {
+  group('cutUtf8', () {
+    test('keeps a text that fits', () {
+      expect(cutUtf8('abc', 3), 'abc');
+      expect(cutUtf8('é' * 10, 20), 'é' * 10);
+    });
+
+    test('cuts on bytes, never inside a character', () {
+      expect(cutUtf8('a' * 10, 4), 'aaaa');
+      expect(cutUtf8('é' * 10, 5), 'éé');
+      expect(cutUtf8('€' * 10, 7), '€€');
+      expect(cutUtf8('😀' * 10, 7), '😀');
+      final cut = cutUtf8('a${'😀' * 2000}', 4096);
+      expect(utf8.encode(cut), hasLength(4093));
+      expect(cut.runes.last, 0x1f600);
+    });
+  });
+
+  test('crashKeys keeps what the contract allows', () {
+    expect(
+      crashKeys({
+        'text': 'x' * 2000,
+        'int': 3,
+        'double': 1.5,
+        'bool': true,
+        'null': null,
+        'list': const [1],
+        'map': const {'a': 1},
+        'nan': double.nan,
+        'infinite': double.infinity,
+        'k' * 64: 'longest key',
+        'k' * 65: 'too long',
+      }),
+      {
+        'text': 'x' * 1024,
+        'int': 3,
+        'double': 1.5,
+        'bool': true,
+        'k' * 64: 'longest key',
+      },
+    );
+  });
+
+  test('crashLogs keeps the last valid entries, cut', () {
+    expect(
+      crashLogs([
+        {'at': '2025-12-11T13:19:58Z', 'message': 'kept'},
+        {'at': '2025-12-11T13:19:58', 'message': 'no offset'},
+        {'at': 'yesterday', 'message': 'not a time'},
+        {'message': 'no at'},
+        {'at': '2025-12-11T13:19:58.123456-03:00', 'message': 3},
+        'not a map',
+        {'at': '2025-12-11T13:19:58.123456-03:00', 'message': 'y' * 2000},
+      ]),
+      [
+        {'at': '2025-12-11T13:19:58Z', 'message': 'kept'},
+        {'at': '2025-12-11T13:19:58.123456-03:00', 'message': 'y' * 1024},
+      ],
+    );
+  });
+
+  test('crashFields marks the frames and computes the fingerprint', () {
+    final fields = crashFields(
+      kind: 'dart',
+      fatal: false,
+      exceptionType: 'StateError',
+      message: 'Bad state: No element',
+      reason: 'r' * 5000,
+    );
+    expect(fields['reason'], 'r' * 4096);
+    expect(fields['frames'], isEmpty);
+    expect(fields['title'], 'StateError');
+    expect(fields['subtitle'], 'StateError: Bad state: No element');
+    expect(fields['fingerprint'], matches(RegExp(r'^[0-9a-f]{64}$')));
+    expect(fields['keys'], isEmpty);
+    expect(fields['logs'], isEmpty);
+    expect(fields['app'], isNull);
+    expect(fields['obfuscated'], false);
+  });
+}

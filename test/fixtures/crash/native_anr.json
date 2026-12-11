@@ -1,0 +1,90 @@
+{
+  "v": 1,
+  "id": "c41d9e7a-0f3b-4a52-8d6e-1b2c3d4e5f60",
+  "kind": "anr",
+  "fatal": true,
+  "at_ms": 1765459800456,
+  "exception_type": "ANR",
+  "message": "Input dispatching timed out (com.example.shop/.MainActivity, 5001ms)",
+  "thread": "main",
+  "stack_trace": "\"main\" prio=5 tid=1 Sleeping\n\tat java.lang.Thread.sleep(Native Method)\n\tat java.lang.Thread.sleep(Thread.java:450)\n\tat com.example.shop.CartRepository.loadBlocking(CartRepository.kt:88)\n\tat com.example.shop.MainActivity.onResume(MainActivity.kt:31)\n\tat android.app.Instrumentation.callActivityOnResume(Instrumentation.java:1531)\n\tat android.app.Activity.performResume(Activity.java:9054)\n\tat android.os.Looper.loop(Looper.java:317)\n\tat android.app.ActivityThread.main(ActivityThread.java:8705)",
+  "frames": [
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "java.lang.Thread.sleep",
+      "file": null,
+      "line": null
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "java.lang.Thread.sleep",
+      "file": "Thread.java",
+      "line": 450
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "com.example.shop.CartRepository.loadBlocking",
+      "file": "CartRepository.kt",
+      "line": 88
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "com.example.shop.MainActivity.onResume",
+      "file": "MainActivity.kt",
+      "line": 31
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "android.app.Instrumentation.callActivityOnResume",
+      "file": "Instrumentation.java",
+      "line": 1531
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "android.app.Activity.performResume",
+      "file": "Activity.java",
+      "line": 9054
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "android.os.Looper.loop",
+      "file": "Looper.java",
+      "line": 317
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "android.app.ActivityThread.main",
+      "file": "ActivityThread.java",
+      "line": 8705
+    }
+  ],
+  "images": [],
+  "metadata": {
+    "install_id": "8f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+    "session_id": "0b7e6f52-2c1d-4a8b-9e3f-5d6c7b8a9f01",
+    "user_id": null,
+    "keys": {},
+    "logs": [],
+    "app": {
+      "version": "1.4.0",
+      "build": "37",
+      "package": "com.example.shop"
+    }
+  }
+}
