@@ -292,8 +292,8 @@ platforms the Dart side skips every call).
 |---|---|---|
 | `initialize` | `{"reports_dir_name": "supabase_crashlytics"}` | `{"os_version", "model", "manufacturer"}`, after installing the JVM/NSException handler, the signal handler and (Android 11+) reading the ANRs since the last launch into reports |
 | `setMetadata` | `{"install_id", "session_id", "user_id", "keys", "logs", "app": {"version", "build", "package"}}` | `null`; replaces the copy the native handlers write into reports |
-| `pendingReports` | none | list of report JSON strings (section 5.1), oldest first |
-| `deleteReports` | `{"ids": [...]}` | `null` |
+| `pendingReports` | none | list of `{"id": "<file name without .json>", "json": "<file content>"}`, oldest first, so a report that is not valid JSON can still be deleted |
+| `deleteReports` | `{"ids": [...]}` | `null`; ids that are not UUIDs are ignored, so no path can be built from them |
 | `crash` | `{"kind": "jvm" \| "nsexception" \| "signal" \| "anr"}` | never returns for a crash; for `anr`, blocks the main thread for 10 s. Test helper for the example app and the e2e tests |
 
 The Dart side calls `setMetadata` after `initialize` and then at most every
@@ -317,14 +317,20 @@ never read. Files older than 30 days are deleted at `initialize`.
   "message": "SEGV_MAPERR at 0x0000000000000010",
   "thread": "main",
   "stack_trace": "text, one frame per line",
-  "frames": [ { "module": "libapp.so", "address": "0x7a3c1e26d7",
-                "offset": "0x1e26d7", "symbol": null, "file": null,
-                "line": null } ],
-  "images": [ { "name": "libapp.so", "base": "0x7a3c000000",
-                "build_id": "c0ffee…" } ],
+  "frames": [ { "module": "/data/app/~~x==/com.example-y==/lib/arm64/libapp.so",
+                "address": "0x7a3c1e26d7", "offset": "0x1e26d7",
+                "symbol": null, "file": null, "line": null } ],
+  "images": [ { "name": "/data/app/~~x==/com.example-y==/lib/arm64/libapp.so",
+                "base": "0x7a3c000000", "build_id": "c0ffee…" } ],
   "metadata": { …the last setMetadata payload… }
 }
 ```
+
+- `module` and `images[].name` are the full path the loader reports
+  (`dl_iterate_phdr`, dyld), so section 6 can tell the app's code from the
+  system's. Fingerprints and titles use only the file name, which is the same
+  on every install. Addresses, offsets and bases are `0x` plus lowercase hex
+  without padding; `build_id` is lowercase hex (Mach-O UUIDs without dashes).
 
 - `kind`/`exception_type`: `jvm` with the exception class; `nsexception`
   with the exception name; `signal` with `SIGSEGV`, `SIGBUS`, `SIGABRT`,
@@ -333,13 +339,20 @@ never read. Files older than 30 days are deleted at `initialize`.
   frame can be symbolicated later; empty for `jvm` and `anr`.
 - The Dart side turns a report into a `crash` item: `id`, `kind`, `fatal`,
   `at` from `at_ms`, `user_id`/`session_id`/`keys`/`logs`/`app` from
-  `metadata`, `obfuscated = true` for `signal` frames without symbols, and
-  `build_id` of the module of the first in-app frame.
+  `metadata`, and `build_id` of the module of the first in-app frame.
+  `obfuscated` is true when any native frame has no symbol, and for `jvm` and
+  `anr` reports read by a release build (R8 may have renamed the classes;
+  `retrace` leaves readable names as they are). Native reports are not
+  truncated on the device: the Dart side applies the limits of section 2.2.
+- After an uncaught NSException, the iOS handler restores the previous
+  SIGABRT action before chaining, so the `abort()` that follows does not
+  produce a second report.
 
 ### 5.2 C signal handler (`src/`)
 
-Shared by Android (CMake) and iOS (a forwarder file in `ios/Classes` that
-`#include`s the source, as the Flutter FFI plugin template does).
+Shared by Android (CMake) and iOS (a separate C target of the Swift package,
+whose forwarder files `#include` the sources, as the Flutter FFI plugin
+template does).
 
 ```c
 // src/sbc_crash.h
@@ -360,6 +373,10 @@ void sbc_refresh_images(void);                // re-snapshots loaded modules
   system crash report (tombstone, iOS crash log) still happens.
 - A second signal while the handler runs goes straight to the previous
   handler.
+- The module table holds at least 1024 images (an iOS process has several
+  hundred dyld images) with paths of up to 511 bytes; the metadata buffer holds
+  at least 256 KiB, which fits the largest payload the limits of section 2.2
+  allow, and is never cut in the middle of a JSON value.
 
 ## 6. Fingerprint
 
@@ -370,9 +387,11 @@ symbolication.
 1. Frames are marked `in_app`: Dart frames whose package is the app's own
    package (from `CrashlyticsOptions.inAppPackages`, default the root package
    of the app's first frame that is not `dart:` or `package:flutter`); native
-   frames whose module is not a system library (`/system/`, `/apex/`,
-   `/usr/lib/`, `libsystem_`, `libdyld`, `libc.so`, `libart.so`) and is not
-   `libflutter.so`/`Flutter`.
+   frames whose module path is inside the app (Android: starts with `/data/`
+   or `/mnt/expand/`; Apple: contains `.app/`) and whose file name is not
+   `libflutter.so` or `Flutter`; JVM and ANR frames whose class name starts
+   with the app's package (`app.package`) or with an `inAppPackages` entry
+   followed by a dot.
 2. Significant frames: the first 5 `in_app` frames; if there are none, the
    first 5 frames.
 3. Frame key: Dart `file#symbol` (no line, no column); native with a symbol
@@ -412,7 +431,9 @@ crash:
 | `signal`/`nsexception` on iOS | `atos` (macOS only) | dSYM bundles, matched by UUID |
 
 Then it recomputes frames, fingerprint, title and subtitle with the function
-of section 6 and calls `crashlytics_symbolicate`.
+of section 6 and calls `crashlytics_symbolicate`. An app that sets
+`inAppPackages` passes the same packages with `--in-app-package` (repeatable),
+so the symbolicated crash groups like the original.
 
 ## 9. Dashboard
 
