@@ -26,6 +26,8 @@ flutter:
   # The font's license ships with it.
   assets:
     - fonts/OFL.txt
+    # The brand mark (BrandMark), rendered from web/favicon.svg.
+    - web/icons/Icon-192.png
   fonts:
     - family: IBM Plex Mono
       fonts:
