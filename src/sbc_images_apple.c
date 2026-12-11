@@ -1,6 +1,7 @@
 /*
- * The Apple side of the module table (sbc_images.h): dyld's loaded images,
- * with the Mach-O LC_UUID as their build ID. Runs off the signal path only.
+ * The Apple side of the module table (sbc_images.h): dyld's loaded images by
+ * full path, with the Mach-O LC_UUID as their build ID. Runs off the signal
+ * path only.
  *
  * Images loaded after the last snapshot are picked up by the next
  * sbc_refresh_images(), which the Swift side calls on every setMetadata.
@@ -60,12 +61,11 @@ static int sbc_macho_read(const struct mach_header *header, uint8_t uuid[16],
   return found;
 }
 
-/* Writes the JSON-escaped base name of `path` into out[cap]. A name that does
-   not fit is cut at a character boundary, so the report stays valid UTF-8. */
-static void sbc_json_basename(const char *path, char *out, size_t cap) {
-  const char *slash = strrchr(path, '/');
-  const unsigned char *p =
-      (const unsigned char *)(slash != NULL ? slash + 1 : path);
+/* Writes `text` JSON-escaped into out[cap]. Text that does not fit is cut
+   before an escape or a multibyte character, so the report stays valid JSON
+   and valid UTF-8. */
+static void sbc_json_escape(const char *text, char *out, size_t cap) {
+  const unsigned char *p = (const unsigned char *)text;
   size_t n = 0;
 
   for (; *p != '\0'; p++) {
@@ -124,7 +124,7 @@ int sbc_images_snapshot(sbc_image *out, int max) {
       image->build_id[32] = '\0';
     }
     image->end = image->base + (uintptr_t)text_size;
-    sbc_json_basename(path, image->name_json, sizeof image->name_json);
+    sbc_json_escape(path, image->name_json, sizeof image->name_json);
     n++;
   }
   return n;

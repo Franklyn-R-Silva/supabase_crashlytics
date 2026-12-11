@@ -49,19 +49,28 @@ struct ReportStore {
       at: temporary, to: directory.appendingPathComponent("\(id).json"))
   }
 
-  /// The report JSON strings, oldest first.
-  func pending() -> [String] {
+  /// The reports, oldest first, as `["id": <file name without .json>, "json":
+  /// <content>]`. Content that is not valid UTF-8 is listed too, decoded with
+  /// replacement characters, so the Dart side can still delete it by id.
+  func pending() -> [[String: String]] {
     let reports: [(url: URL, date: Date)] = files()
       .filter { $0.pathExtension == "json" }
       .map { url in (url: url, date: modified(url) ?? Date.distantPast) }
     return reports
       .sorted { $0.date < $1.date }
-      .compactMap { try? String(contentsOf: $0.url, encoding: .utf8) }
+      .compactMap { report -> [String: String]? in
+        guard let data = try? Data(contentsOf: report.url) else { return nil }
+        return [
+          "id": report.url.deletingPathExtension().lastPathComponent,
+          "json": String(decoding: data, as: UTF8.self),
+        ]
+      }
   }
 
-  /// Deletes the reports with these ids; unknown ids are ignored.
+  /// Deletes the reports with these ids. Ids that are not UUIDs are ignored, so
+  /// only a UUID from the method channel ever becomes part of a path.
   func delete(ids: [String]) {
-    for id in ids where !id.contains("/") {
+    for id in ids where UUID(uuidString: id) != nil {
       try? FileManager.default.removeItem(at: directory.appendingPathComponent("\(id).json"))
     }
   }

@@ -82,7 +82,9 @@ enum ExceptionHandler {
         continue
       }
       let base = UInt(bitPattern: header)
-      let module = (String(cString: path) as NSString).lastPathComponent
+      // The full path, as in the signal handler's images: the Dart side marks
+      // frames in-app by path.
+      let module = String(cString: path)
       frames.append([
         "module": module, "address": hex(address), "offset": hex(address &- base),
         "symbol": none, "file": none, "line": none,

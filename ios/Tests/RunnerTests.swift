@@ -34,10 +34,11 @@ class ReportStoreTests: XCTestCase {
   }
 
   func testWriteLeavesOnlyTheJsonFile() throws {
-    try reports().write(id: "a", json: Data("{\"id\":\"a\"}".utf8))
+    let id = UUID().uuidString.lowercased()
+    try reports().write(id: id, json: Data("{}".utf8))
 
-    XCTAssertEqual(try files(), ["a.json"])
-    XCTAssertEqual(try reports().pending(), ["{\"id\":\"a\"}"])
+    XCTAssertEqual(try files(), ["\(id).json"])
+    XCTAssertEqual(try reports().pending(), [["id": id, "json": "{}"]])
   }
 
   func testPendingIsOldestFirstAndSkipsHalfWrittenFiles() throws {
@@ -47,16 +48,33 @@ class ReportStoreTests: XCTestCase {
     try touch("old.json", daysAgo: 2)
     try touch("half.tmp", daysAgo: 3)
 
-    XCTAssertEqual(try reports().pending(), ["\"old\"", "\"new\""])
+    XCTAssertEqual(
+      try reports().pending(),
+      [["id": "old", "json": "\"old\""], ["id": "new", "json": "\"new\""]])
   }
 
-  func testDeleteRemovesOnlyTheGivenIds() throws {
-    try reports().write(id: "a", json: Data("\"a\"".utf8))
-    try reports().write(id: "b", json: Data("\"b\"".utf8))
+  func testPendingListsAReportThatIsNotUtf8SoItCanBeDeleted() throws {
+    let id = UUID().uuidString.lowercased()
+    try reports().write(id: id, json: Data([0x7b, 0xff, 0xfe]))
 
-    try reports().delete(ids: ["a", "missing", "../reports/b"])
+    let pending = try reports().pending()
+    XCTAssertEqual(pending.count, 1)
+    XCTAssertEqual(pending.first?["id"], id)
+    XCTAssertEqual(pending.first?["json"]?.hasPrefix("{"), true)
 
-    XCTAssertEqual(try files(), ["b.json"])
+    try reports().delete(ids: [id])
+    XCTAssertEqual(try files(), [])
+  }
+
+  func testDeleteRemovesOnlyTheGivenUuids() throws {
+    let a = UUID().uuidString.lowercased()
+    let b = UUID().uuidString.lowercased()
+    try reports().write(id: a, json: Data("\"a\"".utf8))
+    try reports().write(id: b, json: Data("\"b\"".utf8))
+
+    try reports().delete(ids: [a, UUID().uuidString, "../reports/\(b)", "\(b).json", ""])
+
+    XCTAssertEqual(try files(), ["\(b).json"])
   }
 
   func testDeletesFilesOlderThanThirtyDays() throws {
@@ -126,8 +144,11 @@ class ExceptionHandlerTests: XCTestCase {
   private func onlyReport() throws -> [String: Any] {
     let pending = try XCTUnwrap(store).pending()
     XCTAssertEqual(pending.count, 1)
-    let json = try XCTUnwrap(pending.first)
-    return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+    let json = try XCTUnwrap(pending.first?["json"])
+    let report = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+    XCTAssertEqual(report["id"] as? String, pending.first?["id"])
+    return report
   }
 
   func testWritesTheReportOfAnException() throws {
@@ -155,12 +176,14 @@ class ExceptionHandlerTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(at, before - 1)
     XCTAssertLessThanOrEqual(at, Int64(Date().timeIntervalSince1970 * 1000) + 1)
 
-    let module = try XCTUnwrap(
+    let executable = try XCTUnwrap(
       Bundle(for: ExceptionHandlerTests.self).executableURL?.lastPathComponent)
     let base = StackException.frameAddress - 0x10
     let frames = try XCTUnwrap(report["frames"] as? [[String: Any]])
     XCTAssertEqual(frames.count, 2)
-    XCTAssertEqual(frames.first?["module"] as? String, module)
+    // The full path dyld reports for this test bundle.
+    let module = try XCTUnwrap(frames.first?["module"] as? String)
+    XCTAssertTrue(module.hasPrefix("/") && module.hasSuffix("/\(executable)"), module)
     XCTAssertEqual(
       frames.first?["address"] as? String, "0x" + String(StackException.frameAddress, radix: 16))
     XCTAssertEqual(frames.first?["offset"] as? String, "0x10")

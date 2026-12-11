@@ -1,8 +1,9 @@
 /*
  * Tests of src/sbc_images_apple.c, run on the macOS host, whose dyld is the
  * same as iOS's:
- *   clang -std=c11 -Wall -Wextra -Werror -o images_test ios/Tests/sbc_images_apple_test.c
- *   ./images_test
+ *   clang -std=c11 -Wall -Wextra -Werror -o "$TMPDIR/images_test" ios/Tests/sbc_images_apple_test.c
+ *   "$TMPDIR/images_test"
+ * Run it by absolute path: that is the path dyld reports for it.
  * The source is included to reach its static helpers.
  */
 #include "../../src/sbc_images_apple.c"
@@ -67,32 +68,30 @@ static void test_macho_read(void) {
   CHECK(sbc_macho_uuid(NULL, uuid) == 0);
 }
 
-static void test_json_basename(void) {
-  char out[256];
+static void test_json_escape(void) {
+  char out[512];
 
-  sbc_json_basename("/usr/lib/libobjc.A.dylib", out, sizeof out);
-  CHECK(strcmp(out, "libobjc.A.dylib") == 0);
-  sbc_json_basename("App", out, sizeof out);
-  CHECK(strcmp(out, "App") == 0);
-  sbc_json_basename("/x/a\"b\\c\x01", out, sizeof out);
-  CHECK(strcmp(out, "a\\\"b\\\\c\\u0001") == 0);
+  sbc_json_escape("/usr/lib/libobjc.A.dylib", out, sizeof out);
+  CHECK(strcmp(out, "/usr/lib/libobjc.A.dylib") == 0);
+  sbc_json_escape("/x/a\"b\\c\x01", out, sizeof out);
+  CHECK(strcmp(out, "/x/a\\\"b\\\\c\\u0001") == 0);
 
   /* Cut before an escape that does not fit, and never inside one. */
-  sbc_json_basename("/x/ab\"", out, 4);
-  CHECK(strcmp(out, "ab") == 0);
+  sbc_json_escape("/ab\"", out, 5);
+  CHECK(strcmp(out, "/ab") == 0);
   /* Cut before a multibyte character that does not fit, not inside it. */
-  sbc_json_basename("/x/a\xc3\xa9", out, 3);
-  CHECK(strcmp(out, "a") == 0);
-  sbc_json_basename("/x/a\xc3\xa9", out, 4);
-  CHECK(strcmp(out, "a\xc3\xa9") == 0);
+  sbc_json_escape("/a\xc3\xa9", out, 4);
+  CHECK(strcmp(out, "/a") == 0);
+  sbc_json_escape("/a\xc3\xa9", out, 5);
+  CHECK(strcmp(out, "/a\xc3\xa9") == 0);
 }
 
 static void test_snapshot(const char *argv0) {
-  static sbc_image images[4096];
+  static sbc_image images[1024];
   uintptr_t code = (uintptr_t)&test_snapshot;
   const char *slash = strrchr(argv0, '/');
   const char *name = slash != NULL ? slash + 1 : argv0;
-  int count = sbc_images_snapshot(images, 4096);
+  int count = sbc_images_snapshot(images, 1024);
   int found = 0;
   int i;
 
@@ -105,8 +104,13 @@ static void test_snapshot(const char *argv0) {
       uint8_t uuid[16];
       char hex[33];
       int j;
+      size_t length = strlen(images[i].name_json);
       found++;
-      CHECK(strcmp(images[i].name_json, name) == 0);
+      /* The full path dyld reports, which ends with the executable's name. */
+      CHECK(images[i].name_json[0] == '/');
+      CHECK(length > strlen(name) &&
+            strcmp(images[i].name_json + length - strlen(name), name) == 0 &&
+            images[i].name_json[length - strlen(name) - 1] == '/');
       CHECK(sbc_macho_uuid((const void *)images[i].base, uuid) == 1);
       for (j = 0; j < 16; j++) snprintf(hex + 2 * j, 3, "%02x", uuid[j]);
       CHECK(strcmp(images[i].build_id, hex) == 0);
@@ -121,7 +125,7 @@ static void test_snapshot(const char *argv0) {
 int main(int argc, char **argv) {
   (void)argc;
   test_macho_read();
-  test_json_basename();
+  test_json_escape();
   test_snapshot(argv[0]);
   if (failures == 0) printf("sbc_images_apple: all tests passed\n");
   return failures == 0 ? 0 : 1;
