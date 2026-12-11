@@ -389,7 +389,9 @@ symbolication.
    of the app's first frame that is not `dart:` or `package:flutter`); native
    frames whose module path is inside the app (Android: starts with `/data/`
    or `/mnt/expand/`; Apple: contains `.app/`) and whose file name is not
-   `libflutter.so` or `Flutter`; JVM and ANR frames whose class name starts
+   `libflutter.so` or `Flutter`; frames of the non-symbolic Dart format
+   (module exactly `libapp.so` or `App`, without a path: the app's AOT
+   snapshot); JVM and ANR frames whose class name starts
    with the app's package (`app.package`) or with an `inAppPackages` entry
    followed by a dot.
 2. Significant frames: the first 5 `in_app` frames; if there are none, the

@@ -250,8 +250,10 @@ void main() {
         '/usr/lib/system/libdyld.dylib',
         '$android/libflutter.so',
         '$ios/Frameworks/Flutter.framework/Flutter',
-        // A bare name is not a path inside the app.
-        'libapp.so',
+        // Only the bare snapshot names count, not any path ending in them.
+        '/system/lib64/libapp.so',
+        '/usr/lib/App',
+        'libc.so',
       ];
       const app = [
         '$android/libapp.so',
@@ -262,6 +264,9 @@ void main() {
         '$ios/Runner',
         '$ios/Frameworks/App.framework/App',
         '/Applications/Shop.app/Contents/Frameworks/App.framework/App',
+        // The app's AOT snapshot in a non-symbolic Dart trace.
+        'libapp.so',
+        'App',
       ];
       final marked = markInAppFrames([
         for (final module in [...system, ...app]) nativeFrame(module),
@@ -346,6 +351,10 @@ void main() {
         ),
       );
       expect(fingerprint.title, 'libapp.so - 0x2a7d1c');
+      expect(
+        markInAppFrames(framesOf('non_symbolic_android_arm64.txt')),
+        everyElement(predicate<CrashFrame>((frame) => frame.inApp)),
+      );
     });
   });
 

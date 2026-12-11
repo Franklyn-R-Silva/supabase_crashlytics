@@ -161,7 +161,8 @@ String? rootPackage(List<CrashFrame> frames) {
 ///   [frames];
 /// - a native frame when its module path is inside the app (Android: under
 ///   `/data/` or `/mnt/expand/`; Apple: inside a `.app/` bundle) and is not
-///   the Flutter engine (`libflutter.so`, `Flutter`);
+///   the Flutter engine (`libflutter.so`, `Flutter`), or when its module is
+///   exactly `libapp.so` or `App`, as in an obfuscated Dart trace;
 /// - any other frame, which is how JVM and ANR frames come, when its symbol
 ///   (`com.example.app.Foo.bar`) starts with [appPackage] or an
 ///   [inAppPackages] entry followed by a dot.
@@ -189,6 +190,8 @@ List<CrashFrame> markInAppFrames(
 
 bool _isAppModule(String? module) {
   if (module == null) return false;
+  // The non-symbolic Dart format names the app's AOT snapshot without a path.
+  if (module == 'libapp.so' || module == 'App') return true;
   final name = _baseName(module);
   if (name == 'libflutter.so' || name == 'Flutter') return false;
   return module.startsWith('/data/') ||
