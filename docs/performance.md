@@ -243,7 +243,8 @@ await SupabasePerformance.instance.setPerformanceCollectionEnabled(false);
 ```
 
 With performance off no trace is recorded and the traces still queued are
-dropped. The choice is kept on the device and wins over the
+dropped. A send already running leaves them out of its later calls; only a call
+already on the wire can still deliver them. The choice is kept on the device and wins over the
 `performanceCollectionEnabled` option at every later launch.
 
 ```dart

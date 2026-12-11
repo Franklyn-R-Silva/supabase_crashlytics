@@ -291,8 +291,8 @@ void main() {
 | `items` | Every item stored, in the order it first arrived. Each is stored once by `id`; a `session` sent again replaces the stored one. |
 | `itemsOfType(type)` | The items of one type: `session`, `event`, `user_property`, `crash` or `trace`. |
 | `batches` | Every batch stored, oldest first, as the client sent it. |
-| `online` | Set it to `false` and every call fails as if the device were offline: the client keeps its items and retries later. |
-| `flush()` | Sends what the client has queued now, as a trigger would, and completes when the client is done. |
+| `online` | Set it to `false` and every call fails as if the device were offline: the client keeps its items and backs off; on its own it sends again only when the retry timer fires, after 5 seconds (±20%, doubling). |
+| `flush()` | Sends what the client has queued now and completes when the client is done. Unlike the app's own triggers it does not wait for a pending backoff (after a call made while `online` was false): it ends the wait and sends at once, with no time to elapse under `fakeAsync` or `testWidgets`. |
 | `dispose()` | Closes `client`. |
 
 It refuses a batch the real function refuses as a whole (an unknown `v`, no

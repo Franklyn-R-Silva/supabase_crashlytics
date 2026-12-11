@@ -189,6 +189,8 @@ await SupabaseAnalytics.instance.setAnalyticsCollectionEnabled(false);
 
 With analytics off nothing of that kind is recorded: no events, no user
 properties, no sessions. What was already queued of that kind is dropped.
+A send already running leaves them out of its later calls; only a call
+already on the wire can still deliver them.
 The choice is kept on the device and wins over the
 `analyticsCollectionEnabled` option at every later launch. To ask before
 collecting anything, start with
@@ -206,7 +208,8 @@ await SupabaseAnalytics.instance.resetAnalyticsData();
 ```
 
 It gives the install a new id, starts a new session, and drops the analytics
-items still queued. Crashes and traces already queued stay, and everything is
+items still queued (a send already running leaves them out of its later
+calls; only a call already on the wire can still deliver them). Crashes and traces already queued stay, and everything is
 sent under the new id from then on, so what comes next is not linked to what
 came before through the install id. The user id is not reset: one set with
 `setUserId` stays on analytics and crashes alike until `setUserId(id: null)`,

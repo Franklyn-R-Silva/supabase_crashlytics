@@ -18,6 +18,7 @@
 - Performance: `SupabasePerformance` with custom traces, HTTP metrics and `CrashlyticsHttpClient`, slow and frozen frames per screen, app start from `markAppStart()`, and session sampling (#9, #30).
 - `dart run supabase_crashlytics:symbolize`: readable traces and regrouping for obfuscated Dart, R8, NDK and dSYM crashes (#10, #38).
 - Dashboard: the `crashlytics_dash_*` functions and Studio views, and a Flutter web app for crashes, analytics and performance, with a connect check, Google and GitHub sign-in and admins only (#11, #17, #24, #44).
+- Example app with a button for every crash kind, and an Android end-to-end workflow that crashes it natively and checks that the crash is queued at the next launch (#12, #29).
 
 ### Fixes
 
@@ -40,6 +41,8 @@
 - The dashboard fits phones, with the pages in a bottom bar below 600 px (#71, #91).
 - The dashboard is readable by screen readers from the start, and lets password managers save the sign-in (#72, #91).
 - Symbolicate regresses a closed issue when it moves a crash from after the fix into it (#56, #60).
+- A running send leaves out the items dropped meanwhile by turning a kind off, `deleteUnsentReports` or `resetAnalyticsData` (#57, #101).
+- `FakeCrashlyticsBackend.flush()` sends at once after an offline call instead of waiting for the backoff (#59, #101).
 
 ### Documentation
 

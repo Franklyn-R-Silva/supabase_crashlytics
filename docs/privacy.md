@@ -171,6 +171,9 @@ package, and a change is stored on the device and kept across launches
   is already queued of that kind is dropped. Sessions are analytics: with
   analytics off, an install's crashes still arrive (if crash collection is
   on), but it is left out of the crash-free numbers.
+- **A send already running** leaves out what was held or dropped meanwhile,
+  `deleteUnsentReports()` and `resetAnalyticsData()` included: only a call
+  already on the wire can still deliver it.
 
 The calls are in [Crash reporting](crash-reporting.md#consent-and-unsent-reports),
 [Analytics](analytics.md#consent) and [Performance](performance.md#consent).

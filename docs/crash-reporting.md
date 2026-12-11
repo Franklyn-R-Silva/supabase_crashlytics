@@ -190,6 +190,10 @@ assert(crashlytics.isCrashlyticsCollectionEnabled == userAgreed);
 | `sendUnsentReports()` | Sends the crashes held now, once. Crashes recorded later are held again. |
 | `deleteUnsentReports()` | Drops the crashes held now. |
 
+Turning crash collection off, or deleting the held crashes, also applies to a
+send already running: its later calls leave those crashes out. Only a call
+already on the wire can still deliver them.
+
 Because the choice is kept, changing `crashCollectionEnabled` in a new
 version of the app does not change it on devices where the user already
 chose. The analytics and performance switches work the same way; see
