@@ -13,10 +13,13 @@ SUPABASE_SERVICE_ROLE_KEY=sb_secret_... \
 dart run supabase_crashlytics:symbolize --url https://<ref>.supabase.co \
   --debug-info build/symbols \
   --mapping build/app/outputs/mapping/release/mapping.txt \
+  --app-version 1.4.0 --app-build 37 \
   --native-libs build/app/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib
 ```
 
-It runs on a developer machine or in CI, never in the app. It needs the
+Run it from the root of the app: the `name` in its `pubspec.yaml` is the
+package whose frames count as the app's own, as the client counts them. It
+runs on a developer machine or in CI, never in the app. It needs the
 service role key (the secret key, `sb_secret_...`, under Project Settings >
 API Keys), which it reads from `SUPABASE_SERVICE_ROLE_KEY` only: there is no
 flag for it, so it stays out of shell history and CI logs.
@@ -26,7 +29,7 @@ flag for it, so it stays out of shell history and CI logs.
 | Crash | Option | File from the build | Tool |
 |---|---|---|---|
 | Obfuscated Dart (`dart`, `flutter`) | `--debug-info <dir>` | the `--split-debug-info` directory (`app.android-arm64.symbols`, `app.ios-arm64.symbols`, …) | `flutter symbolize` |
-| Java and Kotlin shrunk by R8 (`jvm`) | `--mapping <file>` | `mapping.txt` | `retrace` |
+| Java and Kotlin shrunk by R8 (`jvm`, `anr`) | `--mapping <file>` with `--app-version` and `--app-build` | `mapping.txt` | `retrace` |
 | Android native (`signal`) | `--native-libs <dir>` | the unstripped `.so` files | `llvm-symbolizer` |
 | iOS native (`signal`, `nsexception`) | `--dsym <dir>` | the `.dSYM` bundles | `atos` (macOS only) |
 
@@ -85,13 +88,25 @@ flutter build ipa --release --obfuscate --split-debug-info=build/symbols
   directory the device loaded the library from.
 - A crash whose build ID no file has is skipped: those files are of another
   build.
-- `mapping.txt` carries no build ID the crash has, so the command cannot check
-  that it belongs to the crash's release: pass the mapping of the release whose
-  crashes you symbolicate. Each crash line shows the app version.
+- `mapping.txt` carries no ID that a crash has, so it is tied to a build by
+  `--app-version` and `--app-build` (the version name and number of the build
+  it came from, `1.4.0` and `37` for `version: 1.4.0+37`): it is applied only
+  to JVM crashes and ANRs of that build, and the others are skipped.
 
-Frames after the first of a native crash, and all frames of an NSException,
-are return addresses; the command looks up the instruction before each one,
-the call, so file and line point at the calling line.
+A JVM crash is grouped by its root cause (the innermost `Caused by:`), and an
+ANR by the main thread of its thread dump, as the Android handler reports
+them; the retraced class of the root cause replaces the stored exception type.
+
+Native frames are looked up as the tools expect them:
+
+- Frames after the first of a native crash, and all frames of an NSException,
+  are return addresses: the command looks up the instruction before each one,
+  the call, so file and line point at the calling line.
+- On Android the offset counts from the library's first loaded segment, so the
+  vaddr of that segment (0 in the libraries the NDK builds) is added.
+- On arm64 the unwinder reports the link register as the second frame, which
+  points back into the crashing function once it has called anything: when
+  the first two frames resolve to the same function, the second is dropped.
 
 ## Tools
 
@@ -111,7 +126,8 @@ a line that names the tool and the variable to set.
 |---|---|
 | `--url <url>` | The project URL. Required. |
 | `--debug-info`, `--mapping`, `--native-libs`, `--dsym` | The files of the build, as above. At least one. |
-| `--in-app-package <package>` | The app's own Dart packages, when it sets `inAppPackages`; repeat it for several. Pass the same as the app does, or crashes group differently after symbolication. |
+| `--app-version <name>`, `--app-build <number>` | The build `--mapping` belongs to. Required with it. |
+| `--in-app-package <package>` | The app's own packages besides the one its `pubspec.yaml` names, when it sets `inAppPackages`; repeat it for several. Pass the same as the app does, or crashes group differently after symbolication. |
 | `--build-id <id>` | Only the crashes of this build. |
 | `--limit <n>` | At most this many crashes (default: all, read 100 at a time). |
 | `--dry-run` | Run the tools and print what would change, write nothing. |
@@ -161,10 +177,14 @@ jobs:
           retention-days: 90
       # GitHub's Ubuntu runners have the Android SDK (retrace) and an NDK
       # (llvm-symbolizer), with ANDROID_HOME and ANDROID_NDK_HOME set.
+      # From the app root, whose pubspec.yaml names the app's package and has
+      # the version the mapping belongs to.
       - run: >-
           dart run supabase_crashlytics:symbolize --url "$SUPABASE_URL"
-          --debug-info debug/symbols --mapping debug/mapping.txt
-          --native-libs debug/native-libs
+          --debug-info debug/symbols --native-libs debug/native-libs
+          --mapping debug/mapping.txt
+          --app-version "$(sed -n 's/^version: *\([^+]*\)+.*/\1/p' pubspec.yaml)"
+          --app-build "$(sed -n 's/^version: *[^+]*+\([0-9]*\).*/\1/p' pubspec.yaml)"
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
