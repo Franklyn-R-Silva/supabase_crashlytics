@@ -70,7 +70,11 @@ public.crashlytics_ingest(p_batch jsonb) returns jsonb
 Every item has `type`, `id` (UUID), `session_id` (UUID or `null`), `at`
 (ISO 8601 with offset, the client's clock when it happened) and `user_id`.
 
-**`session`** – one per session, sent again whenever the session is seen:
+**`session`** – one per session, recorded when the session starts and
+again before every flush, so it rides along with sends that happen anyway
+and never makes a call of its own. `last_seen_at` is the time of that
+flush; going to the background flushes, so it ends as the time the app
+left:
 
 ```json
 { "type": "session", "id": "<session_id>", "session_id": "<session_id>",
@@ -329,8 +333,8 @@ shared_preferences keys (prefix `supabase_crashlytics.`):
 | `queue` | JSON list of queued items |
 | `user_id` | the last identifier set |
 | `consent.crash`, `consent.analytics`, `consent.performance` | bool; absent = the option passed to `initialize` |
-| `last_app_version` | for `app_update` |
-| `first_open_done` | bool |
+| `last_app_version` | for `app_update`: the version that ran last, stored on the first launch and then only once its `app_update` is queued, so a dropped one is reported later |
+| `first_open_done` | bool, stored once `first_open` is queued (after the queue holding it), so a crash in between logs it at the next launch |
 | `crashed_last_run` | bool, set when a fatal Dart crash is queued |
 
 Queue limits: 1000 items or 2 MiB serialized. When full, drop the oldest

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
 
 import '../core/core.dart';
 import '../core/ids.dart';
@@ -12,18 +11,16 @@ import 'event_validation.dart';
 /// Analytics: events, user properties, sessions and screen views
 /// (docs/contract.md section 2.2), behind `SupabaseAnalytics`.
 ///
-/// Each session gets a `session` item when it starts, refreshed at most once
-/// a minute while the app is in the foreground, and the automatic events of
-/// [dueAutomaticEvents]. Both also run when analytics collection is turned
-/// on, so an app that asks for consent first still gets them.
+/// Each session gets a `session` item when it starts, recorded again before
+/// every flush so that each send carries the time the session was last
+/// seen, and the automatic events of [dueAutomaticEvents]. Both also run
+/// when analytics collection is turned on, so an app that asks for consent
+/// first still gets them.
 class AnalyticsModule extends CrashlyticsModule {
   /// A module that throws an invalid event or user property as an
   /// [AnalyticsArgumentError] when [throwOnInvalid] (by default in debug
   /// builds), and otherwise drops it with a `debugPrint`.
   AnalyticsModule({this.throwOnInvalid = kDebugMode});
-
-  /// The shortest time between two `session` items of a session.
-  static const sessionRefreshInterval = Duration(minutes: 1);
 
   /// Whether an invalid event or user property throws, rather than being
   /// dropped with a `debugPrint`.
@@ -31,55 +28,25 @@ class AnalyticsModule extends CrashlyticsModule {
 
   late CrashlyticsCore _core;
   var _defaults = <String, Object>{};
-  String? _sessionStartFor;
-  DateTime? _lastSessionItem;
-  Timer? _refresh;
-  bool _foreground = true;
-  bool _disposed = false;
-
-  /// The parameters added to every event, automatic ones included.
-  Map<String, Object> get defaultParameters => Map.unmodifiable(_defaults);
+  // Decided this run, ahead of the stored flags, which follow the queue.
+  AutomaticEventsState? _decided;
 
   @override
-  Future<void> attach(CrashlyticsCore core) async {
-    _core = core;
-    _foreground = switch (WidgetsBinding.instance.lifecycleState) {
-      AppLifecycleState.hidden ||
-      AppLifecycleState.paused ||
-      AppLifecycleState.detached => false,
-      _ => true,
-    };
-  }
+  Future<void> attach(CrashlyticsCore core) async => _core = core;
 
   @override
   void onSessionStart(CrashlyticsSession session) => _sessionSeen();
-
-  @override
-  void onLifecycleChange(AppLifecycleState state) {
-    switch (state) {
-      case AppLifecycleState.resumed:
-        _foreground = true;
-        _scheduleRefresh();
-      case AppLifecycleState.hidden ||
-          AppLifecycleState.paused ||
-          AppLifecycleState.detached:
-        _foreground = false;
-        _refresh?.cancel();
-      case AppLifecycleState.inactive:
-        break;
-    }
-  }
 
   @override
   void onConsentChange(CollectionKind kind, bool enabled) {
     if (kind == CollectionKind.analytics && enabled) _sessionSeen();
   }
 
+  // The session rides along with every send, which the core makes anyway
+  // (a timer, a full queue, the app leaving), instead of a call of its own.
+  // Recording here does not start another flush: this one sends it.
   @override
-  Future<void> dispose() async {
-    _disposed = true;
-    _refresh?.cancel();
-  }
+  Future<void> onFlush() => _recordSession();
 
   /// `logEvent`: records the event [name] with [parameters] over the
   /// default ones, or refuses it (see [throwOnInvalid]).
@@ -94,13 +61,15 @@ class AnalyticsModule extends CrashlyticsModule {
         'screen_class': ?screenClass,
       }, automatic: true);
 
-  /// The navigator observer's screen view: like [logScreenView], but an
-  /// event the default parameters make invalid is dropped, never thrown.
+  /// The navigator observer's screen view: like [logScreenView], but it
+  /// never fails. An invalid event or a queue that cannot be stored is
+  /// printed: the observer cannot await it, and an uncaught error there
+  /// would be recorded as a crash on every navigation.
   Future<void> observedScreenView(String screenName, String screenClass) =>
       _logAutomatic('screen_view', {
         'screen_name': screenName,
         'screen_class': screenClass,
-      });
+      }).then<void>((_) {}, onError: _printError);
 
   /// `setUserProperty`: records the property [name] with [value], or its
   /// removal when [value] is null.
@@ -114,7 +83,7 @@ class AnalyticsModule extends CrashlyticsModule {
   /// parameters (see [updateDefaultParameters]), kept for this run.
   void setDefaultEventParameters(Map<String, Object?>? update) {
     final updated = updateDefaultParameters(_defaults, update);
-    final error = checkEventParameters(updated);
+    final error = checkDefaultEventParameters(updated);
     if (error != null) return _refuse(error);
     _defaults = updated;
   }
@@ -140,14 +109,19 @@ class AnalyticsModule extends CrashlyticsModule {
     await _core.record('event', {'name': name, 'params': params});
   }
 
-  Future<void> _logAutomatic(String name, Map<String, Object> parameters) {
+  // Whether the event was queued.
+  Future<bool> _logAutomatic(
+    String name,
+    Map<String, Object> parameters,
+  ) async {
     final params = mergeEventParameters(_defaults, parameters);
     final error = checkEvent(name, params, automatic: true);
     if (error != null) {
       _print('dropped $name: $error');
-      return Future.value();
+      return false;
     }
-    return _core.record('event', {'name': name, 'params': params});
+    return await _core.record('event', {'name': name, 'params': params}) !=
+        null;
   }
 
   void _refuse(AnalyticsArgumentError error) {
@@ -156,63 +130,64 @@ class AnalyticsModule extends CrashlyticsModule {
   }
 
   // A new session, or analytics turned on: the session item and the
-  // automatic events now due. Everything is decided and stored before the
-  // first await, so two calls in a row cannot log an event twice; record
-  // checks consent synchronously, so either every item is queued or none.
+  // automatic events now due. They are decided before the first await, so
+  // two calls in a row cannot log an event twice; record checks consent
+  // synchronously, so either every item is queued or none.
   void _sessionSeen() {
-    if (_disposed || !_core.isEnabled(CollectionKind.analytics)) return;
+    if (!_core.isEnabled(CollectionKind.analytics)) return;
     final prefs = _core.prefs;
     final version = _core.app.version;
     final due = dueAutomaticEvents(
-      (
-        firstOpenDone:
-            prefs.getBool(CrashlyticsCore.prefsKey('first_open_done')) ?? false,
-        lastAppVersion: prefs.getString(
-          CrashlyticsCore.prefsKey('last_app_version'),
-        ),
-        sessionStartFor: _sessionStartFor,
-      ),
+      _decided ??
+          (
+            firstOpenDone:
+                prefs.getBool(CrashlyticsCore.prefsKey('first_open_done')) ??
+                false,
+            lastAppVersion: prefs.getString(
+              CrashlyticsCore.prefsKey('last_app_version'),
+            ),
+            sessionStartFor: null,
+          ),
       appVersion: version == 'unknown' ? null : version,
       sessionId: _core.session.id,
     );
-    _sessionStartFor = due.next.sessionStartFor;
-    final work = <Future<void>>[
-      _recordSession(),
-      for (final event in due.events)
-        _logAutomatic(event.name, event.parameters),
-      prefs.setBool(CrashlyticsCore.prefsKey('first_open_done'), true),
-      if (due.next.lastAppVersion case final version?)
-        prefs.setString(CrashlyticsCore.prefsKey('last_app_version'), version),
-    ];
-    unawaited(Future.wait(work).then<void>((_) {}, onError: _printError));
+    _decided = due.next;
+    unawaited(
+      _logDue(due.events, due.next.lastAppVersion).catchError(_printError),
+    );
   }
 
+  Future<void> _logDue(List<AutomaticEvent> events, String? version) async {
+    // Started together, before any await: see _sessionSeen.
+    final session = _recordSession();
+    final queued = {
+      for (final event in events)
+        event.name: _logAutomatic(event.name, event.parameters),
+    };
+    await session;
+    // Each flag once the queue holding its event is stored: a crash in
+    // between leaves the event due at the next launch rather than lost.
+    final prefs = _core.prefs;
+    if (await (queued['first_open'] ?? Future.value(false))) {
+      await prefs.setBool(CrashlyticsCore.prefsKey('first_open_done'), true);
+    }
+    final update = queued['app_update'];
+    if (version != null && (update == null || await update)) {
+      await prefs.setString(
+        CrashlyticsCore.prefsKey('last_app_version'),
+        version,
+      );
+    }
+    await queued['session_start'];
+  }
+
+  // Replaces the session's queued item, if any: the queue keeps one per id.
   Future<void> _recordSession() {
-    final now = _core.now();
-    _lastSessionItem = now;
-    _scheduleRefresh();
     final session = _core.session;
     return _core.record('session', {
       'id': session.id,
       'at': isoTimestamp(session.startedAt),
-      'last_seen_at': isoTimestamp(now),
-    });
-  }
-
-  // Due a minute after the last session item, at once when the app comes
-  // back later than that.
-  void _scheduleRefresh() {
-    _refresh?.cancel();
-    final last = _lastSessionItem;
-    if (_disposed ||
-        !_foreground ||
-        last == null ||
-        !_core.isEnabled(CollectionKind.analytics)) {
-      return;
-    }
-    final wait = last.add(sessionRefreshInterval).difference(_core.now());
-    _refresh = Timer(wait.isNegative ? Duration.zero : wait, () {
-      unawaited(_recordSession().catchError(_printError));
+      'last_seen_at': isoTimestamp(_core.now()),
     });
   }
 
