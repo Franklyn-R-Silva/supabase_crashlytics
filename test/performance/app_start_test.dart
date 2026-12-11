@@ -1,39 +1,59 @@
 import 'dart:async';
 
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:supabase_crashlytics/src/performance/app_start.dart';
-import 'package:supabase_crashlytics/src/performance/trace.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_crashlytics/src/performance/performance_module.dart';
 
-// One test per process: the trace is recorded once per process. The module
-// passes the binding's first frame, which flutter_test never rasterizes.
+import '../support/harness.dart';
+
+// A process of its own: the trace is recorded once per process.
 void main() {
-  test('records cold_start once, to the first rasterized frame', () async {
-    final traces = <Map<String, Object?>>[];
-    final startedAt = DateTime.utc(2026, 12, 11, 12);
-    var clock = startedAt.add(const Duration(milliseconds: 300));
-    final recorder = TraceRecorder(
-      now: () => clock,
-      sink: (trace) async => traces.add(trace),
-    );
-    final firstFrame = Completer<void>();
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
 
-    final recording = recordAppStart(recorder, startedAt, firstFrame.future);
-    await pumpEventQueue();
-    expect(traces, isEmpty);
-    clock = startedAt.add(const Duration(milliseconds: 850));
-    firstFrame.complete();
-    await recording;
-    await recordAppStart(recorder, startedAt, Future.value());
+  test('a launch in the foreground records cold_start once', () {
+    SharedPreferences.setMockInitialValues({});
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    fakeAsync((async) {
+      final ingest = FakeIngest();
+      final firstFrame = Completer<void>();
+      // The core counts from its creation, at epoch: markAppStart was not
+      // called.
+      final core = startedCore(
+        async,
+        ingest,
+        modules: [PerformanceModule(firstFrameRasterized: firstFrame.future)],
+      );
+      async.elapse(const Duration(milliseconds: 850));
+      firstFrame.complete();
+      async.flushMicrotasks();
+      settle(async, core.flush());
+      settle(async, core.dispose());
 
-    expect(traces, [
-      {
-        'kind': 'app_start',
-        'name': 'cold_start',
-        'at': '2026-12-11T12:00:00.000Z',
-        'duration_ms': 850.0,
-        'attributes': <String, String>{},
-        'metrics': <String, num>{},
-      },
-    ]);
+      // A second initialize in the same process records no second one.
+      final again = startedCore(
+        async,
+        ingest,
+        modules: [PerformanceModule(firstFrameRasterized: Future.value())],
+      );
+      settle(async, again.flush());
+      settle(async, again.dispose());
+
+      expect(ingest.items, [
+        {
+          'type': 'trace',
+          'id': isA<String>(),
+          'session_id': core.session.id,
+          'at': '2026-12-11T12:00:00.000Z',
+          'user_id': null,
+          'kind': 'app_start',
+          'name': 'cold_start',
+          'duration_ms': 850.0,
+          'attributes': <String, String>{},
+          'metrics': <String, int>{},
+        },
+      ]);
+    });
   });
 }
