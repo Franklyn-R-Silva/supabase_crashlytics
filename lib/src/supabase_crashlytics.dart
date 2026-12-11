@@ -117,7 +117,7 @@ class SupabaseCrashlytics {
 
   /// Records [exception], caught with [stack], as a non-fatal crash (or a
   /// fatal one with [fatal]). A null or empty [stack] is replaced with the
-  /// current one.
+  /// stack of the code that calls this method.
   ///
   /// [reason] says what the app was doing; each item of [information] is
   /// appended to it on its own line. [printDetails], by default true in
@@ -125,6 +125,8 @@ class SupabaseCrashlytics {
   /// at once and makes [didCrashOnPreviousExecution] true at the next
   /// launch. Never throws: an error raised while recording is printed in
   /// debug and dropped.
+  @keepFrame
+  @keepFrameJs
   Future<void> recordError(
     dynamic exception,
     StackTrace? stack, {
@@ -134,7 +136,7 @@ class SupabaseCrashlytics {
     bool fatal = false,
   }) => _crash.recordError(
     exception,
-    stack,
+    CrashModule.stackOrCaller(stack),
     reason: reason,
     information: information,
     printDetails: printDetails,
@@ -144,15 +146,23 @@ class SupabaseCrashlytics {
   /// Records an error the Flutter framework caught, after presenting it
   /// with `FlutterError.presentError`: non-fatal unless [fatal]. Use it as
   /// `FlutterError.onError` when [CrashlyticsOptions.catchErrors] is off;
-  /// when it is on, Flutter errors are already recorded.
+  /// when it is on, Flutter errors are already recorded. Without a stack in
+  /// [details], the stack of the code that calls this method stands in.
+  @keepFrame
+  @keepFrameJs
   Future<void> recordFlutterError(
     FlutterErrorDetails details, {
     bool fatal = false,
-  }) => _crash.recordFlutterError(details, fatal: fatal);
+  }) => _crash.recordFlutterError(
+    CrashModule.detailsOrCaller(details),
+    fatal: fatal,
+  );
 
   /// [recordFlutterError] with `fatal: true`.
-  Future<void> recordFlutterFatalError(FlutterErrorDetails details) =>
-      _crash.recordFlutterError(details, fatal: true);
+  @keepFrame
+  @keepFrameJs
+  Future<void> recordFlutterFatalError(FlutterErrorDetails details) => _crash
+      .recordFlutterError(CrashModule.detailsOrCaller(details), fatal: true);
 
   /// Adds [message] to the log that goes with every crash of this run: the
   /// last 64 lines, each cut to 1024 characters.

@@ -46,6 +46,32 @@ class Reentrant {
   }
 }
 
+// Two call sites of the app that record without a stack.
+Future<void> loadCart(CrashModule module) =>
+    module.recordError(StateError('cart'), null);
+
+Future<void> payOrder(CrashModule module) =>
+    module.recordError(StateError('pay'), null);
+
+Future<void> reportWithoutStack(CrashModule module) =>
+    module.recordFlutterError(FlutterErrorDetails(exception: StateError('x')));
+
+// The non-symbolic trace StackTrace.current gives in an obfuscated build,
+// read at the fallback: three frames of the package, then the caller.
+final obfuscatedCurrent = StackTrace.fromString(
+  '*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***\n'
+  'pid: 21934, tid: 21968, name 1.ui\n'
+  'os: android arch: arm64 comp: yes sim: no\n'
+  "build_id: '7d8a1f3c9b2e44c1a06f5e3b2d9c8a71'\n"
+  'isolate_dso_base: 7b5b8c3000, vm_dso_base: 7b5b8c3000\n'
+  'isolate_instructions: 7b5b9a1f80, vm_instructions: 7b5b98c000\n'
+  '    #00 abs 0000007b5bb01000 virt 000000000023e000 _kDartSnapshotText+0x1\n'
+  '    #01 abs 0000007b5bb01100 virt 000000000023e100 _kDartSnapshotText+0x2\n'
+  '    #02 abs 0000007b5bb01200 virt 000000000023e200 _kDartSnapshotText+0x3\n'
+  '    #03 abs 0000007b5bb6ad1c virt 00000000002a7d1c _kDartSnapshotText+0x4\n'
+  '    #04 abs 0000007b5bb6ab48 virt 00000000002a7b48 _kDartSnapshotText+0x5\n',
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('supabase_crashlytics');
@@ -81,6 +107,7 @@ void main() {
   });
 
   tearDown(() {
+    CrashModule.debugCurrentStack = null;
     debugPrint = originalDebugPrint;
     messenger.setMockMethodCallHandler(channel, null);
   });
@@ -233,6 +260,61 @@ void main() {
           expect(item['stack_trace'], contains('crash_module_test.dart'));
           expect(item['frames'], isNotEmpty);
         }
+        settle(async, core.dispose());
+      });
+    });
+
+    test('without a stack, errors from two places are two issues, none named '
+        'after the package', () {
+      fakeAsync((async) {
+        final (core, module, _) = start(async);
+        settle(async, loadCart(module));
+        settle(async, payOrder(module));
+
+        final [cart, pay] = crashes(core);
+        expect(cart['fingerprint'], isNot(pay['fingerprint']));
+        for (final crash in [cart, pay]) {
+          expect(crash['title'], isNot(startsWith('crash_module.dart')));
+          expect(crash['stack_trace'], isNot(contains('CrashModule.')));
+        }
+        expect(((cart['frames']! as List).first as Map)['symbol'], 'loadCart');
+        expect(((pay['frames']! as List).first as Map)['symbol'], 'payOrder');
+        settle(async, core.dispose());
+      });
+    });
+
+    test('without a stack in an obfuscated build, the first frame is the '
+        "caller's", () {
+      fakeAsync((async) {
+        CrashModule.debugCurrentStack = () => obfuscatedCurrent;
+        final (core, module, _) = start(async);
+        settle(async, module.recordError(StateError('x'), null));
+
+        final item = crashes(core).single;
+        final frames = item['frames']! as List;
+        expect(frames, hasLength(2));
+        expect((frames.first as Map)['offset'], '0x2a7d1c');
+        expect(item['title'], 'libapp.so - 0x2a7d1c');
+        expect(item['obfuscated'], isTrue);
+        expect(item['build_id'], '7d8a1f3c9b2e44c1a06f5e3b2d9c8a71');
+        expect(item['stack_trace'], startsWith('*** ***'));
+        settle(async, core.dispose());
+      });
+    });
+
+    test('a Flutter error without a stack gets the stack of its caller', () {
+      fakeAsync((async) {
+        final present = FlutterError.presentError;
+        FlutterError.presentError = (_) {};
+        addTearDown(() => FlutterError.presentError = present);
+        final (core, module, _) = start(async);
+        settle(async, reportWithoutStack(module));
+
+        final item = crashes(core).single;
+        expect(
+          ((item['frames']! as List).first as Map)['symbol'],
+          'reportWithoutStack',
+        );
         settle(async, core.dispose());
       });
     });
@@ -418,6 +500,47 @@ void main() {
 
         settle(async, core.dispose());
         expect(dispatcher.onError, previous);
+      });
+    });
+
+    test('an error that arrives without a stack has no frames', () {
+      fakeAsync((async) {
+        final (core, module, ingest) = start(async);
+        module.onIsolateError(['Bad state: no trace', '']);
+        CrashModule.onZoneError(StateError('zone'), StackTrace.empty);
+        PlatformDispatcher.instance.onError!(
+          StateError('platform'),
+          StackTrace.empty,
+        );
+        async.flushMicrotasks();
+
+        expect(ingest.items, hasLength(3));
+        for (final item in ingest.items) {
+          expect(item['frames'], isEmpty);
+          expect(item['stack_trace'], isNull);
+          expect(item['title'], item['exception_type']);
+        }
+        expect(ingest.items.first['title'], 'IsolateError');
+        settle(async, core.dispose());
+      });
+    });
+
+    test('a Flutter error reported without a stack gets the stack of the '
+        'code that reported it', () {
+      fakeAsync((async) {
+        final original = FlutterError.onError;
+        FlutterError.onError = (_) {};
+        addTearDown(() => FlutterError.onError = original);
+        final (core, _, _) = start(async);
+
+        FlutterError.reportError(
+          FlutterErrorDetails(exception: StateError('x')),
+        );
+        async.flushMicrotasks();
+
+        final frames = crashes(core).single['frames']! as List;
+        expect((frames.first as Map)['symbol'], 'FlutterError.reportError');
+        settle(async, core.dispose());
       });
     });
 

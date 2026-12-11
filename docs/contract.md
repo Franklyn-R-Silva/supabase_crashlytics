@@ -511,6 +511,17 @@ symbolication.
    `<module> - <symbol or offset>`); `subtitle`: `<exception_type>:
    <message>`; both cut to 200 characters.
 
+A crash recorded without a stack (null or empty) gets the stack of the code
+that called the package: for `recordError`, `recordFlutterError` and
+`recordFlutterFatalError` the app's call site, for a Flutter error reported
+without one the framework code that called `FlutterError.onError`. The
+package's own frames are cut from the top by position, not by name, so that
+an obfuscated build, whose frames have no names, gets the same. An error that
+reaches the zone of `runGuarded`, `PlatformDispatcher.onError` or the isolate
+error listener without a stack has no caller to stand in: it is recorded with
+no frames and no `stack_trace`, so its fingerprint is the kind group and the
+exception type.
+
 Obfuscated Dart traces (`--obfuscate --split-debug-info`) are parsed from the
 `virt` offsets of the non-symbolic trace format, with `build_id` read from the
 header; their frames are native-style (`module` = `libapp.so` / `App`,
