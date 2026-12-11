@@ -436,12 +436,17 @@ class CrashlyticsCore {
     }
   }
 
-  /// Replaces the install id with a new one, kept from now on. Items
-  /// already queued are sent under the new one.
+  /// Replaces the install id with a new one, kept from now on, and starts a
+  /// new session for it ([CrashlyticsModule.onSessionStart]): the server
+  /// ignores a session sent again from another install. Items already
+  /// queued are sent under the new id.
   Future<void> resetInstallId() async {
     _installId = uuidV4(random);
+    final stored = _newSession();
     _metadataChanged();
+    _each('onSessionStart', (module) => module.onSessionStart(_session));
     await _prefs.setString(prefsKey('install_id'), _installId);
+    await stored;
   }
 
   /// The custom keys of this run, for crash items and native reports. Not
@@ -604,11 +609,14 @@ class CrashlyticsCore {
     final Object? answer;
     try {
       answer = await _ingest(
-        _batch([for (final entry in entries) entry.item]),
+        sanitizeJson(_batch([for (final entry in entries) entry.item]))!
+            as Map<String, Object?>,
       ).timeout(callTimeout);
     } on PostgrestException catch (error) {
-      if (error.code != '22023') return _backOff(error);
-      // Refused for good: retrying the same batch can only fail again.
+      // A statement timeout: the same batch would time out again.
+      if (error.code == '57014') return _sendHalves(entries, error);
+      if (!_refusedForGood.contains(error.code)) return _backOff(error);
+      // Retrying the same batch can only fail again.
       _print('ingest refused ${entries.length} items: ${error.message}');
       await _sent(entries);
       return true;
@@ -631,6 +639,27 @@ class CrashlyticsCore {
     }
     await _sent(entries);
     return true;
+  }
+
+  /// The errors after which a call is dropped: the batch refused as a whole
+  /// (22023), or text jsonb cannot hold (22P02, 22P05), which
+  /// [sanitizeJson] removes, should one get through anyway.
+  static const _refusedForGood = {'22023', '22P02', '22P05'};
+
+  /// Sends [entries] again in two halves, each split again on another
+  /// timeout. One item that still times out alone is dropped.
+  Future<bool> _sendHalves(
+    List<QueuedItem> entries,
+    PostgrestException error,
+  ) async {
+    if (entries.length == 1) {
+      _print('dropped an item the database timed out on: ${error.message}');
+      await _sent(entries);
+      return true;
+    }
+    final half = entries.length ~/ 2;
+    return await _send(entries.sublist(0, half)) &&
+        await _send(entries.sublist(half));
   }
 
   Future<void> _sent(List<QueuedItem> entries) {

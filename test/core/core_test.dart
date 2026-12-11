@@ -107,6 +107,25 @@ String jsonbText(String json) {
   return out.toString();
 }
 
+/// Answers like the database: jsonb refuses U+0000 (22P05) and an unpaired
+/// surrogate (22P02); `jsonEncode` writes both as `\u` escapes.
+Object? postgres(Map<String, Object?> batch) {
+  final text = jsonEncode(batch);
+  if (text.contains(r'\u0000')) {
+    throw const PostgrestException(
+      message: 'unsupported Unicode escape sequence',
+      code: '22P05',
+    );
+  }
+  if (RegExp(r'\\ud[89a-f][0-9a-f]{2}').hasMatch(text)) {
+    throw const PostgrestException(
+      message: 'invalid input syntax for type json',
+      code: '22P02',
+    );
+  }
+  return FakeIngest.accept(batch);
+}
+
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   late List<String> printed;
@@ -842,6 +861,122 @@ void main() {
       });
     });
 
+    test('a string jsonb refuses does not block the queue', () {
+      fakeAsync((async) {
+        final lead = String.fromCharCode(0xd800);
+        final ingest = FakeIngest()..answer = postgres;
+        final core = startedCore(async, ingest);
+        record(async, core, 'crash', {
+          'id': 'bad',
+          'message': 'nul \u0000 here',
+          'keys': {'k$lead': 'v$lead'},
+        });
+        for (var i = 0; i < 3; i++) {
+          record(async, core, 'event', {'id': 'e$i'});
+        }
+        settle(async, core.flush());
+
+        expect(core.queuedItems, isEmpty);
+        expect(ingest.items.map((item) => item['id']), [
+          'bad',
+          'e0',
+          'e1',
+          'e2',
+        ]);
+        expect(ingest.items.first['message'], 'nul \u{fffd} here');
+        expect(ingest.items.first['keys'], {'k\u{fffd}': 'v\u{fffd}'});
+        finish(async, core);
+      });
+    });
+
+    test('22P02 and 22P05 drop only the items of that call', () {
+      for (final code in ['22P02', '22P05']) {
+        fakeAsync((async) {
+          SharedPreferences.setMockInitialValues({
+            queueKey: jsonEncode([
+              for (var i = 0; i < 600; i++) stored('event', 'e$i'),
+            ]),
+          });
+          var calls = 0;
+          final ingest = FakeIngest()
+            ..answer = (batch) => ++calls == 1
+                ? throw PostgrestException(message: 'bad text', code: code)
+                : FakeIngest.accept(batch);
+          final core = startedCore(async, ingest);
+
+          expect(ingest.batches, hasLength(2));
+          expect(core.queuedItems, isEmpty);
+          expect(ingest.items.first['id'], 'e0');
+          expect(printed, contains(contains('ingest refused 500 items')));
+          finish(async, core);
+        });
+      }
+    });
+
+    test('a statement timeout sends the batch again in halves', () {
+      fakeAsync((async) {
+        SharedPreferences.setMockInitialValues({
+          queueKey: jsonEncode([
+            for (var i = 0; i < 10; i++) stored('event', 'e$i'),
+          ]),
+        });
+        final ingest = FakeIngest()
+          ..answer = (batch) => (batch['items']! as List).length > 3
+              ? throw const PostgrestException(
+                  message: 'canceling statement due to statement timeout',
+                  code: '57014',
+                )
+              : FakeIngest.accept(batch);
+        final core = startedCore(async, ingest);
+
+        expect(
+          ingest.batches.map((batch) => (batch['items']! as List).length),
+          [10, 5, 2, 3, 5, 2, 3],
+        );
+        expect(core.queuedItems, isEmpty);
+        expect(
+          [
+            for (final batch in ingest.batches)
+              if ((batch['items']! as List).length <= 3)
+                for (final item in batch['items']! as List) (item as Map)['id'],
+          ],
+          [for (var i = 0; i < 10; i++) 'e$i'],
+        );
+        finish(async, core);
+      });
+    });
+
+    test('one item that times out alone is dropped and printed', () {
+      fakeAsync((async) {
+        SharedPreferences.setMockInitialValues({
+          queueKey: jsonEncode([
+            for (var i = 0; i < 4; i++)
+              {...stored('event', 'e$i'), 'slow': i == 1},
+          ]),
+        });
+        final sent = <Object?>[];
+        final ingest = FakeIngest()
+          ..answer = (batch) {
+            final items = (batch['items']! as List)
+                .cast<Map<String, Object?>>();
+            if (items.any((item) => item['slow'] == true)) {
+              throw const PostgrestException(message: 'timeout', code: '57014');
+            }
+            sent.addAll(items.map((item) => item['id']));
+            return FakeIngest.accept(batch);
+          };
+        final core = startedCore(async, ingest);
+
+        expect(sent, ['e0', 'e2', 'e3']);
+        expect(core.queuedItems, isEmpty);
+        expect(
+          printed,
+          contains(contains('dropped an item the database timed out on')),
+        );
+        finish(async, core);
+      });
+    });
+
     test('22023 drops only the items of that call', () {
       fakeAsync((async) {
         SharedPreferences.setMockInitialValues({
@@ -1266,6 +1401,31 @@ void main() {
           'logs': core.logs,
           'app': testApp.toJson(),
         });
+        finish(async, core);
+      });
+    });
+
+    test('resetInstallId starts a new session', () {
+      fakeAsync((async) {
+        final log = <String>[];
+        final core = startedCore(
+          async,
+          FakeIngest(),
+          modules: [LogModule('m', log)],
+        );
+        final before = core.session;
+        log.clear();
+
+        settle(async, core.resetInstallId());
+
+        expect(core.session.id, isNot(before.id));
+        expect(log, ['m session ${core.session.id}']);
+        expect(
+          jsonDecode(core.prefs.getString('supabase_crashlytics.session')!),
+          containsPair('id', core.session.id),
+        );
+        expect(record(async, core, 'event')['session_id'], core.session.id);
+        expect(core.metadata['session_id'], core.session.id);
         finish(async, core);
       });
     });

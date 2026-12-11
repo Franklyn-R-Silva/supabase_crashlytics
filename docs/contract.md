@@ -225,8 +225,14 @@ Timestamps: `at` values more than 24 hours in the future are stored as
 - Network errors, timeouts (10 s), HTTP 5xx and an answer that is not the
   object above: keep the items, retry with exponential backoff from 5 s
   doubling to 10 minutes, with ±20% jitter.
-- `22023`: drop the items of that call. Any other database error: keep them,
-  back off.
+- Every string of a call, keys included, has U+0000 and unpaired surrogates
+  replaced with U+FFFD right before it is encoded: jsonb refuses both, and one
+  such character would fail every retry of its call. The queue keeps the
+  items as recorded.
+- `22023`, `22P02` and `22P05`: drop the items of that call. `57014` (statement
+  timeout): send the same items again in two halves, and halve again on
+  another timeout; one item that still times out alone is dropped. Any other
+  database error: keep them, back off.
 - `retry_after_s`: keep the items and wait that long, at least 1 s.
 - While a backoff or a `retry_after_s` wait is pending, every trigger waits
   for it: the wait's timer sends what is queued.
@@ -296,6 +302,9 @@ and crashes last. An item recorded with the `id` of a queued one replaces it.
 
 Custom keys and logs are kept in memory only, for the run: they go into crash
 items and, through `setMetadata`, native reports, never into storage.
+
+A new `install_id` (`resetAnalyticsData()`) starts a new session too: the
+server ignores a `session` sent again under another install.
 
 Consent:
 
