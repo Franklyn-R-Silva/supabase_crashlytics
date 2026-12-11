@@ -159,6 +159,10 @@ with the table.
   platform or version filter matches nothing.
 - **The magic link opens the wrong site.** The dashboard's address is not in
   the project's Redirect URLs.
+- **"This sign-in link can't be used here".** The link was opened in another
+  browser than the one that asked for it (sent from a computer, opened on a
+  phone), or a second time. Open it in the browser where you asked for it, or
+  sign in again.
 - **Connect fails.** "Could not reach a Supabase project at that URL…": the
   URL is not the Project URL (`https://<project-ref>.supabase.co`), or the
   project is paused. "The project refused the key…": the key is not the
