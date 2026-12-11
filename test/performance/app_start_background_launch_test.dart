@@ -14,12 +14,13 @@ void main() {
 
   test('a launch that starts in the background records no app start', () {
     SharedPreferences.setMockInitialValues({});
-    // iOS runs main() for a silent push or a background fetch.
+    // Not visible when main() runs (a desktop window or a web tab not shown
+    // yet). Only hidden, never paused, and no second hidden on the way back:
+    // only the state read at attach can drop the app start.
     for (final state in [
       AppLifecycleState.resumed,
       AppLifecycleState.inactive,
       AppLifecycleState.hidden,
-      AppLifecycleState.paused,
     ]) {
       binding.handleAppLifecycleStateChanged(state);
     }
@@ -34,7 +35,6 @@ void main() {
 
       async.elapse(const Duration(hours: 6));
       for (final state in [
-        AppLifecycleState.hidden,
         AppLifecycleState.inactive,
         AppLifecycleState.resumed,
       ]) {
