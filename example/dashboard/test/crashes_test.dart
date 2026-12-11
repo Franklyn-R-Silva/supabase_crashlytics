@@ -62,6 +62,35 @@ void main() {
       expect(backend.last('issues')['p_offset'], 0);
     });
 
+    testWidgets('the last page emptied by a status change goes back to the '
+        'last page with issues', (tester) async {
+      final firstPage = backend.answers['issues']! as Map<String, dynamic>;
+      firstPage['total'] = 51;
+      await pumpPage(tester, CrashesPage(backend: backend, filter: march));
+      await tester.tap(find.byTooltip('Next page'));
+      await tester.pumpAndSettle();
+
+      // Open the only issue of page 2 and close it: under "Open" it leaves
+      // the list, which now has 50 issues, all on page 1.
+      await tester.tap(find.byType(ListTile).first);
+      await tester.pumpAndSettle();
+      backend.answers['issues'] = (Map<String, Object?> p) => p['p_offset'] == 0
+          ? {...firstPage, 'total': 50}
+          : {'total': 50, 'issues': <Object>[]};
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(
+        [
+          for (final (name, p) in backend.calls)
+            if (name == 'issues') p['p_offset'],
+        ],
+        [0, 50, 50, 0],
+      );
+      expect(find.text('No crashes in this range.'), findsNothing);
+      expect(find.text('cart.dart - CartPage.build'), findsOneWidget);
+    });
+
     testWidgets('none in the range', (tester) async {
       backend.answers['issues'] = {'total': 0, 'issues': <Object>[]};
       await pumpPage(tester, CrashesPage(backend: backend, filter: march));
@@ -137,6 +166,19 @@ void main() {
       await tester.tap(find.text('2026-03-02 09:30 UTC · RangeError'));
       await tester.pumpAndSettle();
       expect(backend.last('issue')['p_crash_id'], 'k3');
+    });
+
+    testWidgets('a page of its crashes emptied meanwhile goes back to the '
+        'last page with crashes', (tester) async {
+      await expectBackFromAnEmptyPage(
+        tester,
+        backend,
+        IssuePage(backend: backend, filter: march, issueId: 1),
+        name: 'issue_crashes',
+        rows: 'crashes',
+        firstRow: '2026-03-02 09:30 UTC · RangeError',
+        empty: 'None.',
+      );
     });
 
     testWidgets('no crash in the range', (tester) async {
