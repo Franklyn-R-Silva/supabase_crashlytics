@@ -136,10 +136,13 @@ most 36 characters, or `null` to remove it. At most 25 properties per install.
   `recordError`), `flutter` (`FlutterError.onError`), `jvm`, `nsexception`,
   `signal`, `anr`.
 - `stack_trace` at most 128 KiB, `message` and `reason` at most 4 KiB each,
-  `frames` at most 256, `keys` at most 64 entries (keys at most 64
-  characters, values strings, numbers or booleans, strings at most 1024
-  characters), `logs` the last 64 entries, each message at most 1024
-  characters.
+  `exception_type` at most 1024 characters, `title` and `subtitle` at most
+  200 characters, `build_id` at most 128 characters, `frames` at most 256,
+  `keys` at most 64 entries (keys at most 64 characters, values strings,
+  numbers or booleans, strings at most 1024 characters), `logs` the last 64
+  entries, each message at most 1024 characters. A crash over any of these is
+  refused as a whole (`crash title`, `crash exception_type`, ...), so the
+  client cuts the strings before sending.
 
 **`trace`** – performance:
 
@@ -210,8 +213,13 @@ returning`. Over the limit the function stores nothing and returns
 `{"accepted": 0, "duplicates": 0, "rejected": [], "retry_after_s": <seconds
 until the window ends>}`; the client keeps the items and waits that long.
 
-Timestamps: `at` values more than 24 hours in the future are stored as
-`now()`. Every row also gets `received_at = now()`.
+Timestamps: `at`, a session's `last_seen_at` and a log line's `at` are
+`YYYY-MM-DDTHH:MM:SS`, an optional fraction of 1 to 9 digits, then `Z` or an
+offset `±HH`, `±HHMM` or `±HH:MM` of at most 14 hours, in ASCII digits only
+(the digits of other scripts are refused, also in a database whose collation
+is ICU); a date that does not exist (02-29 of a common year, 24:00) refuses the
+item. Values more than 24 hours in the future are stored as `now()`. Every
+row also gets `received_at = now()`.
 
 ### 2.4 Client sending rules
 
@@ -265,8 +273,10 @@ Issue rules, applied by `crashlytics_ingest` for each crash:
   subtitle and kind.
 - Bump `crash_count`, `last_seen_at`, `last_version`; set `fatal` if the crash
   is fatal.
-- A `closed` issue that gets a new crash becomes `regressed`. A `muted` issue
-  stays muted.
+- A `closed` issue that gets a new crash that happened at or after its
+  `closed_at` (any new crash when `closed_at` is null) becomes `regressed`; a
+  crash from before it was closed (a native report read late, a batch kept
+  offline) is counted and leaves it closed. A `muted` issue stays muted.
 
 Other functions (all `set search_path = ''`):
 
@@ -274,9 +284,15 @@ Other functions (all `set search_path = ''`):
 |---|---|---|
 | `crashlytics_is_admin()` | authenticated | true when `auth.uid()` is in `crashlytics_admins` |
 | `crashlytics_dash_*(…)` | authenticated, admins only (others get `42501`) | the dashboard's reads and issue status changes (defined in the dashboard section of the SQL file, section 9) |
-| `crashlytics_unsymbolicated(p_build_id text default null, p_limit int default 100)` | service_role | crashes with `obfuscated = true` and no `symbolicated_stack_trace` |
-| `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text)` | service_role | stores the readable trace and moves the crash to the issue of the new fingerprint (created if needed); the old issue's count drops and an issue left with no crashes is deleted |
-| `crashlytics_prune()` | service_role (and pg_cron) | deletes events, traces, sessions and crashes older than `retention_days`, then issues with no crashes left |
+| `crashlytics_unsymbolicated(p_build_id text default null, p_limit int default 100, p_after_occurred_at timestamptz default null, p_after_id uuid default null)` | service_role | whole rows of the crashes with `obfuscated = true` and no `symbolicated_stack_trace`, of build `p_build_id` or all, ordered by `(occurred_at, id)`, at most `p_limit`. For the next page pass the `occurred_at` and `id` of the last row, so crashes that cannot be symbolicated do not come back; `p_after_occurred_at` alone starts after every crash at that time |
+| `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text, p_exception_type text default null)` | service_role | stores the readable trace (at most 128 KiB) as `symbolicated_stack_trace`, replaces frames, fingerprint, title and subtitle (at most 200 characters each), and `exception_type` (at most 1024) when given; moves the crash to the issue of the new fingerprint (created if needed), the old issue's count drops and an issue left with no crashes is deleted. Returns the crash's issue id. `22023` for an argument out of these limits, `P0002` for an unknown crash, `40001` (call again) when another call moved it meanwhile |
+| `crashlytics_prune()` | service_role (and pg_cron) | deletes the installs not seen for `retention_days` (with their user properties; one that calls again starts over as new), events, traces, sessions (by `started_at`) and crashes older than that, then issues with no crashes left |
+
+`crashlytics_ingest`, `crashlytics_symbolicate` and `crashlytics_prune` lock
+rows in one order, installs, sessions, issues (by `fingerprint`), crashes, so
+they never deadlock each other. `crashlytics_symbolicate` reads the crash
+before locking its issues; when another call moved the crash in between, it
+changes nothing and fails with `40001`: call it again.
 
 `supabase/crashlytics.sql` is re-runnable: running it twice changes nothing
 that is already right.
@@ -441,7 +457,7 @@ symbolication.
    frame keys joined by "\n")`, lowercase hex.
 6. `title`: the top significant frame as `<file name> - <symbol>` (native:
    `<module> - <symbol or offset>`); `subtitle`: `<exception_type>:
-   <message>` cut to 200 characters.
+   <message>`; both cut to 200 characters.
 
 Obfuscated Dart traces (`--obfuscate --split-debug-info`) are parsed from the
 `virt` offsets of the non-symbolic trace format, with `build_id` read from the
@@ -470,8 +486,11 @@ crash:
 | `signal` on Android | `llvm-symbolizer` (NDK) | unstripped `.so` files, matched by build ID |
 | `signal`/`nsexception` on iOS | `atos` (macOS only) | dSYM bundles, matched by UUID |
 
+It pages through `crashlytics_unsymbolicated` by `(occurred_at, id)`, so a
+crash it cannot symbolicate (debug info missing) is skipped, not read again.
 Then it recomputes frames, fingerprint, title and subtitle with the function
-of section 6 and calls `crashlytics_symbolicate`. An app that sets
+of section 6 and calls `crashlytics_symbolicate`, with the exception type when
+symbolication renamed it (`retrace` on a JVM class). An app that sets
 `inAppPackages` passes the same packages with `--in-app-package` (repeatable),
 so the symbolicated crash groups like the original.
 
@@ -482,3 +501,16 @@ anon key (kept in the browser), signs in with Supabase Auth, and reads only
 through `crashlytics_dash_*` functions, so a signed-in user who is not in
 `crashlytics_admins` sees nothing. It is deployed to GitHub Pages and works
 with any project that ran `supabase/crashlytics.sql`.
+
+Active users (DAU, WAU, MAU, the daily active users of the Overview, the users
+of the user properties and the `crashlytics_dau` view) are installs with a
+session that started in the window. Events do not count: reading the events
+table, the largest, for a 30-day MAU on every Overview would be the slowest
+query of the dashboard. Sessions follow analytics consent (section 4), as the
+crash-free numbers do.
+
+The Events and Performance functions (`crashlytics_dash_events`, `_event`,
+`_performance`, `_trace`) read every event or trace of the range through an
+index, so their cost grows with the traffic in the range. Daily rollup tables
+are future work. Sums of metrics are numeric, so values near 1e308, which
+ingest accepts, add up without overflowing; percentiles are doubles.

@@ -617,6 +617,9 @@ begin
     (test.item('event', '{"at": "0000-12-11T10:00:00Z"}'), 'at'),
     (test.item('event', '{"at": "2026-12-11T10:00:00+15:00"}'), 'at'),
     (test.item('event', '{"at": "2026-12-11T10:00:00.1234567890Z"}'), 'at'),
+    (test.item('event', '{"at": "\u0662\u0660\u0662\u0666-12-11T10:00:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-11T10:00:00+\u0660\u0663:00"}'), 'at'),
+    (test.item('event', '{"at": "\uff12\uff10\uff12\uff16-12-11T10:00:00Z"}'), 'at'),
     (test.item('event', '{"user_id": 42}'), 'user_id'),
     (test.item('event', '{"user_id": {"id": 42}}'), 'user_id'),
     (test.item('event', jsonb_build_object('user_id', repeat('u', 257))), 'user_id'),
@@ -667,6 +670,7 @@ begin
     (test.item('crash') - 'kind', 'crash kind'),
     (test.item('crash') - 'exception_type', 'crash exception_type'),
     (test.item('crash', '{"exception_type": 5}'), 'crash exception_type'),
+    (test.item('crash', jsonb_build_object('exception_type', repeat('E', 1025))), 'crash exception_type'),
     (test.item('crash', '{"message": 5}'), 'crash message'),
     (test.item('crash', jsonb_build_object('message', repeat('é', 2048) || 'x')), 'crash message'),
     (test.item('crash', '{"reason": ["a"]}'), 'crash reason'),
@@ -687,10 +691,13 @@ begin
     (test.item('crash', jsonb_build_object('fingerprint', repeat('g', 64))), 'crash fingerprint'),
     (test.item('crash') - 'title', 'crash title'),
     (test.item('crash', '{"title": null}'), 'crash title'),
+    (test.item('crash', '{"title": 5}'), 'crash title'),
+    (test.item('crash', jsonb_build_object('title', repeat('t', 201))), 'crash title'),
     (test.item('crash', '{"subtitle": 5}'), 'crash subtitle'),
     (test.item('crash', jsonb_build_object('subtitle', repeat('s', 201))), 'crash subtitle'),
     (test.item('crash', '{"obfuscated": "no"}'), 'crash obfuscated'),
     (test.item('crash', '{"build_id": 5}'), 'crash build_id'),
+    (test.item('crash', jsonb_build_object('build_id', repeat('b', 129))), 'crash build_id'),
     (test.item('crash', '{"keys": ["screen"]}'), 'crash keys'),
     (test.item('crash', jsonb_build_object('keys', (select jsonb_object_agg('k' || n, n) from generate_series(1, 65) n))),
      'crash keys'),
@@ -763,7 +770,8 @@ declare
     test.item('crash', jsonb_build_object(
       'message', repeat('é', 2048), 'reason', null, 'stack_trace', repeat('x', 131072),
       'frames', (select jsonb_agg(v_frame) from generate_series(1, 256)), 'fingerprint', repeat('b', 64),
-      'subtitle', repeat('s', 200), 'obfuscated', true, 'build_id', 'c0ffee',
+      'subtitle', repeat('s', 200), 'obfuscated', true, 'build_id', repeat('c', 128),
+      'title', repeat('é', 200), 'exception_type', repeat('é', 1024),
       'keys', (select jsonb_object_agg(lpad(n::text, 64, 'k'), case when n = 1 then to_jsonb(repeat('v', 1024)) else to_jsonb(n) end)
                  from generate_series(1, 64) n),
       'logs', (select jsonb_agg(jsonb_build_object('at', test.iso(now()), 'message', repeat('m', 1024)))
@@ -799,6 +807,47 @@ begin
                         where id::text like '00000000-0000-4000-8000-00000000000%' and id::text not like '%5'),
                       array[now(), '2026-02-28T09:59:59.123457Z', '2024-02-29T03:30:00Z', '0001-01-01T00:00:00+05']::timestamptz[],
                       'times with offsets, nanoseconds, a leap day, year 1');
+end
+$$;
+
+\echo '== crashlytics_at reads the times the app sends, ASCII digits only, and never raises'
+do $$
+declare
+  c record;
+begin
+  -- Which one this pass runs on: ICU's \d also matches other scripts' digits.
+  perform test.expect((select datlocprovider in ('i', 'c') from pg_database where datname = current_database()), true,
+                      'a known locale provider');
+  for c in select * from (values
+    ('"2026-12-11T14:03:07Z"'::jsonb, '2026-12-11T14:03:07Z'::timestamptz),
+    ('"2026-12-11T14:03:07.123456789+05:30"', '2026-12-11T08:33:07.123457Z'),
+    ('"2026-12-11T14:03:07-0330"', '2026-12-11T17:33:07Z'),
+    ('"2026-12-11T14:03:07+14"', '2026-12-11T00:03:07Z'),
+    ('"2024-02-29T23:59:59Z"', '2024-02-29T23:59:59Z'),
+    ('"2026-02-29T00:00:00Z"', null),
+    ('"2026-04-31T00:00:00Z"', null),
+    ('"2026-12-11T24:00:00Z"', null),
+    ('"2026-12-11T23:60:00Z"', null),
+    ('"2026-12-11T23:00:60Z"', null),
+    ('"0000-01-01T00:00:00Z"', null),
+    ('"0001-01-01T00:00:00+14:00"', '0001-01-01T00:00:00+14:00'),
+    ('"2026-12-11T14:03:07z"', null),
+    ('"2026-12-11t14:03:07Z"', null),
+    ('"2026-12-11T14:03:07+15:00"', null),
+    ('"2026-12-11T14:03:07"', null),
+    ('"٢٠٢٦-12-11T14:03:07Z"', null),
+    ('"2026-١٢-11T14:03:07Z"', null),
+    ('"２０２６-12-11T14:03:07Z"', null),
+    ('"2026-12-11T14:03:07.١Z"', null),
+    ('" 2026-12-11T14:03:07Z"', null),
+    ('"2026-12-11T14:03:07Z\n"', null),
+    ('1765459200', null),
+    ('null', null),
+    (null, null)
+  ) t(at, expected) loop
+    perform test.expect(public.crashlytics_at(c.at), c.expected, format('crashlytics_at(%s)', c.at));
+  end loop;
+  perform test.expect(public.crashlytics_at('"9999-12-31T23:59:59-14:00"'), now(), 'the far future');
 end
 $$;
 
@@ -1089,7 +1138,7 @@ begin
 end
 $$;
 
-\echo '== a closed issue regresses on a new crash, a muted one stays muted, a duplicate changes neither'
+\echo '== a closed issue regresses on a new crash from since it was closed, a muted one stays muted, a duplicate changes neither'
 do $$
 declare
   v_crash jsonb := test.item('crash');
@@ -1100,17 +1149,30 @@ begin
   perform test.ingest(jsonb_build_array(v_crash));
   perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count)::text,
                       '(closed,1)', 'a duplicate');
-  perform test.ingest(jsonb_build_array(test.item('crash')));
+  -- New here, but from before the issue was closed.
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('at', test.iso(now() - interval '25 hours'))),
+                                        test.item('crash', jsonb_build_object('at', test.iso(now() - interval '1 day 1 second')))));
+  perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count)::text,
+                      '(closed,3)', 'new crashes from before it was closed, counted');
+  -- One from before and one from exactly when it was closed.
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('at', test.iso(now() - interval '2 days'))),
+                                        test.item('crash', jsonb_build_object('at', test.iso(now() - interval '1 day')))));
   perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count,
                           (test.issue(repeat('a', 64))).closed_at)::text,
-                      row('regressed', 2, now() - interval '1 day')::text, 'a new crash');
+                      row('regressed', 5, now() - interval '1 day')::text, 'a crash from since it was closed');
   perform test.ingest(jsonb_build_array(test.item('crash')));
   perform test.expect((test.issue(repeat('a', 64))).status, 'regressed', 'regressed stays regressed');
+
+  -- Closed with no closed_at (by hand): any new crash regresses it.
+  update public.crashlytics_issues set status = 'closed', closed_at = null;
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('at', test.iso(now() - interval '30 days')))));
+  perform test.expect((test.issue(repeat('a', 64))).status, 'regressed', 'closed without closed_at');
 
   update public.crashlytics_issues set status = 'muted';
   perform test.ingest(jsonb_build_array(test.item('crash', '{"fatal": true}')));
   perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count)::text,
-                      '(muted,4)', 'muted, counted');
+                      '(muted,8)', 'muted, counted');
+  perform test.expect_counts_true();
 end
 $$;
 
@@ -1332,9 +1394,90 @@ begin
                                    v_one ->> 'id', 'trace', '[]', v_new), '22023');
   perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, %L)',
                                    v_one ->> 'id', 'trace', '[]', v_new, 'title', repeat('s', 201)), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                   v_one ->> 'id', 'trace', '[]', v_new, repeat('t', 201)), '22023');
+  perform test.expect(public.crashlytics_symbolicate((v_one ->> 'id')::uuid, 'readable trace', v_frames, v_new,
+                                                     repeat('t', 200), 'SIGSEGV: SEGV_MAPERR'),
+                      (test.issue(v_new)).id, 'a title of 200 characters');
   perform test.act_as('postgres');
   perform test.expect((select symbolicated_stack_trace from public.crashlytics_crashes where id = (v_one ->> 'id')::uuid),
                       'readable trace', 'a refused call changes nothing');
+end
+$$;
+
+\echo '== crashlytics_unsymbolicated pages by (occurred_at, id), from where the last page ended'
+do $$
+declare
+  v_t timestamptz := now() - interval '1 hour';
+  v_ids uuid[];
+  v_page uuid[];
+  v_last public.crashlytics_crashes;
+  v_seen uuid[] := '{}';
+begin
+  perform test.reset();
+  -- Seven obfuscated crashes, three of them at v_t; 5 is of build b2.
+  perform test.ingest((select jsonb_agg(test.item('crash', jsonb_build_object('id', x.id, 'obfuscated', true, 'build_id', x.b,
+                                                                              'at', test.iso(x.at))))
+                         from (values (md5('1')::uuid, 'b1', v_t), (md5('2')::uuid, 'b1', v_t), (md5('3')::uuid, 'b1', v_t),
+                                      (md5('4')::uuid, 'b1', v_t - interval '1 minute'),
+                                      (md5('5')::uuid, 'b2', v_t + interval '1 minute'),
+                                      (md5('6')::uuid, 'b1', v_t + interval '2 minutes'),
+                                      (md5('7')::uuid, 'b1', v_t + interval '3 minutes')) x(id, b, at)));
+  -- 4, then the three at v_t by id, then 5, 6, 7.
+  v_ids := (select array_agg(c.id order by c.occurred_at, c.id) from public.crashlytics_crashes c);
+
+  perform test.act_as('service_role');
+  loop
+    v_page := (select array_agg(c.id order by c.occurred_at, c.id)
+                 from public.crashlytics_unsymbolicated(null, 2, v_last.occurred_at, v_last.id) c);
+    exit when v_page is null;
+    perform test.expect(cardinality(v_page) <= 2, true, 'a page of at most 2');
+    v_seen := v_seen || v_page;
+    select * into v_last from public.crashlytics_crashes c where c.id = v_page[cardinality(v_page)];
+  end loop;
+  perform test.expect(v_seen, v_ids, 'pages of two: every crash once, in order');
+  perform test.expect((select array_agg(c.id) from public.crashlytics_unsymbolicated(null, 10, v_t, v_ids[2]) c),
+                      v_ids[3:7], 'after the first at v_t');
+  perform test.expect((select array_agg(c.id) from public.crashlytics_unsymbolicated(null, 10, v_t) c),
+                      v_ids[5:7], 'after every crash at v_t');
+  perform test.expect((select array_agg(c.id) from public.crashlytics_unsymbolicated('b1', 10, v_t) c),
+                      v_ids[6:7], 'of build b1, after v_t');
+  perform test.expect((select array_agg(c.id) from public.crashlytics_unsymbolicated(p_limit => 0) c), null, 'a page of 0');
+  perform public.crashlytics_symbolicate(v_ids[3], 'readable', '[]', repeat('a', 64), 'title', null);
+  perform test.expect((select array_agg(c.id) from public.crashlytics_unsymbolicated() c),
+                      v_ids[1:2] || v_ids[4:7], 'without the one symbolicated');
+  perform test.act_as('postgres');
+  perform test.expect(row(to_regprocedure('public.crashlytics_unsymbolicated(text, integer)'),
+                          to_regprocedure('public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text)'))::text,
+                      '(,)', 'the signatures of the first version are gone');
+end
+$$;
+
+\echo '== crashlytics_symbolicate sets exception_type when given, and takes at most 128 KiB of trace'
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object(
+    'id', md5('J')::uuid, 'kind', 'jvm', 'exception_type', 'a.b', 'obfuscated', true))));
+  perform public.crashlytics_symbolicate(md5('J')::uuid, 'readable', '[]', repeat('a', 64), 't', null);
+  perform test.expect((select exception_type from public.crashlytics_crashes), 'a.b', 'no p_exception_type');
+  perform public.crashlytics_symbolicate(md5('J')::uuid, repeat('é', 65536), '[]', repeat('a', 64), 't', null,
+                                         'java.lang.IllegalStateException');
+  perform test.expect((select row(exception_type, octet_length(symbolicated_stack_trace))::text
+                         from public.crashlytics_crashes),
+                      '(java.lang.IllegalStateException,131072)', 'p_exception_type, and 128 KiB of trace');
+  perform public.crashlytics_symbolicate(md5('J')::uuid, 'again', '[]', repeat('a', 64), 't', null);
+  perform test.expect((select exception_type from public.crashlytics_crashes), 'java.lang.IllegalStateException',
+                      'kept when not given again');
+  perform public.crashlytics_symbolicate(md5('J')::uuid, 'again', '[]', repeat('a', 64), 't', null, repeat('E', 1024));
+  perform test.expect((select char_length(exception_type) from public.crashlytics_crashes), 1024, '1024 characters');
+
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                   md5('J')::uuid, repeat('é', 65536) || 'x', '[]', repeat('a', 64), 't'), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null, %L)',
+                                   md5('J')::uuid, 'again', '[]', repeat('a', 64), 't', repeat('E', 1025)), '22023');
+  perform test.expect((select row(char_length(exception_type), symbolicated_stack_trace)::text
+                         from public.crashlytics_crashes), '(1024,again)', 'refused calls change nothing');
 end
 $$;
 
@@ -1342,7 +1485,7 @@ $$;
 -- Retention
 -- =============================================================================
 
-\echo '== crashlytics_prune deletes what is older than retention_days, then the issues left with no crash'
+\echo '== crashlytics_prune deletes what is older than retention_days, the installs not seen since, then the issues left with no crash'
 do $$
 declare
   v_old text := test.iso(now() - interval '30 days 1 second');
@@ -1365,10 +1508,17 @@ begin
     test.item('crash', jsonb_build_object('fingerprint', v_a, 'at', v_kept)),
     test.item('crash', jsonb_build_object('fingerprint', v_b, 'at', v_old)),
     test.item('crash', jsonb_build_object('fingerprint', v_b, 'at', v_old))));
+  perform test.ingest(jsonb_build_array(test.item('user_property')), md5('old')::uuid);
+  perform test.ingest(jsonb_build_array(test.item('user_property')), md5('kept')::uuid);
+  update public.crashlytics_installs set last_seen_at = v_old::timestamptz where install_id = md5('old')::uuid;
+  update public.crashlytics_installs set last_seen_at = v_kept::timestamptz where install_id = md5('kept')::uuid;
 
   perform test.act_as('service_role');
   perform public.crashlytics_prune();
   perform test.act_as('postgres');
+  perform test.expect((select array_agg(install_id order by install_id) from public.crashlytics_installs),
+                      (select array_agg(x order by x) from unnest(array[test.install(), md5('kept')::uuid]) x),
+                      'the installs seen in the last 30 days');
   perform test.expect((select string_agg(x, ' ' order by x) from (
                          select 'event:' || occurred_at from public.crashlytics_events union all
                          select 'trace:' || occurred_at from public.crashlytics_traces union all
@@ -1389,11 +1539,191 @@ begin
   update public.crashlytics_settings set retention_days = 31;
   perform public.crashlytics_prune();
   perform test.expect((select count(*) from public.crashlytics_crashes), 2::bigint, 'a longer retention deletes nothing more');
+  perform test.expect((select count(*) from public.crashlytics_installs), 2::bigint, 'nor installs');
   update public.crashlytics_settings set retention_days = 29;
   perform public.crashlytics_prune();
   perform test.expect((select (select count(*) from public.crashlytics_events) + (select count(*) from public.crashlytics_traces)
                             + (select count(*) from public.crashlytics_sessions) + (select count(*) from public.crashlytics_crashes)
                             + (select count(*) from public.crashlytics_issues)), 0::bigint, 'a shorter one deletes the rest');
+  perform test.expect((select array_agg(install_id) from public.crashlytics_installs), array[test.install()],
+                      'but the install seen today');
+  -- Seen again: a new install, with no properties.
+  perform test.ingest(jsonb_build_array(test.item('event')), md5('old')::uuid);
+  perform test.expect((select row(first_seen_at, properties)::text from public.crashlytics_installs
+                        where install_id = md5('old')::uuid), row(now(), '{}'::jsonb)::text, 'an install pruned, then back');
+end
+$$;
+
+-- =============================================================================
+-- Lock order
+-- =============================================================================
+
+-- Each case below holds a row lock in a third connection, so the two calls
+-- reach their waits in the order that deadlocked before ingest, prune and
+-- symbolicate took locks in one order: installs, sessions, issues (by
+-- fingerprint), crashes.
+
+-- The backend of dblink connection p_conn.
+create function test.backend(p_conn text) returns integer language sql as $$
+  select pid from test.dblink(p_conn, 'select pg_backend_pid()') as t(pid integer)
+$$;
+
+-- Waits, up to 10 seconds, until backend p_pid waits for a lock.
+create function test.wait_for_lock(p_pid integer) returns void language plpgsql as $$
+begin
+  for i in 1..1000 loop
+    perform pg_stat_clear_snapshot();
+    if exists (select from pg_stat_activity where pid = p_pid and wait_event_type = 'Lock') then
+      return;
+    end if;
+    perform pg_sleep(0.01);
+  end loop;
+  raise exception 'backend % never waited for a lock', p_pid;
+end
+$$;
+
+-- The text answer of the query sent on p_conn, or its error.
+create function test.dblink_answer(p_conn text) returns text language plpgsql as $$
+declare
+  v_answer text;
+begin
+  select t.answer into v_answer from test.dblink_get_result(p_conn) as t(answer text);
+  return v_answer;
+exception when others then
+  return format('error %s: %s', sqlstate, sqlerrm);
+end
+$$;
+
+\echo '== crashlytics_symbolicate and crashlytics_ingest lock issues in one order'
+-- Issues c and f exist; crash C, obfuscated, is in f.
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(
+    test.item('crash', jsonb_build_object('id', md5('C')::uuid, 'fingerprint', repeat('f', 64), 'obfuscated', true)),
+    test.item('crash', jsonb_build_object('fingerprint', repeat('c', 64)))));
+end
+$$;
+do $$
+declare
+  v_ingest text := format('select public.crashlytics_ingest(%L)::text', test.batch(jsonb_build_array(
+    test.item('crash', jsonb_build_object('fingerprint', repeat('a', 64))),
+    test.item('crash', jsonb_build_object('fingerprint', repeat('c', 64))),
+    test.item('crash', jsonb_build_object('fingerprint', repeat('f', 64)))), md5('other')::uuid));
+  v_symbolicate text := format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)::text',
+                               md5('C')::uuid, 'readable', '[]', repeat('a', 64), 'cart.dart - x');
+  v_ingest_pid integer;
+  v_symbolicate_pid integer;
+begin
+  perform test.dblink_connect('hold', 'dbname=' || current_database());
+  perform test.dblink_connect('ingest', 'dbname=' || current_database());
+  perform test.dblink_connect('symbolicate', 'dbname=' || current_database());
+  v_ingest_pid := test.backend('ingest');
+  v_symbolicate_pid := test.backend('symbolicate');
+  perform test.dblink_exec('hold', 'begin');
+  perform * from test.dblink('hold', format('select 1 from public.crashlytics_issues where fingerprint = %L for update',
+                                            repeat('c', 64))) as t(x integer);
+  -- Ingest makes issue a, then waits for c.
+  perform test.dblink_send_query('ingest', v_ingest);
+  perform test.wait_for_lock(v_ingest_pid);
+  -- Symbolicate needs a too, and f, which ingest wants next.
+  perform test.dblink_send_query('symbolicate', v_symbolicate);
+  perform test.wait_for_lock(v_symbolicate_pid);
+  perform test.dblink_exec('hold', 'commit');
+  perform test.expect(test.dblink_answer('ingest'), test.answer(3, 0)::text, 'ingest');
+  perform test.expect(test.dblink_answer('symbolicate'), (test.issue(repeat('a', 64))).id::text, 'symbolicate');
+  perform test.dblink_disconnect('hold');
+  perform test.dblink_disconnect('ingest');
+  perform test.dblink_disconnect('symbolicate');
+  perform test.expect((select string_agg(left(fingerprint, 1) || ':' || crash_count, ' ' order by fingerprint)
+                         from public.crashlytics_issues), 'a:2 c:2 f:1', 'the issues');
+  perform test.expect_counts_true();
+end
+$$;
+
+\echo '== crashlytics_prune and crashlytics_ingest lock sessions, issues and crashes in one order'
+-- Session S started 100 days ago; crashes old1 (issue d) and old2 (issue e)
+-- are as old; issue d has a recent crash too.
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(
+    test.item('session', jsonb_build_object('id', md5('S')::uuid, 'at', test.iso(now() - interval '100 days'))),
+    test.item('crash', jsonb_build_object('id', md5('old1')::uuid, 'fingerprint', repeat('d', 64),
+                                          'at', test.iso(now() - interval '100 days'))),
+    test.item('crash', jsonb_build_object('id', md5('old2')::uuid, 'fingerprint', repeat('e', 64),
+                                          'at', test.iso(now() - interval '100 days'))),
+    test.item('crash', jsonb_build_object('fingerprint', repeat('d', 64)))));
+end
+$$;
+do $$
+declare
+  v_ingest text := format('select public.crashlytics_ingest(%L)::text', test.batch(jsonb_build_array(
+    test.item('crash', jsonb_build_object('fingerprint', repeat('d', 64), 'fatal', true, 'session_id', md5('S')::uuid)))));
+  v_ingest_pid integer;
+  v_prune_pid integer;
+begin
+  perform test.dblink_connect('hold', 'dbname=' || current_database());
+  perform test.dblink_connect('ingest', 'dbname=' || current_database());
+  perform test.dblink_connect('prune', 'dbname=' || current_database());
+  v_ingest_pid := test.backend('ingest');
+  v_prune_pid := test.backend('prune');
+  perform test.dblink_exec('hold', 'begin');
+  perform * from test.dblink('hold', format('select 1 from public.crashlytics_crashes where id = %L for update',
+                                            md5('old2')::uuid)) as t(x integer);
+  -- Prune deletes session S, then waits for crash old2.
+  perform test.dblink_send_query('prune', 'select public.crashlytics_prune()::text');
+  perform test.wait_for_lock(v_prune_pid);
+  -- Ingest marks session S crashed, so it waits for prune.
+  perform test.dblink_send_query('ingest', v_ingest);
+  perform test.wait_for_lock(v_ingest_pid);
+  perform test.dblink_exec('hold', 'commit');
+  perform test.expect(test.dblink_answer('prune'), '', 'prune');
+  perform test.expect(test.dblink_answer('ingest'), test.answer(1, 0)::text, 'ingest');
+  perform test.dblink_disconnect('hold');
+  perform test.dblink_disconnect('ingest');
+  perform test.dblink_disconnect('prune');
+  perform test.expect((select string_agg(left(fingerprint, 1) || ':' || crash_count, ' ' order by fingerprint)
+                         from public.crashlytics_issues), 'd:2', 'the issues');
+  perform test.expect((select count(*) from public.crashlytics_sessions), 0::bigint, 'the old session is pruned');
+  perform test.expect_counts_true();
+end
+$$;
+
+\echo '== crashlytics_symbolicate of a crash another call moves meanwhile gives 40001, and works when called again'
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(
+    test.item('crash', jsonb_build_object('id', md5('C')::uuid, 'fingerprint', repeat('f', 64), 'obfuscated', true))));
+end
+$$;
+do $$
+declare
+  v_call text := 'select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)::text';
+  v_second_pid integer;
+begin
+  perform test.dblink_connect('first', 'dbname=' || current_database());
+  perform test.dblink_connect('second', 'dbname=' || current_database());
+  v_second_pid := test.backend('second');
+  -- The first call moves C to issue a, and deletes f, uncommitted.
+  perform test.dblink_exec('first', 'begin');
+  perform * from test.dblink('first', format(v_call, md5('C')::uuid, 'readable', '[]', repeat('a', 64), 'a'))
+    as t(x text);
+  -- The second read C in f, and waits for f.
+  perform test.dblink_send_query('second', format(v_call, md5('C')::uuid, 'readable', '[]', repeat('b', 64), 'b'));
+  perform test.wait_for_lock(v_second_pid);
+  perform test.dblink_exec('first', 'commit');
+  perform test.expect(left(test.dblink_answer('second'), 11), 'error 40001', 'the second call');
+  perform test.dblink_disconnect('first');
+  perform test.dblink_disconnect('second');
+  perform test.expect((select string_agg(left(fingerprint, 1) || ':' || crash_count, ' ' order by fingerprint)
+                         from public.crashlytics_issues), 'a:1', 'the issues after the first call');
+
+  perform public.crashlytics_symbolicate(md5('C')::uuid, 'readable', '[]', repeat('b', 64), 'b', null);
+  perform test.expect((select string_agg(left(fingerprint, 1) || ':' || crash_count, ' ' order by fingerprint)
+                         from public.crashlytics_issues), 'b:1', 'the issues after calling again');
+  perform test.expect_counts_true();
 end
 $$;
 
@@ -1420,6 +1750,15 @@ begin
     'admins', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_admins a)))::text, false);
 end
 $$;
+-- What an install of the first version has: the old signatures and index.
+create function public.crashlytics_unsymbolicated(p_build_id text, p_limit integer)
+  returns setof public.crashlytics_crashes language sql as $$ select * from public.crashlytics_crashes limit 0 $$;
+create function public.crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text,
+                                               p_title text, p_subtitle text)
+  returns bigint language sql as $$ select 0::bigint $$;
+drop index public.crashlytics_crashes_unsymbolicated_page_idx;
+create index crashlytics_crashes_unsymbolicated_idx on public.crashlytics_crashes (occurred_at)
+  where obfuscated and symbolicated_stack_trace is null;
 \ir ../crashlytics.sql
 do $$
 begin
@@ -1433,6 +1772,13 @@ begin
     'traces', (select jsonb_agg(to_jsonb(t)) from public.crashlytics_traces t),
     'admins', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_admins a))),
     current_setting('test.before')::jsonb, 'every row after running the script again');
+  perform test.expect(row(to_regprocedure('public.crashlytics_unsymbolicated(text, integer)'),
+                          to_regprocedure('public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text)'),
+                          to_regclass('public.crashlytics_crashes_unsymbolicated_idx'),
+                          to_regclass('public.crashlytics_crashes_unsymbolicated_page_idx'))::text,
+                      '(,,,crashlytics_crashes_unsymbolicated_page_idx)', 'the first version''s signatures and index replaced');
+  perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
+                         and proname like 'crashlytics\_%'), 30::bigint, 'functions after running the script again');
 end
 $$;
 

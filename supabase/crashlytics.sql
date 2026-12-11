@@ -33,10 +33,11 @@
 -- to crashlytics_symbolicate(), which moves the crash to the issue of its new
 -- fingerprint.
 --
--- Retention: crashlytics_prune() deletes the events, traces, sessions and
--- crashes older than retention_days (default 90), then the issues left with
--- no crash. Where pg_cron exists this script schedules it daily as the job
--- 'crashlytics_prune'; elsewhere call it yourself.
+-- Retention: crashlytics_prune() deletes the installs not seen for
+-- retention_days (default 90), the events, traces, sessions and crashes older
+-- than that, then the issues left with no crash. Where pg_cron exists this
+-- script schedules it daily as the job 'crashlytics_prune'; elsewhere call it
+-- yourself.
 
 begin;
 
@@ -143,6 +144,7 @@ create table if not exists public.crashlytics_crashes (
   user_id                  text,
   fatal                    boolean not null,
   kind                     text not null,
+  -- Replaced by crashlytics_symbolicate when it is given one.
   exception_type           text not null,
   message                  text,
   reason                   text,
@@ -170,7 +172,10 @@ create index if not exists crashlytics_crashes_issue_id_occurred_at_idx on publi
 create index if not exists crashlytics_crashes_occurred_at_idx on public.crashlytics_crashes (occurred_at);
 -- For marking a session crashed when its row arrives after its fatal crash.
 create index if not exists crashlytics_crashes_fatal_session_id_idx on public.crashlytics_crashes (session_id) where fatal;
-create index if not exists crashlytics_crashes_unsymbolicated_idx on public.crashlytics_crashes (occurred_at)
+-- crashlytics_unsymbolicated pages through it by (occurred_at, id). The
+-- index of earlier versions had occurred_at alone.
+drop index if exists public.crashlytics_crashes_unsymbolicated_idx;
+create index if not exists crashlytics_crashes_unsymbolicated_page_idx on public.crashlytics_crashes (occurred_at, id)
   where obfuscated and symbolicated_stack_trace is null;
 
 create table if not exists public.crashlytics_traces (
@@ -265,6 +270,9 @@ $$;
 -- An ISO 8601 time with an offset, as the app sends it
 -- ("2026-12-11T14:03:07.123456Z", "...-03:00"), or null when it is anything
 -- else. A time more than 24 hours ahead of the server's clock is now().
+-- [0-9], never \d: in an ICU database \d also matches the digits of other
+-- scripts, which the casts below raise on. The match fixes where each field
+-- is, so substr reads them; a regexp_match per call cost about 1 ms.
 create or replace function public.crashlytics_at(p_value jsonb)
 returns timestamptz
 language sql
@@ -272,17 +280,23 @@ stable
 set search_path = ''
 as $$
   select case
-    when m is null then null
+    when jsonb_typeof(p_value) is distinct from 'string' then null
+    when not (p_value #>> '{}')
+             ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-](0[0-9]|1[0-4])(:?[0-5][0-9])?)$'
+      then null
     -- Checked before the cast, which raises on them.
-    when m[1]::int = 0 or m[2]::int not between 1 and 12 or m[4]::int > 23 or m[5]::int > 59 or m[6]::int > 59 then null
-    when m[3]::int not between 1 and extract(day from make_date(m[1]::int, m[2]::int, 1) + interval '1 month - 1 day') then null
+    when substr(p_value #>> '{}', 1, 4)::int = 0
+      or substr(p_value #>> '{}', 6, 2)::int not between 1 and 12
+      or substr(p_value #>> '{}', 12, 2)::int > 23
+      or substr(p_value #>> '{}', 15, 2)::int > 59
+      or substr(p_value #>> '{}', 18, 2)::int > 59 then null
+    when substr(p_value #>> '{}', 9, 2)::int
+           not between 1 and extract(day from make_date(substr(p_value #>> '{}', 1, 4)::int,
+                                                       substr(p_value #>> '{}', 6, 2)::int, 1)
+                                               + interval '1 month - 1 day') then null
     when (p_value #>> '{}')::timestamptz > now() + interval '24 hours' then now()
     else (p_value #>> '{}')::timestamptz
   end
-    from (select case when jsonb_typeof(p_value) = 'string'
-                      then regexp_match(p_value #>> '{}',
-                                        '^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d{1,9})?(?:Z|[+-](?:0\d|1[0-4])(?::?[0-5]\d)?)$')
-                 end as m) x
 $$;
 
 -- A flat JSON object (or null, or nothing) of at most p_max_keys keys, each
@@ -410,7 +424,8 @@ as $$
       when jsonb_typeof(p_item -> 'fatal') is distinct from 'boolean' then 'crash fatal'
       when jsonb_typeof(p_item -> 'kind') is distinct from 'string'
            or p_item ->> 'kind' not in ('dart', 'flutter', 'jvm', 'nsexception', 'signal', 'anr') then 'crash kind'
-      when jsonb_typeof(p_item -> 'exception_type') is distinct from 'string' then 'crash exception_type'
+      when jsonb_typeof(p_item -> 'exception_type') is distinct from 'string'
+           or char_length(p_item ->> 'exception_type') > 1024 then 'crash exception_type'
       when coalesce(jsonb_typeof(p_item -> 'message'), 'null') not in ('string', 'null')
            or octet_length(p_item ->> 'message') > 4096 then 'crash message'
       when coalesce(jsonb_typeof(p_item -> 'reason'), 'null') not in ('string', 'null')
@@ -420,10 +435,11 @@ as $$
       when not public.crashlytics_frames_ok(p_item -> 'frames') then 'crash frames'
       when jsonb_typeof(p_item -> 'fingerprint') is distinct from 'string'
            or p_item ->> 'fingerprint' !~ '^[0-9a-f]{64}$' then 'crash fingerprint'
-      when jsonb_typeof(p_item -> 'title') is distinct from 'string' then 'crash title'
+      when jsonb_typeof(p_item -> 'title') is distinct from 'string'
+           or char_length(p_item ->> 'title') > 200 then 'crash title'
       when not public.crashlytics_str_ok(p_item -> 'subtitle', 200) then 'crash subtitle'
       when coalesce(jsonb_typeof(p_item -> 'obfuscated'), 'null') not in ('boolean', 'null') then 'crash obfuscated'
-      when coalesce(jsonb_typeof(p_item -> 'build_id'), 'null') not in ('string', 'null') then 'crash build_id'
+      when not public.crashlytics_str_ok(p_item -> 'build_id', 128) then 'crash build_id'
       when not public.crashlytics_map_ok(p_item -> 'keys', 64, '^.{0,64}$', '{string,number,boolean}', 1024) then 'crash keys'
       when coalesce(jsonb_typeof(p_item -> 'logs'), 'null') = 'null' then null
       when jsonb_typeof(p_item -> 'logs') <> 'array' then 'crash logs'
@@ -599,6 +615,19 @@ begin
   get diagnostics v_count = row_count;
   v_accepted := v_accepted + v_count;
 
+  -- The sessions of this batch's fatal crashes, before any issue is locked:
+  -- ingest, prune and symbolicate lock rows in one order (installs, sessions,
+  -- issues by fingerprint, crashes), so that none of them deadlock. A crash
+  -- sent again marks nothing new; one whose session comes later is marked
+  -- when the session is inserted, above.
+  update public.crashlytics_sessions s
+     set crashed = true
+   where s.id in (select (i.e ->> 'session_id')::uuid
+                    from jsonb_array_elements(v_items) with ordinality as i(e, n)
+                   where v_ok[i.n::int] and i.e ->> 'type' = 'crash' and (i.e ->> 'fatal')::boolean)
+     and s.install_id = v_install
+     and not s.crashed;
+
   insert into public.crashlytics_events (id, install_id, session_id, name, params, user_id, app_version, platform, occurred_at)
   select (i.e ->> 'id')::uuid, v_install, (i.e ->> 'session_id')::uuid, i.e ->> 'name',
          coalesce(nullif(i.e -> 'params', 'null'), '{}'), i.e ->> 'user_id',
@@ -624,8 +653,7 @@ begin
   v_accepted := v_accepted + v_count;
 
   -- Crashes. First the issue of each fingerprint, made with no crashes if it
-  -- is new, and locked in fingerprint order, the order crashlytics_prune and
-  -- crashlytics_symbolicate lock them in, so that none of them deadlock.
+  -- is new, and locked in fingerprint order, then the crashes.
   with crashes as (
     select i.e ->> 'fingerprint' as fingerprint, i.e ->> 'title' as title, i.e ->> 'subtitle' as subtitle,
            i.e ->> 'kind' as kind, public.crashlytics_at(i.e -> 'at') as at, i.n,
@@ -663,7 +691,7 @@ begin
               from jsonb_array_elements(v_items) with ordinality as i(e, n)
              where v_ok[i.n::int] and i.e ->> 'type' = 'crash') c
     on conflict (id) do nothing
-    returning issue_id, session_id, fatal, occurred_at, app_version
+    returning issue_id, fatal, occurred_at, app_version
   ), counted as (
     select a.issue_id, count(*) as crashes, bool_or(a.fatal) as fatal,
            min(a.occurred_at) as first_at, (array_agg(a.app_version order by a.occurred_at))[1] as first_version,
@@ -680,16 +708,12 @@ begin
            first_version = case when c.first_at < s.first_seen_at then c.first_version else s.first_version end,
            last_seen_at = greatest(s.last_seen_at, c.last_at),
            last_version = case when c.last_at >= s.last_seen_at then c.last_version else s.last_version end,
-           status = case when s.status = 'closed' then 'regressed' else s.status end
+           -- Not for crashes from before it was closed (a native report read
+           -- late, a batch kept offline): the fix may well be in.
+           status = case when s.status = 'closed' and coalesce(c.last_at >= s.closed_at, true) then 'regressed'
+                         else s.status end
       from counted c
      where s.id = c.issue_id
-  ), marked as (
-    -- A session that arrives later is marked when it is inserted, above.
-    update public.crashlytics_sessions s
-       set crashed = true
-     where s.id in (select a.session_id from added a where a.fatal)
-       and s.install_id = v_install
-       and not s.crashed
   )
   select count(*) into v_count from added;
   v_accepted := v_accepted + v_count;
@@ -739,29 +763,46 @@ $$;
 -- Symbolication
 -- =============================================================================
 
--- The crashes whose frames have no symbols yet, oldest first, of one build
--- (build_id) or of all. For the symbolize command, with the service role key.
-create or replace function public.crashlytics_unsymbolicated(p_build_id text default null, p_limit integer default 100)
+-- The signatures of earlier versions, without paging and without
+-- p_exception_type: replaced, not overloaded.
+drop function if exists public.crashlytics_unsymbolicated(text, integer);
+drop function if exists public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text);
+
+-- The crashes whose frames have no symbols yet, of one build (build_id) or of
+-- all, ordered by (occurred_at, id). For the symbolize command, with the
+-- service role key. Pages: pass the occurred_at and id of the last crash of a
+-- page to get the crashes after it, so a crash that cannot be symbolicated
+-- does not come back on every page. p_after_occurred_at alone is after every
+-- crash at that time.
+create or replace function public.crashlytics_unsymbolicated(p_build_id text default null, p_limit integer default 100,
+                                                             p_after_occurred_at timestamptz default null,
+                                                             p_after_id uuid default null)
 returns setof public.crashlytics_crashes
 language sql
 stable
 set search_path = ''
 as $$
+  -- crashlytics_crashes_unsymbolicated_page_idx, from the cursor on. coalesce,
+  -- not an or: a row comparison the index can start from.
   select c.*
     from public.crashlytics_crashes c
    where c.obfuscated and c.symbolicated_stack_trace is null
+     and (c.occurred_at, c.id) > (coalesce(p_after_occurred_at, '-infinity'),
+                                  coalesce(p_after_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff'))
      and (p_build_id is null or c.build_id = p_build_id)
    order by c.occurred_at, c.id
    limit p_limit
 $$;
 
--- Stores the readable trace of a crash with its frames, fingerprint, title
--- and subtitle recomputed from it, and moves the crash to the issue of that
--- fingerprint, made if new. The old issue counts one crash less and is
--- deleted when it has none left. Returns the crash's issue. Running it again
--- with the same arguments changes nothing more.
+-- Stores the readable trace of a crash (at most 128 KiB) with its frames,
+-- fingerprint, title and subtitle recomputed from it, and its exception_type
+-- when p_exception_type is given (retrace renames a class), and moves the
+-- crash to the issue of that fingerprint, made if new. The old issue counts
+-- one crash less and is deleted when it has none left. Returns the crash's
+-- issue. Running it again with the same arguments changes nothing more.
 create or replace function public.crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb,
-                                                          p_fingerprint text, p_title text, p_subtitle text)
+                                                          p_fingerprint text, p_title text, p_subtitle text,
+                                                          p_exception_type text default null)
 returns bigint
 language plpgsql
 security definer
@@ -769,40 +810,63 @@ set search_path = ''
 as $$
 declare
   v_crash public.crashlytics_crashes;
+  v_old_issue bigint;
+  v_fingerprint text;
   v_issue bigint;
 begin
   if p_stack_trace is null then
     raise exception 'crashlytics: no stack_trace' using errcode = '22023';
+  elsif octet_length(p_stack_trace) > 131072 then
+    raise exception 'crashlytics: stack_trace larger than 128 KiB' using errcode = '22023';
   elsif jsonb_typeof(p_frames) is distinct from 'array' or not public.crashlytics_frames_ok(p_frames) then
     raise exception 'crashlytics: invalid frames' using errcode = '22023';
   elsif p_fingerprint is null or p_fingerprint !~ '^[0-9a-f]{64}$' then
     raise exception 'crashlytics: invalid fingerprint' using errcode = '22023';
   elsif p_title is null then
     raise exception 'crashlytics: no title' using errcode = '22023';
+  elsif char_length(p_title) > 200 then
+    raise exception 'crashlytics: title longer than 200 characters' using errcode = '22023';
   elsif char_length(p_subtitle) > 200 then
     raise exception 'crashlytics: subtitle longer than 200 characters' using errcode = '22023';
+  elsif char_length(p_exception_type) > 1024 then
+    raise exception 'crashlytics: exception_type longer than 1024 characters' using errcode = '22023';
   end if;
 
-  select * into v_crash from public.crashlytics_crashes c where c.id = p_crash_id for update;
+  select * into v_crash from public.crashlytics_crashes c where c.id = p_crash_id;
   if not found then
     raise exception 'crashlytics: no crash %', p_crash_id using errcode = 'P0002';
   end if;
+  v_old_issue := v_crash.issue_id;
 
-  -- In fingerprint order, as crashlytics_ingest locks them.
-  perform 1 from public.crashlytics_issues s
-   where s.id = v_crash.issue_id or s.fingerprint = p_fingerprint
-   order by s.fingerprint
-     for update;
-  insert into public.crashlytics_issues as s
-         (fingerprint, title, subtitle, kind, first_seen_at, last_seen_at, first_version, last_version)
-  values (p_fingerprint, p_title, p_subtitle, v_crash.kind, v_crash.occurred_at, v_crash.occurred_at,
-          v_crash.app_version, v_crash.app_version)
-  on conflict (fingerprint) do update set fingerprint = excluded.fingerprint
-  returning s.id into v_issue;
+  -- The old and the new issue (made if new), in fingerprint order, then the
+  -- crash: the order crashlytics_ingest and crashlytics_prune lock them in.
+  for v_fingerprint in select distinct f
+                         from unnest(array[(select s.fingerprint from public.crashlytics_issues s where s.id = v_old_issue),
+                                           p_fingerprint]) f
+                        order by f loop
+    if v_fingerprint = p_fingerprint then
+      insert into public.crashlytics_issues as s
+             (fingerprint, title, subtitle, kind, first_seen_at, last_seen_at, first_version, last_version)
+      values (p_fingerprint, p_title, p_subtitle, v_crash.kind, v_crash.occurred_at, v_crash.occurred_at,
+              v_crash.app_version, v_crash.app_version)
+      on conflict (fingerprint) do update set fingerprint = excluded.fingerprint
+      returning s.id into v_issue;
+    else
+      perform 1 from public.crashlytics_issues s where s.fingerprint = v_fingerprint for update;
+    end if;
+  end loop;
+  select * into v_crash from public.crashlytics_crashes c where c.id = p_crash_id for update;
+  if not found then
+    raise exception 'crashlytics: no crash %', p_crash_id using errcode = 'P0002';
+  elsif v_crash.issue_id <> v_old_issue then
+    -- Another call moved it meanwhile: the issue locked above is not its own.
+    raise exception 'crashlytics: crash % moved meanwhile, call again', p_crash_id using errcode = '40001';
+  end if;
 
   update public.crashlytics_crashes c
      set issue_id = v_issue, symbolicated_stack_trace = p_stack_trace, frames = p_frames,
-         fingerprint = p_fingerprint, title = p_title, subtitle = p_subtitle
+         fingerprint = p_fingerprint, title = p_title, subtitle = p_subtitle,
+         exception_type = coalesce(p_exception_type, c.exception_type)
    where c.id = p_crash_id;
 
   if v_issue <> v_crash.issue_id then
@@ -826,9 +890,10 @@ $$;
 -- Retention
 -- =============================================================================
 
--- Deletes the events, traces, sessions (by when they started) and crashes
--- older than retention_days, then the issues left with no crash. An issue
--- keeps its first and last seen: they say when, not how many.
+-- Deletes the installs not seen for retention_days (their user properties
+-- with them), and the events, traces, sessions (by when they started) and
+-- crashes older than that, then the issues left with no crash. An issue keeps
+-- its first and last seen: they say when, not how many.
 create or replace function public.crashlytics_prune()
 returns void
 language plpgsql
@@ -840,19 +905,30 @@ declare
   v_issues bigint[];
   v_counts bigint[];
 begin
+  -- crashlytics_installs_last_seen_at_idx. An install that calls again is
+  -- inserted again, as new.
+  delete from public.crashlytics_installs i where i.last_seen_at < v_cutoff;
+  delete from public.crashlytics_sessions s where s.started_at < v_cutoff;
   delete from public.crashlytics_events e where e.occurred_at < v_cutoff;
   delete from public.crashlytics_traces t where t.occurred_at < v_cutoff;
-  delete from public.crashlytics_sessions s where s.started_at < v_cutoff;
 
+  -- The issues of the crashes to delete before the crashes, in fingerprint
+  -- order: the order crashlytics_ingest and crashlytics_symbolicate lock
+  -- them in.
+  perform 1 from public.crashlytics_issues s
+   where s.id in (select c.issue_id from public.crashlytics_crashes c where c.occurred_at < v_cutoff)
+   order by s.fingerprint
+     for update;
   with gone as (
     delete from public.crashlytics_crashes c where c.occurred_at < v_cutoff returning c.issue_id
   )
   select array_agg(g.issue_id), array_agg(g.crashes) into v_issues, v_counts
     from (select gone.issue_id, count(*) as crashes from gone group by gone.issue_id) g;
 
-  -- In fingerprint order, as crashlytics_ingest locks them.
-  perform 1 from public.crashlytics_issues s where s.id = any (v_issues) order by s.fingerprint for update;
-  -- Relative, so that a crash ingested meanwhile still counts.
+  -- Relative, so that a crash ingested meanwhile still counts. shortcut: a
+  -- crash crashlytics_symbolicate moved since the lock above counts where it
+  -- is now, an issue locked only here, out of order; a deadlock with an
+  -- ingest of that issue is possible, and the retry of either fixes it.
   update public.crashlytics_issues s
      set crash_count = s.crash_count - u.crashes
     from unnest(v_issues, v_counts) as u(id, crashes)
@@ -884,16 +960,16 @@ revoke all on function
   public.crashlytics_auth_uid(),
   public.crashlytics_ingest(jsonb),
   public.crashlytics_is_admin(),
-  public.crashlytics_unsymbolicated(text, integer),
-  public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text),
+  public.crashlytics_unsymbolicated(text, integer, timestamptz, uuid),
+  public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text, text),
   public.crashlytics_prune()
   from public, anon, authenticated, service_role;
 
 grant execute on function public.crashlytics_ingest(jsonb) to anon, authenticated;
 grant execute on function public.crashlytics_is_admin() to authenticated;
 grant execute on function
-  public.crashlytics_unsymbolicated(text, integer),
-  public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text),
+  public.crashlytics_unsymbolicated(text, integer, timestamptz, uuid),
+  public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text, text),
   public.crashlytics_prune()
   to service_role;
 
@@ -930,7 +1006,12 @@ $install$;
 -- the range touches. Lists take p_limit (capped at 200) and p_offset, and
 -- "total" is their length before paging. Each comment names the index its
 -- queries read through; the platform and version filters are checked on the
--- rows found.
+-- rows found. Active users are installs with a session that started then:
+-- the events table is the largest, and reading it for a 30-day MAU on every
+-- Overview load would be the slowest query here.
+-- shortcut: crashlytics_dash_events, _event, _performance and _trace read
+-- every event or trace of the range through its index; add daily rollup
+-- tables when that gets slow.
 
 -- 42501 unless the caller is in crashlytics_admins.
 create or replace function public.crashlytics_require_admin()
@@ -1006,8 +1087,8 @@ $$;
 --   crash_free_sessions: of the sessions that started in the range, those
 --     not crashed.
 --   rate: crash_free / total to six decimals, null when total is 0.
---   dau, wau, mau: installs with a session that started, or an event, in the
---     24 hours, 7 days or 30 days before p_to, whatever p_from is.
+--   dau, wau, mau: installs with a session that started in the 24 hours,
+--     7 days or 30 days before p_to, whatever p_from is.
 --   crashes, fatal_crashes: crashes in the range.
 --   new_issues: issues first seen in the range; regressed_issues: issues
 --     regressed now. Both count only issues with a crash in the range.
@@ -1047,18 +1128,12 @@ begin
          and (p_app_version is null or c.app_version = p_app_version)
     ), active as (
       -- From 30 days before p_to for mau, or from p_from when that is earlier.
-      -- crashlytics_sessions_started_at_idx, crashlytics_events_occurred_at_idx
+      -- crashlytics_sessions_started_at_idx
       select s.install_id, s.started_at as at
         from public.crashlytics_sessions s
        where s.started_at >= least(p_from, p_to - interval '30 days') and s.started_at < p_to
          and (p_platform is null or s.platform = p_platform)
          and (p_app_version is null or s.app_version = p_app_version)
-      union all
-      select e.install_id, e.occurred_at
-        from public.crashlytics_events e
-       where e.occurred_at >= least(p_from, p_to - interval '30 days') and e.occurred_at < p_to
-         and (p_platform is null or e.platform = p_platform)
-         and (p_app_version is null or e.app_version = p_app_version)
     ), users as (
       select count(*) as total, count(*) filter (where f.install_id is null) as crash_free
         from (select distinct s.install_id from sessions s) u
@@ -1430,9 +1505,9 @@ begin
 end;
 $$;
 
--- The installs active in the range (a session that started in it, or an
--- event), and their 25 most common user properties as they are now, each with
--- its 10 most common values.
+-- The installs active in the range (a session that started in it), and
+-- their 25 most common user properties as they are now, each with its 10
+-- most common values.
 -- {"users": 3, "properties": [{"name": "plan", "users": 3, "values": [{"value": "pro", "users": 2}, ...]}, ...]}
 create or replace function public.crashlytics_dash_user_properties(p_from timestamptz, p_to timestamptz,
                                                                    p_platform text default null,
@@ -1449,18 +1524,12 @@ begin
   perform public.crashlytics_check_range(p_from, p_to);
   return (
     with active as (
-      -- crashlytics_sessions_started_at_idx, crashlytics_events_occurred_at_idx
-      select s.install_id
+      -- crashlytics_sessions_started_at_idx
+      select distinct s.install_id
         from public.crashlytics_sessions s
        where s.started_at >= p_from and s.started_at < p_to
          and (p_platform is null or s.platform = p_platform)
          and (p_app_version is null or s.app_version = p_app_version)
-      union
-      select e.install_id
-        from public.crashlytics_events e
-       where e.occurred_at >= p_from and e.occurred_at < p_to
-         and (p_platform is null or e.platform = p_platform)
-         and (p_app_version is null or e.app_version = p_app_version)
     ), props as (
       -- The installs by their key.
       select p.key, p.value
@@ -1491,7 +1560,8 @@ $$;
 -- (custom, http, screen, app_start) or all, the most frequent first: count and
 -- percentiles of duration_ms; errors (http only: no response, 4xx or 5xx);
 -- the sums of the screen metrics frames_total, frames_slow and frames_frozen
--- (null for traces without them).
+-- (null for traces without them), as numeric: a double sum of values near
+-- 1e308, which ingest lets in, would overflow (22003).
 -- {"total": 4, "traces": [{"kind": "http", "name": "GET api.example.com/items/*", "count": 5,
 --   "p50": 300, "p90": 460, "p95": 480, "errors": 2, "frames_total": null, "frames_slow": null, "frames_frozen": null}, ...]}
 create or replace function public.crashlytics_dash_performance(p_from timestamptz, p_to timestamptz,
@@ -1521,9 +1591,9 @@ begin
              percentile_cont(array[0.5, 0.9, 0.95]) within group (order by t.duration_ms) as p,
              case when t.kind = 'http' then count(*) filter (where t.attributes ->> 'status' ~ '^(0|[45][0-9][0-9])$') end
                as errors,
-             sum((t.metrics ->> 'frames_total')::double precision) as frames_total,
-             sum((t.metrics ->> 'frames_slow')::double precision) as frames_slow,
-             sum((t.metrics ->> 'frames_frozen')::double precision) as frames_frozen,
+             sum((t.metrics ->> 'frames_total')::numeric) as frames_total,
+             sum((t.metrics ->> 'frames_slow')::numeric) as frames_slow,
+             sum((t.metrics ->> 'frames_frozen')::numeric) as frames_frozen,
              row_number() over (order by count(*) desc, t.kind, t.name) as n
         from public.crashlytics_traces t
        where t.occurred_at >= p_from and t.occurred_at < p_to
@@ -1547,7 +1617,7 @@ $$;
 -- One trace in the range: count and percentiles of duration_ms, overall, per
 -- day and for its 10 most frequent app versions; its 16 most frequent
 -- attributes with their 10 most frequent values; its 32 most frequent
--- metrics, each with count, sum and percentiles.
+-- metrics, each with count, sum (numeric, as above) and percentiles.
 -- {"kind": "http", "name": "…", "count": 5, "p50": 300, "p90": 460, "p95": 480,
 --  "daily": [{"day": "2026-03-01", "count": 2, "p50": 200, "p90": 280, "p95": 290}, ...],
 --  "versions": [{"value": "1.4.0", "count": 4, "p50": …, "p90": …, "p95": …}, ...],
@@ -1607,7 +1677,7 @@ begin
                                        from attribute_keys k where k.n <= 16), '[]'),
              'metrics', coalesce((select jsonb_agg(jsonb_build_object('key', m.key, 'count', m.count, 'sum', m.sum)
                                                      || public.crashlytics_percentiles(m.p) order by m.n)
-                                    from (select m.key, count(*) as count, sum(m.value::double precision) as sum,
+                                    from (select m.key, count(*) as count, sum(m.value::numeric) as sum,
                                                  percentile_cont(array[0.5, 0.9, 0.95])
                                                    within group (order by m.value::double precision) as p,
                                                  row_number() over (order by count(*) desc, m.key) as n
@@ -1663,17 +1733,14 @@ select i.id, i.title, i.subtitle, i.kind, i.fatal, i.status, i.crash_count as cr
   from public.crashlytics_issues i
  order by crashes desc, users desc, i.last_seen_at desc, i.id desc;
 
--- Installs with a session that started that day, or an event.
+-- Installs with a session that started that day.
 create or replace view public.crashlytics_dau
 with (security_invoker = true)
 as
-select a.day, a.platform, a.app_version, count(distinct a.install_id) as active_users
-  from (select (s.started_at at time zone 'UTC')::date as day, s.platform, s.app_version, s.install_id
-          from public.crashlytics_sessions s
-        union all
-        select (e.occurred_at at time zone 'UTC')::date, e.platform, e.app_version, e.install_id
-          from public.crashlytics_events e) a
- group by a.day, a.platform, a.app_version;
+select (s.started_at at time zone 'UTC')::date as day, s.platform, s.app_version,
+       count(distinct s.install_id) as active_users
+  from public.crashlytics_sessions s
+ group by 1, 2, 3;
 
 create or replace view public.crashlytics_event_counts_daily
 with (security_invoker = true)
