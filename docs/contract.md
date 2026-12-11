@@ -1,0 +1,410 @@
+# Contract
+
+How the four parts of supabase_crashlytics talk to each other: the Dart client
+(`lib/`), the native crash handlers (`android/`, `ios/`, `src/`), the database
+(`supabase/crashlytics.sql`) and the dashboard (`example/dashboard/`). Change
+this file in the same pull request as the code that changes the contract; a
+part that disagrees with it is a bug in that part.
+
+Version of this contract: **1** (`"v": 1` on the wire and in report files).
+
+## 1. Identifiers
+
+| Name | What | Where it lives |
+|---|---|---|
+| `install_id` | UUID v4 generated on first launch; one per app install | shared_preferences `supabase_crashlytics.install_id`; copied to native through `setMetadata` |
+| `session_id` | UUID v4; a new one at cold start and after **30 minutes** in the background (`sessionTimeout` option) | shared_preferences `supabase_crashlytics.session` as `{"id", "last_seen"}` |
+| item `id` | UUID v4 generated when the item is created; the idempotency key on the server | every queued item; native report files use it as their file name |
+| `user_id` | Text the app sets (`setUserIdentifier` / `setUserId`), at most 256 characters; `null` when unset | Dart state, persisted; copied onto every item at creation time |
+
+The server also stores `auth.uid()` (as `auth_user_id`) when the caller is
+signed in. It never trusts a `user_id` for authorization.
+
+## 2. Ingest: client to database
+
+One function, called with the anon or authenticated key:
+
+```sql
+public.crashlytics_ingest(p_batch jsonb) returns jsonb
+-- security definer, set search_path = ''
+-- execute granted to anon, authenticated; revoked from public
+```
+
+### 2.1 Batch
+
+```json
+{
+  "v": 1,
+  "install_id": "8f1c…",
+  "app": { "version": "1.4.0", "build": "37", "package": "com.example.app" },
+  "device": {
+    "platform": "android",
+    "os_version": "15 (API 35)",
+    "model": "Pixel 8",
+    "manufacturer": "Google",
+    "locale": "pt_BR"
+  },
+  "items": [ … 1 to 500 items … ]
+}
+```
+
+- `platform` is one of `android`, `ios`, `web`, `macos`, `windows`, `linux`.
+- `model` and `manufacturer` are `null` where the platform does not give them.
+- `app` and `device` describe the process that sends the batch. An item that
+  was recorded by an earlier version (a native crash read at the next launch)
+  carries its own `app` object, which wins for that item.
+
+### 2.2 Items
+
+Every item has `type`, `id` (UUID), `session_id` (UUID or `null`), `at`
+(ISO 8601 with offset, the client's clock when it happened) and `user_id`.
+
+**`session`** – one per session, sent again whenever the session is seen:
+
+```json
+{ "type": "session", "id": "<session_id>", "session_id": "<session_id>",
+  "at": "<started_at>", "last_seen_at": "…", "user_id": null }
+```
+
+Upserted on `id`; `last_seen_at` only moves forward.
+
+**`event`** – analytics:
+
+```json
+{ "type": "event", "id": "…", "session_id": "…", "at": "…", "user_id": null,
+  "name": "purchase", "params": { "value": 9.9, "currency": "BRL" } }
+```
+
+- `name`: `^[A-Za-z][A-Za-z0-9_]{0,39}$`.
+- `params`: at most 25 keys, keys match the name pattern; values are strings
+  (at most 100 characters), numbers or booleans. Nested objects and lists are
+  refused.
+- Automatic events, logged by the client only: `first_open`, `session_start`,
+  `screen_view` (param `screen_name`, `screen_class`), `app_update` (param
+  `previous_app_version`). `logEvent` refuses these names with an
+  `ArgumentError`; the server cannot tell them apart and accepts them.
+
+**`user_property`** – merged into the install's properties:
+
+```json
+{ "type": "user_property", "id": "…", "session_id": "…", "at": "…",
+  "user_id": null, "name": "plan", "value": "pro" }
+```
+
+Name pattern as for events but at most 24 characters; value a string of at
+most 36 characters, or `null` to remove it. At most 25 properties per install.
+
+**`crash`** – a Dart error or a native crash:
+
+```json
+{
+  "type": "crash", "id": "…", "session_id": "…", "at": "…", "user_id": "u-42",
+  "fatal": true,
+  "kind": "dart",
+  "exception_type": "StateError",
+  "message": "Bad state: No element",
+  "reason": "while loading the cart",
+  "stack_trace": "#0 …",
+  "frames": [ { "symbol": "CartPage.build", "file": "package:shop/cart.dart",
+                "line": 42, "column": 7, "package": "shop",
+                "module": null, "address": null, "offset": null,
+                "in_app": true } ],
+  "fingerprint": "<sha256 hex, see section 6>",
+  "title": "cart.dart - CartPage.build",
+  "subtitle": "StateError: Bad state: No element",
+  "obfuscated": false,
+  "build_id": null,
+  "keys": { "screen": "cart" },
+  "logs": [ { "at": "…", "message": "tapped checkout" } ],
+  "app": null
+}
+```
+
+- `kind`: `dart` (zone, `PlatformDispatcher.onError`, isolate errors,
+  `recordError`), `flutter` (`FlutterError.onError`), `jvm`, `nsexception`,
+  `signal`, `anr`.
+- `stack_trace` at most 128 KiB, `message` and `reason` at most 4 KiB each,
+  `frames` at most 256, `keys` at most 64 entries (keys at most 64
+  characters, values strings, numbers or booleans, strings at most 1024
+  characters), `logs` the last 64 entries, each message at most 1024
+  characters.
+
+**`trace`** – performance:
+
+```json
+{ "type": "trace", "id": "…", "session_id": "…", "at": "<start>",
+  "user_id": null, "kind": "http", "name": "GET api.example.com/items/*",
+  "duration_ms": 182.4,
+  "attributes": { "method": "GET", "status": "200", "host": "api.example.com",
+                  "path": "/items/*", "content_type": "application/json" },
+  "metrics": { "request_bytes": 0, "response_bytes": 5120 } }
+```
+
+- `kind`: `custom`, `http`, `screen`, `app_start`.
+- `name` at most 100 characters; `attributes` at most 16 keys with string
+  values of at most 100 characters; `metrics` at most 32 keys with numeric
+  values; `duration_ms` ≥ 0.
+- `http`: the URL is reduced to host and path; path segments that are all
+  digits, UUIDs or 16+ hex characters become `*`; the query and fragment are
+  dropped. `status` is `"0"` when no response arrived (and
+  `attributes.error` names the exception type).
+- `screen`: `name` is the route name; `duration_ms` is the time on screen;
+  metrics `frames_total`, `frames_slow` (build + raster over the frame budget
+  of the display's refresh rate, 16.7 ms at 60 Hz), `frames_frozen` (over
+  700 ms).
+- `app_start`: `name` is `cold_start`; `duration_ms` is from the start of
+  `main()` (the time `SupabaseCrashlytics.markAppStart()` was called, or
+  `initialize` if it was not) to the first rasterized frame.
+
+### 2.3 Validation and response
+
+The function validates the batch first. A batch that is not an object, has no
+valid `install_id`, an unknown `v`, no items, more than 500 items or is larger
+than 1 MiB (`octet_length(p_batch::text)`) is refused with
+
+```sql
+raise exception 'crashlytics: <reason>' using errcode = '22023';
+```
+
+The client treats `22023` as permanent: it drops that batch and does not
+retry it.
+
+Inside a valid batch each item is validated on its own. An invalid item is
+skipped and reported; the others are stored. Items are inserted with
+`on conflict (id) do nothing`, so a batch retried after a lost response does
+not create duplicates.
+
+```json
+{ "accepted": 498, "duplicates": 0,
+  "rejected": [ { "index": 3, "reason": "event name" } ],
+  "retry_after_s": null }
+```
+
+Rate limit: at most `max_calls_per_minute` (setting, default 60) calls per
+`install_id` per minute, counted in the install row with a single `update …
+returning`. Over the limit the function stores nothing and returns
+`{"accepted": 0, "duplicates": 0, "rejected": [], "retry_after_s": <seconds
+until the window ends>}`; the client keeps the items and waits that long.
+
+Timestamps: `at` values more than 24 hours in the future are stored as
+`now()`. Every row also gets `received_at = now()`.
+
+### 2.4 Client sending rules
+
+- Items are persisted before any network call (section 4).
+- A flush sends at most 500 items and 900 KiB per call (the client splits).
+- Flush triggers: 30 seconds after the first unsent item (`flushInterval`),
+  50 unsent items, the app going to `paused`/`hidden`, a fatal Dart crash, and
+  `initialize` when the queue is not empty.
+- Network errors, timeouts (10 s) and HTTP 5xx: keep the items, retry with
+  exponential backoff from 5 s doubling to 10 minutes, with ±20% jitter.
+- `22023`: drop the items of that call. Any other database error: keep them,
+  back off.
+- The ingest call itself is never measured by the HTTP metrics (section 7)
+  and never reported as a crash, so a failing ingest cannot feed itself.
+
+## 3. Database
+
+All objects live in `public` with the `crashlytics_` prefix, like the other
+supabase_* packages, so no extra schema has to be exposed. Every table has
+row level security on and no policy; `anon` and `authenticated` have no
+table privileges. They reach the data only through the security definer
+functions below. `service_role` can read every table.
+
+| Table | Key | Holds |
+|---|---|---|
+| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60) |
+| `crashlytics_installs` | `install_id uuid` | first/last seen, latest `user_id`, `auth_user_id`, platform, os_version, model, manufacturer, locale, app version/build, `properties jsonb`, rate-limit window |
+| `crashlytics_sessions` | `id uuid` | install, started/last seen, app version/build, platform, `user_id`, `crashed boolean` (set when a fatal crash of that session arrives) |
+| `crashlytics_events` | `id uuid` | install, session, name, params, user_id, app version, platform, occurred/received |
+| `crashlytics_issues` | `id bigint identity`, unique `fingerprint` | title, subtitle, kind, `fatal` (any fatal occurrence), `status` (`open`, `closed`, `regressed`, `muted`), first/last seen, first/last version, `crash_count`, `closed_at`, `notes` |
+| `crashlytics_crashes` | `id uuid` | issue, install, session, user_id, every field of the crash item, `symbolicated_stack_trace`, app version/build, platform, os_version, model, occurred/received |
+| `crashlytics_traces` | `id uuid` | install, session, kind, name, duration, attributes, metrics, app version, platform, occurred/received |
+| `crashlytics_admins` | `user_id uuid references auth.users on delete cascade` | who may use the dashboard |
+
+Issue rules, applied by `crashlytics_ingest` for each crash:
+
+- Find the issue by `fingerprint`, or create it with the crash's title,
+  subtitle and kind.
+- Bump `crash_count`, `last_seen_at`, `last_version`; set `fatal` if the crash
+  is fatal.
+- A `closed` issue that gets a new crash becomes `regressed`. A `muted` issue
+  stays muted.
+
+Other functions (all `set search_path = ''`):
+
+| Function | Who may call | Does |
+|---|---|---|
+| `crashlytics_is_admin()` | authenticated | true when `auth.uid()` is in `crashlytics_admins` |
+| `crashlytics_dash_*(…)` | authenticated, admins only (others get `42501`) | the dashboard's reads and issue status changes (defined in the dashboard section of the SQL file, section 9) |
+| `crashlytics_unsymbolicated(p_build_id text default null, p_limit int default 100)` | service_role | crashes with `obfuscated = true` and no `symbolicated_stack_trace` |
+| `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text)` | service_role | stores the readable trace and moves the crash to the issue of the new fingerprint (created if needed); the old issue's count drops and an issue left with no crashes is deleted |
+| `crashlytics_prune()` | service_role (and pg_cron) | deletes events, traces, sessions and crashes older than `retention_days`, then issues with no crashes left |
+
+`supabase/crashlytics.sql` is re-runnable: running it twice changes nothing
+that is already right.
+
+## 4. Storage on the device
+
+shared_preferences keys (prefix `supabase_crashlytics.`):
+
+| Key | Value |
+|---|---|
+| `install_id` | UUID |
+| `session` | `{"id", "last_seen"}` |
+| `queue` | JSON list of queued items |
+| `user_id` | the last identifier set |
+| `consent.crash`, `consent.analytics`, `consent.performance` | bool; absent = the option passed to `initialize` |
+| `last_app_version` | for `app_update` |
+| `first_open_done` | bool |
+| `crashed_last_run` | bool, set when a fatal Dart crash is queued |
+
+Queue limits: 1000 items or 2 MiB serialized. When full, drop the oldest
+`event` first, then the oldest `trace`, then `session`, and crashes last.
+
+Consent:
+
+- Crash collection off: crashes are still recorded and kept, but not sent.
+  `sendUnsentReports()` sends them once, `deleteUnsentReports()` drops them,
+  `checkForUnsentReports()` says whether there are any.
+- Analytics or performance off: nothing of that kind is recorded, and what is
+  already queued of that kind is dropped.
+
+## 5. Native bridge
+
+Method channel `supabase_crashlytics` (Android and iOS only; on the other
+platforms the Dart side skips every call).
+
+| Method | Arguments | Returns |
+|---|---|---|
+| `initialize` | `{"reports_dir_name": "supabase_crashlytics"}` | `{"os_version", "model", "manufacturer"}`, after installing the JVM/NSException handler, the signal handler and (Android 11+) reading the ANRs since the last launch into reports |
+| `setMetadata` | `{"install_id", "session_id", "user_id", "keys", "logs", "app": {"version", "build", "package"}}` | `null`; replaces the copy the native handlers write into reports |
+| `pendingReports` | none | list of report JSON strings (section 5.1), oldest first |
+| `deleteReports` | `{"ids": [...]}` | `null` |
+| `crash` | `{"kind": "jvm" \| "nsexception" \| "signal" \| "anr"}` | never returns for a crash; for `anr`, blocks the main thread for 10 s. Test helper for the example app and the e2e tests |
+
+The Dart side calls `setMetadata` after `initialize` and then at most every
+250 ms while keys, logs, the user or the session change (trailing debounce).
+
+Report files: Android `context.filesDir/supabase_crashlytics/reports/`, iOS
+`Library/Application Support/supabase_crashlytics/reports/`. Each report is
+written to `<id>.tmp` and renamed to `<id>.json`, so a half-written file is
+never read. Files older than 30 days are deleted at `initialize`.
+
+### 5.1 Native report file
+
+```json
+{
+  "v": 1,
+  "id": "uuid",
+  "kind": "signal",
+  "fatal": true,
+  "at_ms": 1765459200123,
+  "exception_type": "SIGSEGV",
+  "message": "SEGV_MAPERR at 0x0000000000000010",
+  "thread": "main",
+  "stack_trace": "text, one frame per line",
+  "frames": [ { "module": "libapp.so", "address": "0x7a3c1e26d7",
+                "offset": "0x1e26d7", "symbol": null, "file": null,
+                "line": null } ],
+  "images": [ { "name": "libapp.so", "base": "0x7a3c000000",
+                "build_id": "c0ffee…" } ],
+  "metadata": { …the last setMetadata payload… }
+}
+```
+
+- `kind`/`exception_type`: `jvm` with the exception class; `nsexception`
+  with the exception name; `signal` with `SIGSEGV`, `SIGBUS`, `SIGABRT`,
+  `SIGILL`, `SIGFPE` or `SIGTRAP`; `anr` with `ANR`.
+- `images` lists the loaded modules of a native crash, so the offset of each
+  frame can be symbolicated later; empty for `jvm` and `anr`.
+- The Dart side turns a report into a `crash` item: `id`, `kind`, `fatal`,
+  `at` from `at_ms`, `user_id`/`session_id`/`keys`/`logs`/`app` from
+  `metadata`, `obfuscated = true` for `signal` frames without symbols, and
+  `build_id` of the module of the first in-app frame.
+
+### 5.2 C signal handler (`src/`)
+
+Shared by Android (CMake) and iOS (a forwarder file in `ios/Classes` that
+`#include`s the source, as the Flutter FFI plugin template does).
+
+```c
+// src/sbc_crash.h
+int  sbc_install(const char *reports_dir);   // 0 on success
+void sbc_set_metadata(const char *json);      // copies; called off the signal path
+void sbc_refresh_images(void);                // re-snapshots loaded modules
+```
+
+- Handlers for SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP, on an
+  alternate signal stack (`sigaltstack`), installed with `SA_SIGINFO |
+  SA_ONSTACK`, keeping the previous handlers.
+- Inside the handler only async-signal-safe work: unwind into a fixed array
+  (at most 128 frames), format numbers into a stack buffer, `open`, `write`,
+  `close`, `rename`. No `malloc`, no `printf`, no locks. Strings that need
+  escaping (module names, metadata) are escaped when they are captured, not
+  in the handler.
+- After writing, restore the previous handler and re-raise the signal, so the
+  system crash report (tombstone, iOS crash log) still happens.
+- A second signal while the handler runs goes straight to the previous
+  handler.
+
+## 6. Fingerprint
+
+One Dart function, `lib/src/crash/fingerprint.dart`, used by the client and
+by the symbolize command, so a crash groups the same way before and after
+symbolication.
+
+1. Frames are marked `in_app`: Dart frames whose package is the app's own
+   package (from `CrashlyticsOptions.inAppPackages`, default the root package
+   of the app's first frame that is not `dart:` or `package:flutter`); native
+   frames whose module is not a system library (`/system/`, `/apex/`,
+   `/usr/lib/`, `libsystem_`, `libdyld`, `libc.so`, `libart.so`) and is not
+   `libflutter.so`/`Flutter`.
+2. Significant frames: the first 5 `in_app` frames; if there are none, the
+   first 5 frames.
+3. Frame key: Dart `file#symbol` (no line, no column); native with a symbol
+   `module#symbol`; native without a symbol `module+offset`.
+4. Kind group: `dart` for `dart` and `flutter`; the kind otherwise.
+5. `fingerprint = sha256(kind_group + "\n" + exception_type + "\n" +
+   frame keys joined by "\n")`, lowercase hex.
+6. `title`: the top significant frame as `<file name> - <symbol>` (native:
+   `<module> - <symbol or offset>`); `subtitle`: `<exception_type>:
+   <message>` cut to 200 characters.
+
+Obfuscated Dart traces (`--obfuscate --split-debug-info`) are parsed from the
+`virt` offsets of the non-symbolic trace format, with `build_id` read from the
+header; their frames are native-style (`module` = `libapp.so` / `App`,
+`offset`), `obfuscated = true`.
+
+## 7. HTTP metrics
+
+`CrashlyticsHttpClient(inner)` is an `http.BaseClient`. Pass it to
+`Supabase.initialize(httpClient: …)` or use it directly. It records one
+`http` trace per request (section 2.2) and never records requests whose path
+ends in `/rest/v1/rpc/crashlytics_ingest`. The uploader sends through the
+Supabase client the app passed to `initialize`; if that client uses a
+`CrashlyticsHttpClient`, the exclusion above keeps ingest out of the metrics.
+
+## 8. Symbolication
+
+`dart run supabase_crashlytics:symbolize` runs on a developer machine or in
+CI with the service role key, reads `crashlytics_unsymbolicated`, and for each
+crash:
+
+| Kind | Tool | Input |
+|---|---|---|
+| `dart`/`flutter` obfuscated | `flutter symbolize` | `--split-debug-info` directory |
+| `jvm` with R8 | `retrace` (Android SDK cmdline-tools) | `mapping.txt` |
+| `signal` on Android | `llvm-symbolizer` (NDK) | unstripped `.so` files, matched by build ID |
+| `signal`/`nsexception` on iOS | `atos` (macOS only) | dSYM bundles, matched by UUID |
+
+Then it recomputes frames, fingerprint, title and subtitle with the function
+of section 6 and calls `crashlytics_symbolicate`.
+
+## 9. Dashboard
+
+`example/dashboard/` is a Flutter web app. It asks for the project URL and
+anon key (kept in the browser), signs in with Supabase Auth, and reads only
+through `crashlytics_dash_*` functions, so a signed-in user who is not in
+`crashlytics_admins` sees nothing. It is deployed to GitHub Pages and works
+with any project that ran `supabase/crashlytics.sql`.
