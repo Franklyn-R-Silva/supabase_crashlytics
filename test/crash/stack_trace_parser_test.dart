@@ -354,6 +354,23 @@ void main() {
       );
     });
 
+    test('a line over 4 KiB is a frame with only symbol, unparsed', () {
+      final long = '${'a' * 4100}@http://x/main.dart.js:1:2';
+      final parsed = parseStackTrace(
+        '$long\n#0      Foo.bar (package:app/foo.dart:1:2)',
+      );
+      expect(parsed.frames.first.toJson(), CrashFrame(symbol: long).toJson());
+      expect(parsed.frames.last.symbol, 'Foo.bar');
+    });
+
+    test('Firefox frames parse in linear time', () {
+      // Many @ and no location: the old pattern backtracked over each one.
+      final hostile = '${'@' * 4000}x';
+      final watch = Stopwatch()..start();
+      parseStackTrace(List.filled(200, hostile).join('\n'));
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    });
+
     test('an empty trace has no frames', () {
       expect(parseStackTrace('').frames, isEmpty);
       expect(parseStackTrace(StackTrace.empty).frames, isEmpty);

@@ -185,7 +185,8 @@ void main() {
   });
 
   group('obfuscated and build_id', () {
-    const libapp = '/data/app/~~x==/com.example-y==/lib/arm64/libapp.so';
+    // The fixture's metadata names com.example.shop.
+    const libapp = '/data/app/~~x==/com.example.shop-y==/lib/arm64/libapp.so';
 
     test('the example of the contract', () {
       final item = convert({
@@ -232,6 +233,49 @@ void main() {
         expect(result.item!['obfuscated'], false);
         expect(result.item!['build_id'], 'beef');
       }
+    });
+
+    test('a module of another package under /data/ is not in-app', () {
+      final item = convert({
+        ...report('native_signal.json'),
+        'frames': [
+          {
+            'module':
+                '/data/app/~~x==/com.google.android.webview-y==/lib/'
+                'arm64/libwebviewchromium.so',
+            'offset': '0x10',
+          },
+          {'module': libapp, 'offset': '0x20'},
+        ],
+        'images': [
+          {'name': libapp, 'base': '0x0', 'build_id': 'beef'},
+        ],
+      });
+      final frames = item['frames']! as List;
+      expect(
+        [for (final frame in frames) (frame as Map)['in_app']],
+        [false, true],
+      );
+      expect(item['title'], 'libapp.so - 0x20');
+      expect(item['build_id'], 'beef');
+    });
+
+    test('a type, title or build ID over the server limits is cut or '
+        'dropped', () {
+      final item = convert({
+        ...report('native_signal.json'),
+        'exception_type': 'S' * 1025,
+        'frames': [
+          {'module': libapp, 'offset': '0x10', 'symbol': 'f' * 201},
+        ],
+        'images': [
+          {'name': libapp, 'base': '0x0', 'build_id': 'b' * 129},
+        ],
+      });
+      expect(item['exception_type'], 'S' * 1024);
+      expect(item['title'], 'libapp.so - ${'f' * 188}');
+      expect((item['title']! as String).length, 200);
+      expect(item['build_id'], isNull);
     });
 
     test('jvm and anr reports are obfuscated when read by a release build', () {

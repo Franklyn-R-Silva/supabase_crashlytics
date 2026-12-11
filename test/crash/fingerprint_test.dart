@@ -15,7 +15,7 @@ Fingerprint dartFingerprint(
   String kind = 'dart',
   String exceptionType = 'StateError',
   String? message = 'Bad state: No element',
-  Set<String> inAppPackages = const {},
+  Set<String> inAppPackages = const {'shop'},
 }) => computeFingerprint(
   kind: kind,
   exceptionType: exceptionType,
@@ -73,6 +73,7 @@ void main() {
           kind: 'dart',
           exceptionType: 'StateError',
           frames: framesOf('vm_async_v1.txt').take(3).toList(),
+          inAppPackages: {'shop'},
         ).hash,
       );
     });
@@ -133,6 +134,7 @@ void main() {
         kind: 'dart',
         exceptionType: 'E',
         frames: frames,
+        inAppPackages: {'app'},
       );
       expect(
         fingerprint.hash,
@@ -182,6 +184,7 @@ void main() {
           kind: 'dart',
           exceptionType: 'E',
           frames: frames,
+          inAppPackages: {'x'},
         ).hash,
         sha('dart\nE\npackage:x/b.dart#b'),
       );
@@ -189,10 +192,9 @@ void main() {
   });
 
   group('in-app Dart frames', () {
-    test('default to the root package of the first non-dart, non-Flutter '
-        'frame', () {
+    test('are those of inAppPackages', () {
       final frames = framesOf('flutter_build_error.txt');
-      final marked = markInAppFrames(frames);
+      final marked = markInAppFrames(frames, inAppPackages: {'shop'});
       expect(
         [
           for (final frame in marked)
@@ -219,10 +221,29 @@ void main() {
       expect(fingerprint.title, 'framework.dart - StatelessElement.build');
     });
 
-    test('skip packageless frames when looking for the root package', () {
+    test('are none without inAppPackages: there is no per-crash guess', () {
+      final marked = markInAppFrames(framesOf('flutter_build_error.txt'));
+      expect(marked.where((frame) => frame.inApp), isEmpty);
+      expect(
+        computeFingerprint(
+          kind: 'dart',
+          exceptionType: 'StateError',
+          frames: framesOf('vm_sync_v1.txt'),
+        ).title,
+        'growable_array.dart - List.first',
+      );
+    });
+
+    test('the root package skips dart:, Flutter, this package and '
+        'packageless frames', () {
       expect(
         rootPackage(const [
           CrashFrame(symbol: 'a', file: 'dart:core'),
+          CrashFrame(
+            symbol: 'SupabaseCrashlytics.initialize',
+            file: 'package:supabase_crashlytics/src/supabase_crashlytics.dart',
+            package: 'supabase_crashlytics',
+          ),
           CrashFrame(symbol: 'b', file: 'file:///main.dart'),
           CrashFrame(
             symbol: 'c',
@@ -276,6 +297,40 @@ void main() {
         [for (final frame in marked) frame.inApp],
         [for (final _ in system) false, for (final _ in app) true, false],
       );
+    });
+
+    test('on Android are those of the app package when it is known', () {
+      const others = [
+        '/data/app/~~x==/com.google.android.webview-y==/base.apk!/lib/'
+            'arm64-v8a/libwebviewchromium.so',
+        '/data/user_de/0/com.google.android.gms/app_chimera/m/00000a/'
+            'oat/arm64/DynamiteModulesC.odex',
+        '/data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat',
+        '/data/app/~~x==/com.example.shopping-y==/lib/arm64/libother.so',
+        '/data/data/com.example.shopping/files/libplugin.so',
+      ];
+      const own = [
+        '$android/libapp.so',
+        '/data/app/~~x==/com.example-y==/base.apk!/lib/arm64-v8a/libapp.so',
+        '/mnt/expand/0b1c2d3e/app/~~x==/com.example-y==/lib/arm64/libapp.so',
+        '/data/data/com.example/files/libplugin.so',
+        '/data/user/10/com.example/files/libplugin.so',
+        'libapp.so',
+        '$ios/Runner',
+      ];
+      List<bool> marked(String? appPackage) => [
+        for (final frame in markInAppFrames([
+          for (final module in [...others, ...own]) nativeFrame(module),
+        ], appPackage: appPackage))
+          frame.inApp,
+      ];
+
+      expect(marked('com.example'), [
+        for (final _ in others) false,
+        for (final _ in own) true,
+      ]);
+      // Without the package, anything under /data/ counts.
+      expect(marked(null), everyElement(isTrue));
     });
 
     test('with a symbol are keyed module#symbol', () {
@@ -404,18 +459,22 @@ void main() {
     });
 
     test('the app package does not mark Dart frames', () {
-      final frames = markInAppFrames(const [
-        CrashFrame(
-          symbol: 'shop.Foo.bar',
-          file: 'package:other/a.dart',
-          package: 'other',
-        ),
-        CrashFrame(
-          symbol: 'Cart.first',
-          file: 'package:shop/a.dart',
-          package: 'shop',
-        ),
-      ], appPackage: 'shop');
+      final frames = markInAppFrames(
+        const [
+          CrashFrame(
+            symbol: 'shop.Foo.bar',
+            file: 'package:other/a.dart',
+            package: 'other',
+          ),
+          CrashFrame(
+            symbol: 'Cart.first',
+            file: 'package:shop/a.dart',
+            package: 'shop',
+          ),
+        ],
+        appPackage: 'shop',
+        inAppPackages: {'other'},
+      );
       expect([for (final frame in frames) frame.inApp], [true, false]);
     });
 
@@ -479,6 +538,27 @@ void main() {
       expect(subtitle, 'E: ${'a' * 98}${'😀' * 99}');
       expect(subtitle.length, 3 + 98 + 99 * 2);
       expect(subtitle.codeUnits.last, 0xde00);
+    });
+
+    test('the title is cut to 200 characters, never inside a pair', () {
+      String title(String symbol) => computeFingerprint(
+        kind: 'dart',
+        exceptionType: 'E',
+        frames: [CrashFrame(symbol: symbol)],
+      ).title;
+
+      expect(title('é' * 200), 'é' * 200);
+      expect(title('é' * 201), 'é' * 200);
+      expect(title('😀' * 201), '😀' * 200);
+      expect(title('😀' * 201).length, 400);
+      expect(
+        computeFingerprint(
+          kind: 'dart',
+          exceptionType: 'T' * 201,
+          frames: const [],
+        ).title,
+        'T' * 200,
+      );
     });
 
     test('a subtitle of 200 characters is kept whole', () {

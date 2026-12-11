@@ -445,16 +445,22 @@ One Dart function, `lib/src/crash/fingerprint.dart`, used by the client and
 by the symbolize command, so a crash groups the same way before and after
 symbolication.
 
-1. Frames are marked `in_app`: Dart frames whose package is the app's own
-   package (from `CrashlyticsOptions.inAppPackages`, default the root package
-   of the app's first frame that is not `dart:` or `package:flutter`); native
-   frames whose module path is inside the app (Android: starts with `/data/`
-   or `/mnt/expand/`; Apple: contains `.app/`) and whose file name is not
-   `libflutter.so` or `Flutter`; frames of the non-symbolic Dart format
-   (module exactly `libapp.so` or `App`, without a path: the app's AOT
-   snapshot); JVM and ANR frames whose class name starts
-   with the app's package (`app.package`) or with an `inAppPackages` entry
-   followed by a dot.
+1. Frames are marked `in_app`: Dart frames whose package is one of the app's
+   packages (`CrashlyticsOptions.inAppPackages`; by default the root package,
+   computed once at `initialize`: the package of the first frame of
+   `StackTrace.current` in the call to `SupabaseCrashlytics.initialize` that
+   has a package other than `flutter` and `supabase_crashlytics`, which is
+   the app's code calling it; no Dart frame is in-app when there is none);
+   native frames whose module path is inside the app and whose file name is
+   not `libflutter.so` or `Flutter` (Apple: the path contains `.app/`;
+   Android, with `app.package` known: the path contains `/<app.package>-` or
+   starts with `/data/data/<app.package>/` or `/data/user/<n>/<app.package>/`,
+   and only without it any path under `/data/` or `/mnt/expand/`, as Play
+   services modules, an updated WebView and ART live there too); frames of
+   the non-symbolic Dart format (module exactly `libapp.so` or `App`,
+   without a path: the app's AOT snapshot); JVM and ANR frames whose class
+   name starts with the app's package (`app.package`) or with an
+   `inAppPackages` entry followed by a dot.
 2. Significant frames: the first 5 `in_app` frames; if there are none, the
    first 5 frames.
 3. Frame key: Dart `file#symbol` (no line, no column); native with a symbol

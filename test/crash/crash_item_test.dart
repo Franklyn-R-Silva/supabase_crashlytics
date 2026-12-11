@@ -33,6 +33,11 @@ void main() {
         'map': const {'a': 1},
         'nan': double.nan,
         'infinite': double.infinity,
+        'tiny': 1e-320,
+        'zero': 0,
+        'smallest': -1e-307,
+        'largest': 1e308,
+        'big int': 9007199254740993,
         'k' * 64: 'longest key',
         'k' * 65: 'too long',
       }),
@@ -41,6 +46,14 @@ void main() {
         'int': 3,
         'double': 1.5,
         'bool': true,
+        // What the server cannot store as a double goes as text.
+        'nan': 'NaN',
+        'infinite': 'Infinity',
+        'tiny': '1e-320',
+        'zero': 0,
+        'smallest': -1e-307,
+        'largest': 1e308,
+        'big int': 9007199254740993,
         'k' * 64: 'longest key',
       },
     );
@@ -62,6 +75,35 @@ void main() {
         {'at': '2025-12-11T13:19:58.123456-03:00', 'message': 'y' * 1024},
       ],
     );
+  });
+
+  test('crashFields cuts the exception type to 1024 characters before the '
+      'fingerprint', () {
+    Map<String, Object?> fields(String type) =>
+        crashFields(kind: 'dart', fatal: true, exceptionType: type);
+
+    expect(fields('E' * 1024)['exception_type'], 'E' * 1024);
+    expect(fields('E' * 1025)['exception_type'], 'E' * 1024);
+    expect(fields('😀' * 1025)['exception_type'], '😀' * 1024);
+    expect(
+      fields('E' * 1025)['fingerprint'],
+      fields('E' * 1024)['fingerprint'],
+      reason: 'symbolize reads the cut type back and must get the same hash',
+    );
+  });
+
+  test('crashFields drops a build_id over 128 characters', () {
+    String? buildId(String id) =>
+        crashFields(
+              kind: 'signal',
+              fatal: true,
+              exceptionType: 'E',
+              buildId: id,
+            )['build_id']
+            as String?;
+
+    expect(buildId('a' * 128), 'a' * 128);
+    expect(buildId('a' * 129), isNull);
   });
 
   test('crashFields marks the frames and computes the fingerprint', () {
