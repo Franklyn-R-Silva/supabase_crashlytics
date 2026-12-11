@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:supabase_crashlytics/src/symbolize/build_id.dart';
 
 /// A file of `test/fixtures/symbolize/`.
@@ -30,10 +32,17 @@ List<int> unhex(String hex) => [
     int.parse(hex.substring(i, i + 2), radix: 16),
 ];
 
-/// A minimal little-endian ELF file with the GNU build ID [buildId], behind
-/// another note, in a `PT_NOTE` segment or, with [segment] false, only in a
-/// `SHT_NOTE` section.
-Uint8List elf(String buildId, {bool is64 = true, bool segment = true}) {
+/// A minimal little-endian ELF file for [machine] (arm64 by default) with
+/// the GNU build ID [buildId], behind another note, in a `PT_NOTE` segment
+/// or, with [segment] false, only in a `SHT_NOTE` section; with [firstLoad],
+/// also a `PT_LOAD` segment at that vaddr.
+Uint8List elf(
+  String buildId, {
+  bool is64 = true,
+  bool segment = true,
+  int machine = 183,
+  int? firstLoad,
+}) {
   final notes = BytesBuilder()
     ..add(_note(1, 'Android', [24, 0, 0, 0]))
     ..add(_note(3, 'GNU', unhex(buildId)));
@@ -41,7 +50,8 @@ Uint8List elf(String buildId, {bool is64 = true, bool segment = true}) {
   final header = is64 ? 64 : 52;
   final phentsize = is64 ? 56 : 32;
   final shentsize = is64 ? 64 : 40;
-  final noteAt = header + (segment ? phentsize : 0);
+  final phnum = (segment ? 1 : 0) + (firstLoad != null ? 1 : 0);
+  final noteAt = header + phnum * phentsize;
   final shoff = noteAt + note.length;
   final out = ByteData(shoff + (segment ? 0 : 2 * shentsize));
   final bytes = out.buffer.asUint8List()
@@ -51,21 +61,33 @@ Uint8List elf(String buildId, {bool is64 = true, bool segment = true}) {
       : out.setUint32(at, value, Endian.little);
   void half(int at, int value) => out.setUint16(at, value, Endian.little);
   half(0x10, 3); // ET_DYN
-  if (segment) {
+  half(0x12, machine);
+  // (type, offset, vaddr, size) of each program header.
+  final segments = [
+    if (firstLoad != null) (1, 0, firstLoad, noteAt),
+    if (segment) (4, noteAt, 0, note.length),
+  ];
+  if (segments.isNotEmpty) {
     word(is64 ? 0x20 : 0x1c, header);
     half(is64 ? 0x36 : 0x2a, phentsize);
-    half(is64 ? 0x38 : 0x2c, 1);
-    out.setUint32(header, 4, Endian.little); // PT_NOTE
+    half(is64 ? 0x38 : 0x2c, segments.length);
+  }
+  for (final (i, (type, offset, vaddr, size)) in segments.indexed) {
+    final at = header + i * phentsize;
+    out.setUint32(at, type, Endian.little);
     if (is64) {
-      word(header + 8, noteAt);
-      word(header + 32, note.length);
-      word(header + 48, 4);
+      word(at + 8, offset);
+      word(at + 16, vaddr);
+      word(at + 32, size);
+      word(at + 48, 4);
     } else {
-      word(header + 4, noteAt);
-      word(header + 16, note.length);
-      word(header + 28, 4);
+      word(at + 4, offset);
+      word(at + 8, vaddr);
+      word(at + 16, size);
+      word(at + 28, 4);
     }
-  } else {
+  }
+  if (!segment) {
     word(is64 ? 0x28 : 0x20, shoff);
     half(is64 ? 0x3a : 0x2e, shentsize);
     half(is64 ? 0x3c : 0x30, 2);
@@ -180,34 +202,10 @@ Map<String, String> fakeToolchain(Directory root) {
   return {'ANDROID_HOME': '${root.path}/sdk', 'PATH': '${root.path}/bin'};
 }
 
-/// A stand-in for computeFingerprint: the hash names the top frame.
-({String hash, String title, String subtitle}) fakeFingerprint({
-  required String kind,
-  required String exceptionType,
-  String? message,
-  required List<Map<String, Object?>> frames,
-  required Set<String> inAppPackages,
-}) => (
-  hash: [
-    kind,
-    exceptionType,
-    frames.first['symbol'],
-    ...inAppPackages,
-  ].join('|'),
-  title: '${frames.first['file']} - ${frames.first['symbol']}',
-  subtitle: '$exceptionType: $message',
-);
-
-final _dartFrame = RegExp(r'^#\d+\s+(.+) \((.+?)(?::(\d+))?(?::(\d+))?\)$');
-
-/// A stand-in for the Dart stack trace parser: `#0 symbol (file:line:col)`.
-List<Map<String, Object?>> fakeDartParser(String trace) => [
-  for (final line in trace.split('\n'))
-    if (_dartFrame.firstMatch(line.trim()) case final m?)
-      {
-        'symbol': m[1],
-        'file': m[2],
-        'line': m[3] == null ? null : int.parse(m[3]!),
-        'column': m[4] == null ? null : int.parse(m[4]!),
-      },
-];
+/// The fingerprint of docs/contract.md section 6 for [kind], [exceptionType]
+/// and the keys of the significant frames, derived here from the contract
+/// rather than from the code under test.
+String contractHash(String kind, String exceptionType, List<String> keys) =>
+    sha256
+        .convert(utf8.encode([kind, exceptionType, ...keys].join('\n')))
+        .toString();

@@ -163,47 +163,92 @@ List<List<SymbolInfo>> parseAtos(String output) => [
 ];
 
 final _javaFrame = RegExp(r'^at (\S+)\((.*)\)$');
+final _more = RegExp(r'^\.\.\. (\d+) more$');
 
-/// The exception type (from the first line, as in
-/// `com.example.CartException: empty`) and the frames of the outermost
-/// throwable of a Java stack trace, as `retrace` prints it.
+/// The exception type and the frames of the root cause (the innermost
+/// `Caused by:`) of a Java stack trace, as `retrace` prints it: what the
+/// Android handler reports for a JVM crash (docs/contract.md section 5.1).
 ///
-/// `Caused by:` and `Suppressed:` blocks are left out, as are the
-/// alternatives retrace could not tell apart (`<OR> at …`): its first
+/// The `... 3 more` of a cause stands for the last 3 frames of the throwable
+/// it caused, which are filled in. `Suppressed:` blocks are left out, as are
+/// the alternatives retrace could not tell apart (`<OR> at …`): its first
 /// candidate stays.
 ({String? exceptionType, List<SymbolInfo> frames}) parseJavaTrace(
   String trace,
 ) {
   String? exceptionType;
-  final frames = <SymbolInfo>[];
+  var frames = <SymbolInfo>[];
+  var enclosing = <SymbolInfo>[];
+  var suppressed = false;
   for (final raw in const LineSplitter().convert(trace)) {
     final line = raw.trim();
-    if (line.startsWith('Caused by:') || line.startsWith('Suppressed:')) break;
-    if (line.isEmpty || line.startsWith('<OR>') || line.startsWith('...')) {
+    // A suppressed block is indented below its throwable; the next line that
+    // is not ends it.
+    if (suppressed && raw.startsWith(RegExp(r'\s'))) continue;
+    suppressed = line.startsWith('Suppressed:');
+    if (suppressed || line.isEmpty || line.startsWith('<OR>')) continue;
+    if (line.startsWith('Caused by:')) {
+      exceptionType = _exceptionType(line.substring('Caused by:'.length));
+      enclosing = frames;
+      frames = [];
       continue;
     }
-    final m = _javaFrame.firstMatch(line);
-    if (m == null) {
-      if (frames.isEmpty) exceptionType ??= line.split(': ').first.trim();
+    final more = _more.firstMatch(line);
+    if (more != null) {
+      final n = int.parse(more[1]!).clamp(0, enclosing.length);
+      frames.addAll(enclosing.sublist(enclosing.length - n));
       continue;
     }
-    // `File.kt:12`, `File.kt`, `Unknown Source` or `Native Method`.
-    final location = m[2]!;
-    final colon = location.lastIndexOf(':');
-    final number = colon < 0
-        ? null
-        : int.tryParse(location.substring(colon + 1));
-    final file = number == null ? location : location.substring(0, colon);
-    frames.add((
-      symbol: m[1],
-      file: file == 'Unknown Source' || file == 'Native Method' || file.isEmpty
-          ? null
-          : file,
-      line: number,
-      column: null,
-    ));
+    final frame = _javaFrameOf(line);
+    if (frame != null) {
+      frames.add(frame);
+    } else if (frames.isEmpty && enclosing.isEmpty) {
+      exceptionType ??= _exceptionType(line);
+    }
   }
   return (exceptionType: exceptionType, frames: frames);
+}
+
+/// The frames of the main thread of an ANR trace: the `"main"` block of an
+/// ART thread dump, or every `at` line when there is no thread header (as the
+/// Android handler reports an ANR, docs/contract.md section 5.1).
+List<SymbolInfo> parseAnrTrace(String trace) {
+  final lines = const LineSplitter().convert(trace);
+  final main = lines.indexWhere((line) => line.startsWith('"main"'));
+  final frames = <SymbolInfo>[];
+  for (final line in main < 0 ? lines : lines.skip(main + 1)) {
+    // A blank line or the next thread's header ends the main thread.
+    if (main >= 0 && (line.trim().isEmpty || line.startsWith('"'))) break;
+    if (_javaFrameOf(line.trim()) case final frame?) frames.add(frame);
+  }
+  return frames;
+}
+
+String _exceptionType(String header) => header.split(': ').first.trim();
+
+SymbolInfo? _javaFrameOf(String line) {
+  final m = _javaFrame.firstMatch(line);
+  if (m == null) return null;
+  // `File.kt:12`, `File.kt`, `Unknown Source`, `Native Method` (ART dumps
+  // write `Native method`).
+  final location = m[2]!;
+  final colon = location.lastIndexOf(':');
+  final number = colon < 0 ? null : int.tryParse(location.substring(colon + 1));
+  final file = number == null ? location : location.substring(0, colon);
+  return (
+    symbol: m[1],
+    file:
+        const {
+          '',
+          'Unknown Source',
+          'Native Method',
+          'Native method',
+        }.contains(file)
+        ? null
+        : file,
+    line: number,
+    column: null,
+  );
 }
 
 String? _text(Object? value) =>

@@ -1,23 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 
+import '../crash/fingerprint.dart';
+import '../crash/stack_trace_parser.dart';
 import 'build_id.dart';
 import 'tools.dart';
-
-/// The fingerprint, title and subtitle of a crash (docs/contract.md
-/// section 6).
-typedef FingerprintFn =
-    ({String hash, String title, String subtitle}) Function({
-      required String kind,
-      required String exceptionType,
-      String? message,
-      required List<Map<String, Object?>> frames,
-      required Set<String> inAppPackages,
-    });
-
-/// Turns a readable Dart stack trace into crash frames (docs/contract.md
-/// section 2.2).
-typedef DartTraceParser =
-    List<Map<String, Object?>> Function(String stackTrace);
 
 /// What symbolication did with one crash.
 sealed class Outcome {
@@ -33,6 +20,7 @@ final class Symbolicated extends Outcome {
     required this.fingerprint,
     required this.title,
     required this.subtitle,
+    this.exceptionType,
   });
 
   /// The readable stack trace.
@@ -49,6 +37,10 @@ final class Symbolicated extends Outcome {
 
   /// The issue subtitle.
   final String subtitle;
+
+  /// The exception type the tool made readable (an R8-renamed class), or
+  /// null when it stays as stored.
+  final String? exceptionType;
 }
 
 /// A crash left as it is because something it needs is not there: an option,
@@ -70,9 +62,15 @@ final class Failed extends Outcome {
   final String reason;
 }
 
-// The limits of the crash item (docs/contract.md section 2.2).
+// The limits of the crash item (docs/contract.md section 2.2) and of the
+// symbolicated trace, in bytes as the database counts them.
 const _maxFrames = 256;
 const _maxTrace = 128 * 1024;
+const _maxTitle = 200;
+const _maxExceptionType = 1024;
+
+// `e_machine` of arm64 ELF files.
+const _aarch64 = 183;
 
 // What a JVM frame has besides its location.
 const _jvmFrame = <String, Object?>{
@@ -91,17 +89,18 @@ class Symbolizer {
   /// [debugInfo] is the `--split-debug-info` directory, [mapping] the R8
   /// `mapping.txt`, [nativeLibs] a directory of unstripped `.so` files and
   /// [dsym] a directory of `.dSYM` bundles; a crash that needs one that is
-  /// `null` is skipped. [inAppPackages] is passed to the fingerprint. Tools
-  /// write their files into [workDir]. [environment],
-  /// [os] and [run] replace the real ones in tests.
+  /// `null` is skipped. [mapping] is only applied to crashes of [appVersion]
+  /// and [appBuild]. [inAppPackages] is passed to the fingerprint. Tools
+  /// write their files into [workDir]. [environment], [os] and [run] replace
+  /// the real ones in tests.
   Symbolizer({
     this.debugInfo,
     this.mapping,
+    this.appVersion,
+    this.appBuild,
     this.nativeLibs,
     this.dsym,
     required this.workDir,
-    required this.fingerprint,
-    required this.parseDartTrace,
     this.inAppPackages = const {},
     Map<String, String>? environment,
     String? os,
@@ -116,6 +115,12 @@ class Symbolizer {
   /// The R8 `mapping.txt`.
   final String? mapping;
 
+  /// The app version [mapping] was built for.
+  final String? appVersion;
+
+  /// The app build [mapping] was built for.
+  final String? appBuild;
+
   /// A directory with the unstripped `.so` files.
   final String? nativeLibs;
 
@@ -125,14 +130,7 @@ class Symbolizer {
   /// Where the tools' input and output files go.
   final Directory workDir;
 
-  /// Recomputes the fingerprint of a symbolicated crash.
-  final FingerprintFn fingerprint;
-
-  /// Parses the output of `flutter symbolize`.
-  final DartTraceParser parseDartTrace;
-
-  /// The app's own Dart packages, as the app's `inAppPackages` option; empty
-  /// for the default.
+  /// The app's own packages, as the app's `inAppPackages` option.
   final Set<String> inAppPackages;
 
   final Map<String, String> _environment;
@@ -140,6 +138,7 @@ class Symbolizer {
   final ProcessRunner _run;
   final _tools = <String, String?>{};
   final _scans = <String, Map<String, Map<String, String?>>>{};
+  final _layouts = <String, ({int machine, int firstLoad})?>{};
   var _files = 0;
 
   /// Symbolicates [crash], a row of `crashlytics_unsymbolicated`.
@@ -152,7 +151,7 @@ class Symbolizer {
     final platform = crash['platform'];
     return switch ((kind, platform)) {
       ('dart' || 'flutter', _) => _dart(crash),
-      ('jvm', _) => _jvm(crash),
+      ('jvm' || 'anr', 'android') => _jvm(crash),
       ('signal', 'android') => _native(crash, atos: false),
       ('signal' || 'nsexception', 'ios') => _native(crash, atos: true),
       _ => Future.value(
@@ -191,12 +190,21 @@ class Symbolizer {
     if (text.trim() == trace.trim()) {
       return Failed('flutter symbolize found no frame in ${symbols.path}');
     }
-    return _done(crash, text, parseDartTrace(text));
+    return _done(crash, text, [
+      for (final frame in parseStackTrace(text).frames) frame.toJson(),
+    ]);
   }
 
   Future<Outcome> _jvm(Map<String, Object?> crash) async {
     final file = mapping;
     if (file == null) return const Skipped('R8-shrunk JVM: pass --mapping');
+    // mapping.txt carries no ID a crash has: the app version and build are
+    // what ties a crash to it.
+    if (crash['app_version'] != appVersion || crash['app_build'] != appBuild) {
+      return const Skipped(
+        'another app version or build than --app-version and --app-build',
+      );
+    }
     final retrace = _tool('retrace');
     if (retrace == null) return Skipped(missingToolHints['retrace']!);
 
@@ -205,7 +213,10 @@ class Symbolizer {
     final result = await _run(retrace, [file, input.path]);
     if (result.exitCode != 0) return _failed('retrace', result);
     final text = result.stdout as String;
-    final parsed = parseJavaTrace(text);
+    final anr = crash['kind'] == 'anr';
+    final parsed = anr
+        ? (exceptionType: null, frames: parseAnrTrace(text))
+        : parseJavaTrace(text);
     if (parsed.frames.isEmpty) return const Failed('retrace printed no frame');
     return _done(crash, text, [
       for (final s in parsed.frames) _located(_jvmFrame, s),
@@ -253,6 +264,7 @@ class Symbolizer {
     // instruction before (as ndk-stack and atos users look them up).
     final firstReturn = crash['kind'] == 'nsexception' ? 0 : 1;
     final found = <int, List<SymbolInfo>>{};
+    final arm64 = <String>{};
     for (final MapEntry(key: module, value: picked) in byModule.entries) {
       final file = match != null && module == _moduleOf(match.path)
           ? match
@@ -264,9 +276,18 @@ class Symbolizer {
               atos: atos,
             );
       if (file == null) continue;
+      final layout = atos ? null : _layout(file.path);
+      if (atos
+          ? file.arch?.startsWith('arm64') ?? false
+          : layout?.machine == _aarch64) {
+        arm64.add(module);
+      }
+      // Offsets count from the first loaded segment, the files' addresses
+      // from 0.
+      final load = layout?.firstLoad ?? 0;
       final addresses = [
         for (final i in picked)
-          _offset(frames[i])! - (i >= firstReturn ? 1 : 0),
+          _offset(frames[i])! + load - (i >= firstReturn ? 1 : 0),
       ];
       // atos wants a load address; any one does, with addresses relative to
       // it.
@@ -305,9 +326,22 @@ class Symbolizer {
       return Failed('$name found no symbol in ${match?.path ?? dir}');
     }
 
+    // On arm64 the unwinder reports the link register as frame 1, which after
+    // any call of the crashing function still points into it: the same
+    // function twice.
+    final module0 = frames.isEmpty ? null : _basename(frames.first['module']);
+    final repeated =
+        crash['kind'] == 'signal' &&
+        arm64.contains(module0) &&
+        frames.length > 1 &&
+        _basename(frames[1]['module']) == module0 &&
+        _function(found[0]) != null &&
+        _function(found[0]) == _function(found[1]);
     final symbolicated = [
       for (final (i, f) in frames.indexed)
-        if (found[i] case final symbols? when symbols.isNotEmpty)
+        if (i == 1 && repeated)
+          ...const <Map<String, Object?>>[]
+        else if (found[i] case final symbols? when symbols.isNotEmpty)
           // Inlined functions become frames of their own, innermost first.
           for (final s in symbols) _located(f, s)
         else
@@ -322,26 +356,40 @@ class Symbolizer {
     List<Map<String, Object?>> frames, {
     String? exceptionType,
   }) {
-    final kept = frames.length > _maxFrames
-        ? frames.sublist(0, _maxFrames)
-        : frames;
-    final f = fingerprint(
+    final kept = [
+      for (final frame in frames.take(_maxFrames)) CrashFrame.fromJson(frame),
+    ];
+    final readable = exceptionType == null
+        ? null
+        : cutCharacters(exceptionType, _maxExceptionType);
+    final appPackage = crash['app_package'] as String?;
+    final fingerprint = computeFingerprint(
       kind: crash['kind']! as String,
-      exceptionType: exceptionType ?? crash['exception_type'] as String? ?? '',
+      exceptionType: readable ?? crash['exception_type'] as String? ?? '',
       message: crash['message'] as String?,
       frames: kept,
       inAppPackages: inAppPackages,
+      appPackage: appPackage,
     );
     return Symbolicated(
-      stackTrace: trace.length > _maxTrace
-          ? trace.substring(0, _maxTrace)
-          : trace,
-      frames: kept,
-      fingerprint: f.hash,
-      title: f.title,
-      subtitle: f.subtitle,
+      stackTrace: _cutBytes(trace, _maxTrace),
+      frames: [
+        for (final frame in markInAppFrames(
+          kept,
+          inAppPackages: inAppPackages,
+          appPackage: appPackage,
+        ))
+          frame.toJson(),
+      ],
+      fingerprint: fingerprint.hash,
+      title: cutCharacters(fingerprint.title, _maxTitle),
+      subtitle: fingerprint.subtitle,
+      exceptionType: readable,
     );
   }
+
+  ({int machine, int firstLoad})? _layout(String path) =>
+      _layouts.putIfAbsent(path, () => readElfLayout(path));
 
   String? _tool(String name) =>
       _tools.putIfAbsent(name, () => findTool(name, _environment, _os));
@@ -434,6 +482,21 @@ int? _offset(Map<String, Object?> frame) {
 }
 
 String _hex(int value) => '0x${value.toRadixString(16)}';
+
+// The function an address is in: the outermost of its inlined chain.
+String? _function(List<SymbolInfo>? symbols) =>
+    symbols == null || symbols.isEmpty ? null : symbols.last.symbol;
+
+// [text] cut to at most [max] UTF-8 bytes, never inside a character.
+String _cutBytes(String text, int max) {
+  final bytes = utf8.encode(text);
+  if (bytes.length <= max) return text;
+  var end = max;
+  while (end > 0 && bytes[end] & 0xc0 == 0x80) {
+    end--;
+  }
+  return utf8.decode(bytes.sublist(0, end));
+}
 
 Map<String, Object?> _located(Map<String, Object?> frame, SymbolInfo s) => {
   ...frame,

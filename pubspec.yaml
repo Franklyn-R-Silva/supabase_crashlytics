@@ -21,6 +21,9 @@ environment:
   flutter: ">=3.35.0"
 
 dependencies:
+  # The options of `dart run supabase_crashlytics:symbolize`. 2.5 has the typed
+  # flag/option getters.
+  args: ^2.5.0
   # The fingerprint that groups crashes into issues is a SHA-256
   # (docs/contract.md section 6).
   crypto: ^3.0.3
@@ -36,6 +39,10 @@ dependencies:
   # The pure Dart client: supabase_flutter apps pass Supabase.instance.client,
   # which is this package's SupabaseClient.
   supabase: ^2.2.4
+
+# `dart run supabase_crashlytics:symbolize` (docs/symbolication.md).
+executables:
+  symbolize: symbolize
 
 dev_dependencies:
   fake_async: ^1.3.0

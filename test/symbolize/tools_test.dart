@@ -147,57 +147,98 @@ void main() {
     ]);
   });
 
-  test('parseJavaTrace reads the outermost throwable of a retraced trace', () {
-    final parsed = parseJavaTrace(fixture('retrace.txt').readAsStringSync());
-    expect(parsed.exceptionType, 'com.example.shop.CheckoutException');
-    expect(parsed.frames, [
-      (
-        symbol: 'com.example.shop.CartRepository.check',
-        file: 'CartRepository.kt',
-        line: 30,
-        column: null,
-      ),
-      (
-        symbol: 'com.example.shop.CartRepository.load',
-        file: 'CartRepository.kt',
-        line: 13,
-        column: null,
-      ),
-      (
-        symbol: 'com.example.shop.CartRepository.load',
-        file: 'CartRepository.kt',
-        line: 15,
-        column: null,
-      ),
-      // Ambiguous: retrace's first candidate; the <OR> one is left out.
-      (
-        symbol: 'com.example.shop.CartRepository.delete',
-        file: 'CartRepository.kt',
-        line: null,
-        column: null,
-      ),
-      (
-        symbol: 'com.example.shop.MainActivity.onCreate',
-        file: 'MainActivity.kt',
-        line: 20,
-        column: null,
-      ),
-      (
-        symbol: 'android.app.Activity.performCreate',
-        file: 'Activity.java',
-        line: 8000,
-        column: null,
-      ),
-    ]);
+  group('parseJavaTrace', () {
+    test('reads the root cause of a retraced trace', () {
+      final parsed = parseJavaTrace(fixture('retrace.txt').readAsStringSync());
+      expect(parsed.exceptionType, 'java.lang.IllegalStateException');
+      expect(parsed.frames, [
+        (
+          symbol: 'com.example.shop.CartRepository.load',
+          file: 'CartRepository.kt',
+          line: 14,
+          column: null,
+        ),
+        // `... 3 more`: the last 3 frames of the throwable it caused. The
+        // ambiguous frame keeps retrace's first candidate, not the <OR> one.
+        (
+          symbol: 'com.example.shop.CartRepository.delete',
+          file: 'CartRepository.kt',
+          line: null,
+          column: null,
+        ),
+        (
+          symbol: 'com.example.shop.MainActivity.onCreate',
+          file: 'MainActivity.kt',
+          line: 20,
+          column: null,
+        ),
+        (
+          symbol: 'android.app.Activity.performCreate',
+          file: 'Activity.java',
+          line: 8000,
+          column: null,
+        ),
+      ]);
+    });
 
-    final plain = parseJavaTrace(
-      'java.lang.NullPointerException\n'
-      '\tat a.b.c(Unknown Source:4)\n\tat a.b.d(Native Method)',
-    );
-    expect(plain.exceptionType, 'java.lang.NullPointerException');
-    expect(plain.frames.map((f) => (f.file, f.line)), [
-      (null, 4),
-      (null, null),
-    ]);
+    test('follows nested causes and skips suppressed blocks', () {
+      final parsed = parseJavaTrace(
+        'java.lang.RuntimeException: outer\n'
+        '\tat a.A.one(A.java:1)\n'
+        '\tat a.A.two(A.java:2)\n'
+        '\tat a.A.three(A.java:3)\n'
+        '\tSuppressed: java.io.IOException: close\n'
+        '\t\tat a.C.close(C.java:9)\n'
+        '\t\t... 3 more\n'
+        'Caused by: java.lang.IllegalStateException: middle: of it\n'
+        '\tat a.B.four(B.java:4)\n'
+        '\t... 2 more\n'
+        'Caused by: java.lang.NullPointerException\n'
+        '\tat a.D.five(D.java:5)\n'
+        '\t... 3 more\n',
+      );
+      expect(parsed.exceptionType, 'java.lang.NullPointerException');
+      expect(parsed.frames.map((f) => f.symbol), [
+        'a.D.five',
+        'a.B.four',
+        'a.A.two',
+        'a.A.three',
+      ]);
+    });
+
+    test('reads a trace without causes', () {
+      final plain = parseJavaTrace(
+        'java.lang.NullPointerException\n'
+        '\tat a.b.c(Unknown Source:4)\n\tat a.b.d(Native Method)',
+      );
+      expect(plain.exceptionType, 'java.lang.NullPointerException');
+      expect(plain.frames.map((f) => (f.file, f.line)), [
+        (null, 4),
+        (null, null),
+      ]);
+    });
+  });
+
+  group('parseAnrTrace', () {
+    test('reads the main thread of an ART thread dump', () {
+      final frames = parseAnrTrace(
+        fixture('retrace_anr.txt').readAsStringSync(),
+      );
+      expect(frames.map((f) => (f.symbol, f.file, f.line)), [
+        ('java.lang.Thread.sleep', null, null),
+        ('com.example.shop.CartRepository.load', 'CartRepository.kt', 15),
+        ('com.example.shop.MainActivity.onCreate', 'MainActivity.kt', 20),
+        ('android.app.Activity.performCreate', 'Activity.java', 8000),
+      ]);
+    });
+
+    test('reads every frame when there is no thread header', () {
+      expect(
+        parseAnrTrace(
+          'at a.b.c(C.java:1)\n\nat a.b.d(D.java:2)\n',
+        ).map((f) => f.symbol),
+        ['a.b.c', 'a.b.d'],
+      );
+    });
   });
 }

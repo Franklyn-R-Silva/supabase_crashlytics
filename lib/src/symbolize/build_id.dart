@@ -9,13 +9,19 @@ typedef ReadAt = Uint8List Function(int offset, int length);
 /// that carries it (`null` for ELF).
 typedef BuildIdMatch = ({String path, String? arch});
 
-/// The GNU build ID of a little-endian ELF file as lowercase hex, or `null`
-/// when [read] is not such a file or has no build ID.
-///
-/// Only headers and notes are read, so a 200 MB unstripped `libflutter.so`
-/// costs a few kilobytes. The `PT_NOTE` segments are tried first, then the
-/// `SHT_NOTE` sections, which a debug-only file may keep without segments.
-String? elfBuildId(ReadAt read) {
+// The fields of a little-endian ELF header that the readers use.
+typedef _ElfHeader = ({
+  bool is64,
+  int machine,
+  int phoff,
+  int phentsize,
+  int phnum,
+  int shoff,
+  int shentsize,
+  int shnum,
+});
+
+_ElfHeader? _elfHeader(ReadAt read) {
   final ident = read(0, 64);
   if (ident.length < 6 ||
       ident[0] != 0x7f ||
@@ -33,33 +39,94 @@ String? elfBuildId(ReadAt read) {
     return null;
   }
   final h = ByteData.sublistView(ident);
-  int word(ByteData d, int at) =>
-      is64 ? d.getUint64(at, Endian.little) : d.getUint32(at, Endian.little);
   int half(int at) => h.getUint16(at, Endian.little);
+  return (
+    is64: is64,
+    machine: half(0x12),
+    phoff: _word(is64, h, is64 ? 0x20 : 0x1c),
+    phentsize: half(is64 ? 0x36 : 0x2a),
+    phnum: half(is64 ? 0x38 : 0x2c),
+    shoff: _word(is64, h, is64 ? 0x28 : 0x20),
+    shentsize: half(is64 ? 0x3a : 0x2e),
+    shnum: half(is64 ? 0x3c : 0x30),
+  );
+}
 
-  final phoff = word(h, is64 ? 0x20 : 0x1c);
-  final shoff = word(h, is64 ? 0x28 : 0x20);
-  final phentsize = half(is64 ? 0x36 : 0x2a);
-  final phnum = half(is64 ? 0x38 : 0x2c);
-  final shentsize = half(is64 ? 0x3a : 0x2e);
-  final shnum = half(is64 ? 0x3c : 0x30);
+int _word(bool is64, ByteData d, int at) =>
+    is64 ? d.getUint64(at, Endian.little) : d.getUint32(at, Endian.little);
+
+// The program headers of [elf] as (type, offset, vaddr, filesz, align).
+List<(int, int, int, int, int)> _segments(ReadAt read, _ElfHeader elf) {
+  final is64 = elf.is64;
+  if (elf.phoff <= 0 || elf.phentsize != (is64 ? 56 : 32)) return const [];
+  final table = ByteData.sublistView(
+    read(elf.phoff, elf.phnum * elf.phentsize),
+  );
+  return [
+    for (
+      var at = 0;
+      at + elf.phentsize <= table.lengthInBytes;
+      at += elf.phentsize
+    )
+      is64
+          ? (
+              table.getUint32(at, Endian.little),
+              _word(true, table, at + 8),
+              _word(true, table, at + 16),
+              _word(true, table, at + 32),
+              _word(true, table, at + 48),
+            )
+          : (
+              table.getUint32(at, Endian.little),
+              _word(false, table, at + 4),
+              _word(false, table, at + 8),
+              _word(false, table, at + 16),
+              _word(false, table, at + 28),
+            ),
+  ];
+}
+
+/// The machine of a little-endian ELF file (`e_machine`: 183 for arm64) and
+/// the lowest `p_vaddr` of its `PT_LOAD` segments, or `null` when [read] is
+/// not such a file.
+///
+/// A native frame's offset counts from where the first segment was loaded;
+/// llvm-symbolizer wants the address in the file, the offset plus this
+/// vaddr (0 in the `.so` files of the NDK, but not in every linker's).
+({int machine, int firstLoad})? elfLayout(ReadAt read) {
+  final elf = _elfHeader(read);
+  if (elf == null) return null;
+  final loads = [
+    for (final (type, _, vaddr, _, _) in _segments(read, elf))
+      if (type == 1) vaddr, // PT_LOAD
+  ];
+  return (
+    machine: elf.machine,
+    firstLoad: loads.isEmpty ? 0 : loads.reduce(min),
+  );
+}
+
+/// The GNU build ID of a little-endian ELF file as lowercase hex, or `null`
+/// when [read] is not such a file or has no build ID.
+///
+/// Only headers and notes are read, so a 200 MB unstripped `libflutter.so`
+/// costs a few kilobytes. The `PT_NOTE` segments are tried first, then the
+/// `SHT_NOTE` sections, which a debug-only file may keep without segments.
+String? elfBuildId(ReadAt read) {
+  final elf = _elfHeader(read);
+  if (elf == null) return null;
+  final is64 = elf.is64;
+  int word(ByteData d, int at) => _word(is64, d, at);
 
   // (offset, size, alignment) of every note area, segments first.
-  final notes = <(int, int, int)>[];
-  if (phoff > 0 && phentsize == (is64 ? 56 : 32)) {
-    final table = ByteData.sublistView(read(phoff, phnum * phentsize));
-    for (var i = 0; (i + 1) * phentsize <= table.lengthInBytes; i++) {
-      final at = i * phentsize;
-      if (table.getUint32(at, Endian.little) != 4) continue; // PT_NOTE
-      notes.add(
-        is64
-            ? (word(table, at + 8), word(table, at + 32), word(table, at + 48))
-            : (word(table, at + 4), word(table, at + 16), word(table, at + 28)),
-      );
-    }
-  }
+  final notes = <(int, int, int)>[
+    for (final (type, offset, _, size, align) in _segments(read, elf))
+      if (type == 4) (offset, size, align), // PT_NOTE
+  ];
+  final shoff = elf.shoff;
+  final shentsize = elf.shentsize;
   if (shoff > 0 && shentsize == (is64 ? 64 : 40)) {
-    final table = ByteData.sublistView(read(shoff, shnum * shentsize));
+    final table = ByteData.sublistView(read(shoff, elf.shnum * shentsize));
     for (var i = 0; (i + 1) * shentsize <= table.lengthInBytes; i++) {
       final at = i * shentsize;
       if (table.getUint32(at + 4, Endian.little) != 7) continue; // SHT_NOTE
@@ -175,22 +242,29 @@ String? _arch(int cpu, int subtype) => switch (cpu) {
 /// The build IDs of the file at [path]: its ELF build ID or the UUIDs of its
 /// Mach-O slices, each with the slice's architecture. Empty for any other
 /// file, or one that cannot be read.
-Map<String, String?> readBuildIds(String path) {
+Map<String, String?> readBuildIds(String path) =>
+    _withFile(path, const {}, (read) {
+      final elf = elfBuildId(read);
+      return elf != null ? {elf: null} : machOUuids(read);
+    });
+
+/// [elfLayout] of the file at [path]; `null` when it cannot be read.
+({int machine, int firstLoad})? readElfLayout(String path) =>
+    _withFile(path, null, elfLayout);
+
+T _withFile<T>(String path, T unreadable, T Function(ReadAt read) body) {
   RandomAccessFile? file;
   try {
     file = File(path).openSync();
     final f = file;
     // A corrupt header can point past 2^63, which reads as negative.
-    Uint8List read(int offset, int length) {
+    return body((offset, length) {
       if (offset < 0 || length <= 0) return Uint8List(0);
       f.setPositionSync(offset);
       return f.readSync(length);
-    }
-
-    final elf = elfBuildId(read);
-    return elf != null ? {elf: null} : machOUuids(read);
+    });
   } on FileSystemException {
-    return const {};
+    return unreadable;
   } finally {
     file?.closeSync();
   }

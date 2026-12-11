@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,8 @@ const _dartBuildId = '66cf252b621516e6dc834cbb7f285842';
 const _soBuildId = '5dcd874900ddb3f0e7bb09da5491f3c7129bb8ca';
 const _uuidArm64 = '3f1e2d4c5b6a79880123456789abcdef';
 const _uuidX86 = 'aabbccddeeff00112233445566778899';
+const _apk = '/data/app/~~x==/com.example.shop-1==/lib/arm64';
+const _ipa = '/private/var/containers/Bundle/Application/X/Runner.app';
 
 void main() {
   late Directory root;
@@ -33,14 +36,16 @@ void main() {
     String? dsym,
     String os = 'linux',
     Map<String, String>? environment,
+    Set<String> inAppPackages = const {},
   }) => Symbolizer(
     debugInfo: debugInfo,
     mapping: mapping,
+    appVersion: '1.4.0',
+    appBuild: '37',
     nativeLibs: nativeLibs,
     dsym: dsym,
     workDir: work,
-    fingerprint: fakeFingerprint,
-    parseDartTrace: fakeDartParser,
+    inAppPackages: inAppPackages,
     environment: environment ?? env,
     os: os,
     run: run.call,
@@ -68,44 +73,71 @@ void main() {
       debugInfo = '${root.path}/symbols';
       put('symbols/app.android-arm.symbols', elf('${'0' * 30}01'));
       symbols = put('symbols/app.android-arm64.symbols', elf(_dartBuildId));
-    });
-
-    test(
-      'runs flutter symbolize on the .symbols file of its build ID',
-      () async {
-        run.answers['flutter'] = (args) {
-          File(args[args.indexOf('-o') + 1]).writeAsStringSync(
-            fixture('flutter_symbolize.txt').readAsStringSync(),
-          );
-          return result('');
-        };
-        final outcome = await symbolizer(debugInfo: debugInfo).symbolize(crash);
-
-        final call = run.calls.single;
-        expect(call.first, endsWith('/bin/flutter'));
-        expect(call.sublist(1, 2), ['symbolize']);
-        expect(call[call.indexOf('-d') + 1], symbols.path);
-        expect(
-          File(call[call.indexOf('-i') + 1]).readAsStringSync(),
-          crash['stack_trace'],
-        );
-        outcome as Symbolicated;
-        expect(
-          outcome.stackTrace,
+      run.answers['flutter'] = (args) {
+        File(args[args.indexOf('-o') + 1]).writeAsStringSync(
           fixture('flutter_symbolize.txt').readAsStringSync(),
         );
-        expect(outcome.frames.first, {
-          'symbol': 'CartPage.build',
-          'file': 'package:shop/cart.dart',
-          'line': 7,
-          'column': 24,
-        });
-        expect(outcome.frames, hasLength(5));
-        expect(outcome.fingerprint, 'dart|StateError|CartPage.build');
-        expect(outcome.title, 'package:shop/cart.dart - CartPage.build');
-        expect(outcome.subtitle, 'StateError: Bad state: No element');
-      },
-    );
+        return result('');
+      };
+    });
+
+    test('runs flutter symbolize on the .symbols file of its build ID and '
+        'groups the crash as an unobfuscated build would', () async {
+      final outcome = await symbolizer(debugInfo: debugInfo).symbolize(crash);
+
+      final call = run.calls.single;
+      expect(call.first, endsWith('/bin/flutter'));
+      expect(call.sublist(1, 2), ['symbolize']);
+      expect(call[call.indexOf('-d') + 1], symbols.path);
+      expect(
+        File(call[call.indexOf('-i') + 1]).readAsStringSync(),
+        crash['stack_trace'],
+      );
+      outcome as Symbolicated;
+      expect(
+        outcome.stackTrace,
+        fixture('flutter_symbolize.txt').readAsStringSync(),
+      );
+      expect(outcome.frames, hasLength(5));
+      expect(outcome.frames.first, {
+        'symbol': 'CartPage.build',
+        'file': 'package:shop/cart.dart',
+        'line': 7,
+        'column': 24,
+        'package': 'shop',
+        'module': null,
+        'address': null,
+        'offset': null,
+        'in_app': true,
+      });
+      expect(outcome.frames.map((f) => f['in_app']), [
+        true,
+        true,
+        false,
+        false,
+        false,
+      ]);
+      expect(
+        outcome.fingerprint,
+        contractHash('dart', 'StateError', [
+          'package:shop/cart.dart#CartPage.build',
+          'package:shop/cart.dart#checkout',
+        ]),
+      );
+      expect(outcome.title, 'cart.dart - CartPage.build');
+      expect(outcome.subtitle, 'StateError: Bad state: No element');
+      expect(outcome.exceptionType, null);
+    });
+
+    test('marks the --in-app-package packages, not the root one', () async {
+      final outcome =
+          await symbolizer(
+                debugInfo: debugInfo,
+                inAppPackages: {'shop_core'},
+              ).symbolize(crash)
+              as Symbolicated;
+      expect(outcome.frames.map((f) => f['in_app']), everyElement(isFalse));
+    });
 
     test('is skipped without --debug-info, a build ID or its file', () async {
       expect(
@@ -166,20 +198,23 @@ void main() {
     });
   });
 
-  group('R8-shrunk JVM', () {
+  group('R8-shrunk JVM and ANR', () {
     final mapping = fixture('mapping.txt').path;
     final crash = {
       'id': 'c2',
       'kind': 'jvm',
       'platform': 'android',
-      'exception_type': 'a.b',
-      'message': 'cart is empty',
+      'app_version': '1.4.0',
+      'app_build': '37',
+      'app_package': 'com.example.shop',
+      'exception_type': 'java.lang.IllegalStateException',
+      'message': 'empty',
       'stack_trace': fixture('jvm_trace.txt').readAsStringSync(),
       'frames': <Object?>[],
       'build_id': null,
     };
 
-    test('runs retrace with the mapping and reads its frames', () async {
+    test('retraces the root cause, its type included', () async {
       run.answers['retrace'] = (_) =>
           result(fixture('retrace.txt').readAsStringSync());
       final outcome = await symbolizer(mapping: mapping).symbolize(crash);
@@ -190,25 +225,83 @@ void main() {
       expect(File(call[2]).readAsStringSync(), crash['stack_trace']);
       outcome as Symbolicated;
       expect(outcome.stackTrace, fixture('retrace.txt').readAsStringSync());
-      expect(outcome.frames, hasLength(6));
+      expect(outcome.exceptionType, 'java.lang.IllegalStateException');
       expect(outcome.frames.first, {
+        'symbol': 'com.example.shop.CartRepository.load',
+        'file': 'CartRepository.kt',
+        'line': 14,
+        'column': null,
         'package': null,
         'module': null,
         'address': null,
         'offset': null,
-        'in_app': false,
-        'symbol': 'com.example.shop.CartRepository.check',
-        'file': 'CartRepository.kt',
-        'line': 30,
-        'column': null,
+        'in_app': true,
       });
-      // The exception type is retraced too, so it groups by the real name.
+      expect(outcome.frames.map((f) => (f['symbol'], f['in_app'])), [
+        ('com.example.shop.CartRepository.load', true),
+        ('com.example.shop.CartRepository.delete', true),
+        ('com.example.shop.MainActivity.onCreate', true),
+        ('android.app.Activity.performCreate', false),
+      ]);
       expect(
         outcome.fingerprint,
-        'jvm|com.example.shop.CheckoutException|'
-        'com.example.shop.CartRepository.check',
+        contractHash('jvm', 'java.lang.IllegalStateException', [
+          'CartRepository.kt#com.example.shop.CartRepository.load',
+          'CartRepository.kt#com.example.shop.CartRepository.delete',
+          'MainActivity.kt#com.example.shop.MainActivity.onCreate',
+        ]),
+      );
+      expect(
+        outcome.title,
+        'CartRepository.kt - com.example.shop.CartRepository.load',
+      );
+      expect(outcome.subtitle, 'java.lang.IllegalStateException: empty');
+    });
+
+    test('retraces the main thread of an ANR', () async {
+      run.answers['retrace'] = (_) =>
+          result(fixture('retrace_anr.txt').readAsStringSync());
+      final outcome =
+          await symbolizer(mapping: mapping).symbolize({
+                ...crash,
+                'kind': 'anr',
+                'exception_type': 'ANR',
+                'message': 'Input dispatching timed out',
+                'stack_trace': fixture('anr_trace.txt').readAsStringSync(),
+              })
+              as Symbolicated;
+      expect(outcome.exceptionType, null);
+      expect(outcome.frames.map((f) => f['symbol']), [
+        'java.lang.Thread.sleep',
+        'com.example.shop.CartRepository.load',
+        'com.example.shop.MainActivity.onCreate',
+        'android.app.Activity.performCreate',
+      ]);
+      expect(
+        outcome.title,
+        'CartRepository.kt - com.example.shop.CartRepository.load',
       );
     });
+
+    test(
+      'is only applied to the build of --app-version and --app-build',
+      () async {
+        for (final other in [
+          {'app_version': '1.3.0'},
+          {'app_build': '36'},
+          {'app_build': null},
+        ]) {
+          final outcome = await symbolizer(
+            mapping: mapping,
+          ).symbolize({...crash, ...other});
+          expect(
+            (outcome as Skipped).reason,
+            'another app version or build than --app-version and --app-build',
+          );
+        }
+        expect(run.calls, isEmpty);
+      },
+    );
 
     test('is skipped without --mapping or retrace', () async {
       expect(
@@ -222,7 +315,7 @@ void main() {
       expect((outcome as Skipped).reason, missingToolHints['retrace']);
     });
 
-    test('fails with the reason retrace gives', () async {
+    test('fails with the reason retrace gives, or without frames', () async {
       run.answers['retrace'] = (_) => result(
         '',
         exitCode: 1,
@@ -233,7 +326,36 @@ void main() {
         (outcome as Failed).reason,
         "retrace exited with 1: Error: Could not find mapping file 'nope.txt'.",
       );
+
+      run.answers['retrace'] = (_) => result('a.b: empty\n');
+      final empty = await symbolizer(mapping: mapping).symbolize(crash);
+      expect((empty as Failed).reason, 'retrace printed no frame');
     });
+
+    test('cuts a retraced exception type to 1024 characters', () async {
+      run.answers['retrace'] = (_) =>
+          result('${'x' * 2000}: empty\n\tat com.example.shop.A.b(A.kt:1)\n');
+      final outcome =
+          await symbolizer(mapping: mapping).symbolize(crash) as Symbolicated;
+      expect(outcome.exceptionType, 'x' * 1024);
+      expect(outcome.subtitle, startsWith('x' * 199));
+    });
+
+    test(
+      'cuts the readable trace to 128 KiB, never inside a character',
+      () async {
+        // 3 bytes per character: 128 KiB is not a multiple of it.
+        final long =
+            '${fixture('retrace.txt').readAsStringSync()}${'€' * 50000}';
+        run.answers['retrace'] = (_) => result(long);
+        final outcome =
+            await symbolizer(mapping: mapping).symbolize(crash) as Symbolicated;
+        final bytes = utf8.encode(outcome.stackTrace).length;
+        expect(bytes, lessThanOrEqualTo(128 * 1024));
+        expect(bytes, greaterThan(128 * 1024 - 3));
+        expect(long, startsWith(outcome.stackTrace));
+      },
+    );
   });
 
   group('Android native', () {
@@ -247,10 +369,10 @@ void main() {
       'message': 'SEGV_MAPERR at 0x0000000000000000',
       'stack_trace': '…',
       'frames': [
-        _native('/data/app/~~x/lib/arm64/libcrash.so', '0x43f0'),
-        _native('libcrash.so', '0x440c'),
+        _native('$_apk/libcrash.so', '0x43f0'),
+        _native('$_apk/libcrash.so', '0x440c'),
         _native('/apex/com.android.runtime/lib64/bionic/libc.so', '0x5a2f0'),
-        _native('libcrash.so', '0x9999999'),
+        _native('$_apk/libcrash.so', '0x9999999'),
       ],
       'build_id': _soBuildId,
     };
@@ -265,12 +387,12 @@ void main() {
         'libs/arm64-v8a/libcrash.so',
         fixture('libcrash.so').readAsBytesSync(),
       );
+      run.answers['llvm-symbolizer'] = (_) =>
+          result(fixture('llvm_symbolizer.json').readAsStringSync());
     });
 
     test('runs llvm-symbolizer on the .so of its build ID, looking up the '
         'call before each return address', () async {
-      run.answers['llvm-symbolizer'] = (_) =>
-          result(fixture('llvm_symbolizer.json').readAsStringSync());
       final outcome = await symbolizer(nativeLibs: libs).symbolize(crash);
 
       expect(run.calls.single.first, contains('/ndk/28.2.13676358/'));
@@ -283,29 +405,87 @@ void main() {
         '0x9999998',
       ]);
       outcome as Symbolicated;
-      expect(outcome.frames.map((f) => (f['symbol'], f['line'], f['offset'])), [
-        ('store', 4, '0x43f0'),
-        ('write_target', 8, '0x43f0'),
-        ('crash_now', 13, '0x440c'),
-        (null, null, '0x5a2f0'),
-        (null, null, '0x9999999'),
-      ]);
       expect(
-        outcome.frames.first['module'],
-        '/data/app/~~x/lib/arm64/libcrash.so',
+        outcome.frames.map(
+          (f) => (f['symbol'], f['line'], f['offset'], f['in_app']),
+        ),
+        [
+          ('store', 4, '0x43f0', true),
+          ('write_target', 8, '0x43f0', true),
+          ('crash_now', 13, '0x440c', true),
+          (null, null, '0x5a2f0', false),
+          (null, null, '0x9999999', true),
+        ],
       );
-      expect(outcome.frames.first['in_app'], isTrue);
+      expect(outcome.frames.first['module'], '$_apk/libcrash.so');
       expect(
         outcome.stackTrace.split('\n').first,
         '#00 0x43f0 libcrash.so store (/tmp/sbc-sym/native/crash.c:4:11)',
       );
       expect(outcome.stackTrace.split('\n')[3], '#03 0x5a2f0 libc.so');
-      expect(outcome.fingerprint, 'signal|SIGSEGV|store');
+      expect(
+        outcome.fingerprint,
+        contractHash('signal', 'SIGSEGV', [
+          'libcrash.so#store',
+          'libcrash.so#write_target',
+          'libcrash.so#crash_now',
+          'libcrash.so+0x9999999',
+        ]),
+      );
+      expect(outcome.title, 'libcrash.so - store');
     });
 
+    test('adds the vaddr of the first PT_LOAD to each offset', () async {
+      final moved = put(
+        'moved/libcrash.so',
+        elf('ab' * 20, firstLoad: 0x10000),
+      );
+      await symbolizer(
+        nativeLibs: '${root.path}/moved',
+      ).symbolize({...crash, 'build_id': 'ab' * 20});
+      expect(run.calls.single.sublist(2), [
+        '--obj=${moved.path}',
+        '0x143f0',
+        '0x1440b',
+        '0x99a9998',
+      ]);
+    });
+
+    test(
+      'drops an arm64 frame 1 that repeats the function of frame 0',
+      () async {
+        run.answers['llvm-symbolizer'] = (_) =>
+            result(fixture('llvm_symbolizer_lr.json').readAsStringSync());
+        final lr = {
+          ...crash,
+          'frames': [
+            _native('$_apk/libcrash.so', '0x43f0'),
+            // The link register: inside write_target, after its call.
+            _native('$_apk/libcrash.so', '0x43f4'),
+            _native('$_apk/libcrash.so', '0x440c'),
+          ],
+        };
+        final arm64 =
+            await symbolizer(nativeLibs: libs).symbolize(lr) as Symbolicated;
+        expect(run.calls.last.sublist(3), ['0x43f0', '0x43f3', '0x440b']);
+        expect(arm64.frames.map((f) => (f['symbol'], f['offset'])), [
+          ('store', '0x43f0'),
+          ('write_target', '0x43f0'),
+          ('crash_now', '0x440c'),
+        ]);
+
+        // Not on 32-bit ARM, where the unwinder does not report it.
+        final arm =
+            await symbolizer(nativeLibs: libs).symbolize({
+                  ...lr,
+                  'build_id': '1d1961820afaae0b49b29a5cbad32c0dfa6da7da',
+                })
+                as Symbolicated;
+        expect(arm.frames, hasLength(5));
+      },
+    );
+
     test('reads the .so.sym and .so.dbg files of AGP too', () async {
-      run.answers['llvm-symbolizer'] = (_) =>
-          result(fixture('llvm_symbolizer.json').readAsStringSync());
       for (final suffix in ['sym', 'dbg']) {
         final debug = '${so.path}.$suffix';
         so.renameSync(debug);
@@ -325,20 +505,15 @@ void main() {
         put('libs/x86_64/libthird.so', elf('cc' * 20));
         run.answers['llvm-symbolizer'] = (args) =>
             args.contains('--obj=${other.path}')
-            ? result(
-                '[{"Address":"0x10","ModuleName":"libother.so","Symbol":'
-                '[{"Column":0,"Discriminator":0,"FileName":"","FunctionName":'
-                '"other_fn","Line":0,"StartAddress":"0x0","StartFileName":"",'
-                '"StartLine":0}]}]',
-              )
+            ? result(_llvm('other_fn'))
             : result(fixture('llvm_symbolizer.json').readAsStringSync());
         final outcome =
             await symbolizer(nativeLibs: libs).symbolize({
                   ...crash,
                   'frames': [
                     ...crash['frames']! as List,
-                    _native('/data/app/~~x/lib/arm64/libother.so', '0x10'),
-                    _native('/data/app/~~x/lib/arm64/libthird.so', '0x20'),
+                    _native('$_apk/libother.so', '0x10'),
+                    _native('$_apk/libthird.so', '0x20'),
                   ],
                 })
                 as Symbolicated;
@@ -357,6 +532,56 @@ void main() {
         ]);
       },
     );
+
+    test(
+      'without a build ID, finds the .so by name in the ABI it ran',
+      () async {
+        final arm64 = put(
+          'libs/arm64-v8a/libnoid.so',
+          fixture('libnoid.so').readAsBytesSync(),
+        );
+        put(
+          'libs/armeabi-v7a/libnoid.so',
+          fixture('libnoid.so').readAsBytesSync(),
+        );
+        run.answers['llvm-symbolizer'] = (_) => result(_llvm('crash_now'));
+        final outcome = await symbolizer(nativeLibs: libs).symbolize({
+          ...crash,
+          'build_id': null,
+          'frames': [_native('$_apk/libnoid.so', '0x10')],
+        });
+        expect(run.calls.single[2], '--obj=${arm64.path}');
+        expect((outcome as Symbolicated).frames.single['symbol'], 'crash_now');
+
+        // Neither ABI directory is the one it ran from: no guess.
+        final unknown = await symbolizer(nativeLibs: libs).symbolize({
+          ...crash,
+          'build_id': null,
+          'frames': [
+            _native(
+              '/data/app/~~x==/com.example.shop-1==/lib/x86/libnoid.so',
+              '0x10',
+            ),
+          ],
+        });
+        expect(
+          (unknown as Skipped).reason,
+          'no .so file named as a module of its frames in $libs',
+        );
+      },
+    );
+
+    test('cuts a title longer than 200 characters', () async {
+      run.answers['llvm-symbolizer'] = (_) => result(_llvm('f' * 300));
+      final outcome =
+          await symbolizer(nativeLibs: libs).symbolize({
+                ...crash,
+                'frames': [_native('$_apk/libcrash.so', '0x43f0')],
+              })
+              as Symbolicated;
+      expect(outcome.title, hasLength(200));
+      expect(outcome.title, startsWith('libcrash.so - fff'));
+    });
 
     test(
       'is skipped without the .so, llvm-symbolizer or frames in it',
@@ -385,55 +610,13 @@ void main() {
         expect(
           (await symbolizer(nativeLibs: libs).symbolize({
                     ...crash,
-                    'frames': [_native('libother.so', '0x10')],
+                    'frames': [_native('$_apk/libother.so', '0x10')],
                   })
                   as Skipped)
               .reason,
           'no frame in libcrash.so',
         );
         expect(run.calls, isEmpty);
-      },
-    );
-
-    test(
-      'without a build ID, finds the .so by name in the ABI it ran',
-      () async {
-        final arm64 = put(
-          'libs/arm64-v8a/libnoid.so',
-          fixture('libnoid.so').readAsBytesSync(),
-        );
-        put(
-          'libs/armeabi-v7a/libnoid.so',
-          fixture('libnoid.so').readAsBytesSync(),
-        );
-        run.answers['llvm-symbolizer'] = (_) => result(
-          '[{"Address":"0x10","ModuleName":"libnoid.so","Symbol":'
-          '[{"Column":0,"Discriminator":0,"FileName":"","FunctionName":'
-          '"crash_now","Line":0,"StartAddress":"0x0","StartFileName":"",'
-          '"StartLine":0}]}]',
-        );
-        final outcome = await symbolizer(nativeLibs: libs).symbolize({
-          ...crash,
-          'build_id': null,
-          'frames': [
-            _native('/data/app/~~x/com.shop-1/lib/arm64/libnoid.so', '0x10'),
-          ],
-        });
-        expect(run.calls.single[2], '--obj=${arm64.path}');
-        expect((outcome as Symbolicated).frames.single['symbol'], 'crash_now');
-
-        // Neither ABI directory is the one it ran from: no guess.
-        final unknown = await symbolizer(nativeLibs: libs).symbolize({
-          ...crash,
-          'build_id': null,
-          'frames': [
-            _native('/data/app/~~x/com.shop-1/lib/x86/libnoid.so', '0x10'),
-          ],
-        });
-        expect(
-          (unknown as Skipped).reason,
-          'no .so file named as a module of its frames in $libs',
-        );
       },
     );
 
@@ -449,6 +632,13 @@ void main() {
           result(fixture('llvm_symbolizer_missing.json').readAsStringSync());
       final short = await symbolizer(nativeLibs: libs).symbolize(crash);
       expect((short as Failed).reason, contains('1 results for 3 addresses'));
+
+      run.answers['llvm-symbolizer'] = (_) => result('[{}, {}, {}]');
+      final none = await symbolizer(nativeLibs: libs).symbolize(crash);
+      expect(
+        (none as Failed).reason,
+        startsWith('llvm-symbolizer found no symbol'),
+      );
     });
   });
 
@@ -463,14 +653,11 @@ void main() {
       'message': 'unrecognized selector',
       'stack_trace': '…',
       'frames': [
-        _native('Runner', '0x10'),
-        _native(
-          '/private/var/containers/Bundle/Application/X/Runner.app/Runner',
-          '0x2f40',
-        ),
+        _native('$_ipa/Runner', '0x10'),
+        _native('$_ipa/Runner', '0x2f40'),
         _native('/usr/lib/system/libdyld.dylib', '0x1a2b'),
-        _native('Runner', '0x99'),
-        _native('Runner', '0x4abc'),
+        _native('$_ipa/Runner', '0x99'),
+        _native('$_ipa/Runner', '0x4abc'),
       ],
       'build_id': _uuidArm64,
     };
@@ -484,11 +671,11 @@ void main() {
           (arm64, machO(arm64, _uuidArm64)),
         ]),
       );
+      run.answers['atos'] = (_) =>
+          result(fixture('atos.txt').readAsStringSync());
     });
 
     test('runs atos on the slice of its UUID', () async {
-      run.answers['atos'] = (_) =>
-          result(fixture('atos.txt').readAsStringSync());
       final outcome = await symbolizer(
         dsym: dsym,
         os: 'macos',
@@ -517,8 +704,40 @@ void main() {
       ]);
       expect(
         outcome.fingerprint,
-        'nsexception|NSInvalidArgumentException|-[CartViewController checkout]',
+        contractHash('nsexception', 'NSInvalidArgumentException', [
+          'Runner#-[CartViewController checkout]',
+          'Runner#CartStore.load()',
+          'Runner#main',
+          'Runner+0x4abc',
+        ]),
       );
+    });
+
+    test('looks up the faulting address of a signal as it is, and drops a '
+        'frame 1 in the same function', () async {
+      run.answers['atos'] = (_) => result(
+        '-[Cart load] (in Runner) (Cart.m:3)\n'
+        '-[Cart load] (in Runner) (Cart.m:5)\n'
+        'main (in Runner) (main.m:9)\n',
+      );
+      final outcome =
+          await symbolizer(dsym: dsym, os: 'macos').symbolize({
+                ...crash,
+                'kind': 'signal',
+                'exception_type': 'SIGSEGV',
+                'frames': [
+                  _native('$_ipa/Runner', '0x10'),
+                  _native('$_ipa/Runner', '0x14'),
+                  _native('$_ipa/Runner', '0x99'),
+                ],
+              })
+              as Symbolicated;
+      expect(run.calls.single.sublist(7), [
+        '0x100000010',
+        '0x100000013',
+        '0x100000098',
+      ]);
+      expect(outcome.frames.map((f) => f['line']), [3, 9]);
     });
 
     test('symbolicates other frameworks with the dSYM of that name', () async {
@@ -537,11 +756,7 @@ void main() {
                 ...crash,
                 'frames': [
                   ...crash['frames']! as List,
-                  _native(
-                    '/private/var/containers/Bundle/Application/X/Runner.app/'
-                        'Frameworks/App.framework/App',
-                    '0x40',
-                  ),
+                  _native('$_ipa/Frameworks/App.framework/App', '0x40'),
                 ],
               })
               as Symbolicated;
@@ -555,21 +770,6 @@ void main() {
         '0x10000003f',
       ]);
       expect(outcome.frames.last['symbol'], 'CartPage.build');
-    });
-
-    test('looks up the faulting address of a signal as it is', () async {
-      run.answers['atos'] = (_) =>
-          result(fixture('atos.txt').readAsStringSync());
-      await symbolizer(
-        dsym: dsym,
-        os: 'macos',
-      ).symbolize({...crash, 'kind': 'signal', 'exception_type': 'SIGSEGV'});
-      expect(run.calls.single.sublist(7), [
-        '0x100000010',
-        '0x100002f3f',
-        '0x100000098',
-        '0x100004abb',
-      ]);
     });
 
     test('is skipped off macOS and without the dSYM', () async {
@@ -586,10 +786,10 @@ void main() {
   test('skips kinds that have nothing to symbolicate', () async {
     final outcome = await symbolizer(
       mapping: fixture('mapping.txt').path,
-    ).symbolize({'id': 'c5', 'kind': 'anr', 'platform': 'android'});
+    ).symbolize({'id': 'c5', 'kind': 'jvm', 'platform': 'ios'});
     expect(
       (outcome as Skipped).reason,
-      'nothing symbolicates anr crashes on android',
+      'nothing symbolicates jvm crashes on ios',
     );
   });
 
@@ -598,6 +798,8 @@ void main() {
       'id': 'c6',
       'kind': 'jvm',
       'platform': 'android',
+      'app_version': '1.4.0',
+      'app_build': '37',
       'stack_trace': 'x',
     });
     await expectLater(outcome, throwsA(isA<ProcessException>()));
@@ -613,5 +815,11 @@ Map<String, Object?> _native(String module, String offset) => {
   'module': module,
   'address': null,
   'offset': offset,
-  'in_app': !module.startsWith('/apex/') && !module.startsWith('/usr/lib/'),
+  'in_app': false,
 };
+
+// llvm-symbolizer's JSON for one address in [function], without line info.
+String _llvm(String function) =>
+    '[{"Address":"0x10","ModuleName":"lib.so","Symbol":[{"Column":0,'
+    '"Discriminator":0,"FileName":"","FunctionName":"$function","Line":0,'
+    '"StartAddress":"0x0","StartFileName":"","StartLine":0}]}]';

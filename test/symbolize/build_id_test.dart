@@ -43,6 +43,32 @@ void main() {
     });
   });
 
+  group('elfLayout', () {
+    test('reads the machine and the first PT_LOAD vaddr', () {
+      expect(readElfLayout(fixture('libcrash.so').path), (
+        machine: 183,
+        firstLoad: 0,
+      ));
+      expect(readElfLayout(fixture('libcrash32.so').path), (
+        machine: 40,
+        firstLoad: 0,
+      ));
+      expect(elfLayout(reader(elf(_id, firstLoad: 0x10000))), (
+        machine: 183,
+        firstLoad: 0x10000,
+      ));
+      expect(elfLayout(reader(elf(_id, segment: false))), (
+        machine: 183,
+        firstLoad: 0,
+      ));
+    });
+
+    test('is null for other files', () {
+      expect(elfLayout(reader(machO(arm64, _uuidA))), null);
+      expect(readElfLayout('${fixture('libcrash.so').path}.missing'), null);
+    });
+  });
+
   group('machOUuids', () {
     test('reads the UUID and architecture of a thin dSYM', () {
       expect(machOUuids(reader(machO(arm64, _uuidA))), {_uuidA: 'arm64'});

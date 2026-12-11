@@ -31,7 +31,19 @@ final _parser = ArgParser(usageLineLength: 80)
   ..addOption(
     'mapping',
     valueHelp: 'mapping.txt',
-    help: 'The R8 mapping of the build.',
+    help:
+        'The R8 mapping of the build; it needs --app-version and '
+        '--app-build.',
+  )
+  ..addOption(
+    'app-version',
+    valueHelp: 'version',
+    help: 'The version name the mapping was built for (as 1.4.0).',
+  )
+  ..addOption(
+    'app-build',
+    valueHelp: 'build',
+    help: 'The build number the mapping was built for (as 37).',
   )
   ..addOption(
     'native-libs',
@@ -47,8 +59,9 @@ final _parser = ArgParser(usageLineLength: 80)
     'in-app-package',
     valueHelp: 'package',
     help:
-        "The app's own Dart packages, when the app sets inAppPackages "
-        '(repeat it for several), so crashes group as the app groups them.',
+        "The app's own packages besides the name in ./pubspec.yaml, as the "
+        "app's inAppPackages (repeat it for several), so crashes group as "
+        'the app groups them.',
   )
   ..addOption('build-id', help: 'Only the crashes of this build ID.')
   ..addOption('limit', help: 'At most this many crashes (default: all).')
@@ -78,33 +91,28 @@ Docs: https://github.com/Franklyn-R-Silva/supabase_crashlytics/blob/main/docs/sy
 /// symbolication, symbolicates each with the tool its kind needs and stores
 /// the result (docs/contract.md section 8).
 class SymbolizeCommand {
-  /// A command that groups crashes with [fingerprint] and parses Dart traces
-  /// with [parseDartTrace].
+  /// A command run from the app at [root] (default: the current directory),
+  /// whose `pubspec.yaml` names the app's root package.
   ///
   /// The other parameters replace the real environment, output, database
   /// ([openStore]), processes ([run]) and operating system ([os]) in tests.
   SymbolizeCommand({
-    required this.fingerprint,
-    required this.parseDartTrace,
+    String? root,
     Map<String, String>? environment,
     StringSink? out,
     StringSink? err,
     StoreOpener? openStore,
     ProcessRunner? run,
     String? os,
-  }) : _environment = environment ?? Platform.environment,
+  }) : _root = root ?? Directory.current.path,
+       _environment = environment ?? Platform.environment,
        _out = out ?? stdout,
        _err = err ?? stderr,
        _openStore = openStore ?? SupabaseCrashStore.new,
        _run = run,
        _os = os;
 
-  /// Recomputes the fingerprint of a symbolicated crash.
-  final FingerprintFn fingerprint;
-
-  /// Parses the output of `flutter symbolize`.
-  final DartTraceParser parseDartTrace;
-
+  final String _root;
   final Map<String, String> _environment;
   final StringSink _out;
   final StringSink _err;
@@ -169,6 +177,14 @@ class SymbolizeCommand {
         return _usage('$name $path: no such ${isFile ? 'file' : 'directory'}.');
       }
     }
+    final appVersion = options.option('app-version');
+    final appBuild = options.option('app-build');
+    if (mapping != null && (appVersion == null || appBuild == null)) {
+      return _usage(
+        '--mapping needs --app-version and --app-build: a mapping.txt belongs '
+        'to one build, and nothing in a crash says which mapping it needs.',
+      );
+    }
     final dryRun = options.flag('dry-run');
     final buildId = options.option('build-id');
 
@@ -177,12 +193,15 @@ class SymbolizeCommand {
     final symbolizer = Symbolizer(
       debugInfo: debugInfo,
       mapping: mapping,
+      appVersion: appVersion,
+      appBuild: appBuild,
       nativeLibs: nativeLibs,
       dsym: dsym,
       workDir: workDir,
-      fingerprint: fingerprint,
-      parseDartTrace: parseDartTrace,
-      inAppPackages: options.multiOption('in-app-package').toSet(),
+      inAppPackages: {
+        ?_rootPackage(),
+        ...options.multiOption('in-app-package'),
+      },
       environment: _environment,
       os: _os,
       run: _run,
@@ -194,7 +213,7 @@ class SymbolizeCommand {
     Future<void> process(Map<String, Object?> crash) async {
       final label =
           '${crash['id']} (${crash['kind']}, ${crash['platform']}, '
-          '${crash['app_version']})';
+          '${crash['app_version']}+${crash['app_build']})';
       Outcome outcome;
       // One odd row or tool failure must not stop the others.
       try {
@@ -207,8 +226,13 @@ class SymbolizeCommand {
             fingerprint: outcome.fingerprint,
             title: outcome.title,
             subtitle: outcome.subtitle,
+            exceptionType: outcome.exceptionType,
           );
         }
+      } on CrashMovedException {
+        outcome = const Skipped(
+          'another run moved it meanwhile; the next run picks it up',
+        );
       } on Object catch (e) {
         outcome = Failed('$e');
       }
@@ -284,6 +308,20 @@ class SymbolizeCommand {
       skipped.forEach((reason, n) => _out.writeln('  skipped $n: $reason'));
     }
     return readFailed ? 1 : 0;
+  }
+
+  // The `name` of the app's pubspec.yaml: the root package the client marks
+  // in-app by default.
+  String? _rootPackage() {
+    try {
+      final pubspec = File('$_root/pubspec.yaml').readAsStringSync();
+      return RegExp(
+        r'''^name:\s*["']?(\w+)["']?\s*(?:#.*)?$''',
+        multiLine: true,
+      ).firstMatch(pubspec)?[1];
+    } on FileSystemException {
+      return null;
+    }
   }
 
   int _usage(String message) {

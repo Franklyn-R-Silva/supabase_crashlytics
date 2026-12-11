@@ -1,0 +1,17 @@
+----- pid 4242 at 2026-12-01 10:00:00.000 -----
+Cmd line: com.example.shop
+
+"main" prio=5 tid=1 Sleeping
+  | group="main" sCount=1 ucsCount=0 flags=1 obj=0x72a3f2b8 self=0xb400007a3c812345
+  | sysTid=4242 nice=-10 cgrp=top-app sched=0/0 handle=0x7b4c2a14f8
+  native: #00 pc 000000000009d8a8  /apex/com.android.runtime/lib64/bionic/libc.so (nanosleep+8)
+  at java.lang.Thread.sleep(Native method)
+  - sleeping on <0x0a1b2c3d> (a java.lang.Object)
+  at a.a.a(SourceFile:3)
+  at com.example.shop.MainActivity.onCreate(MainActivity.kt:20)
+  at android.app.Activity.performCreate(Activity.java:8000)
+
+"Signal Catcher" daemon prio=10 tid=2 Runnable
+  at a.a.b(SourceFile)
+
+----- end 4242 -----
