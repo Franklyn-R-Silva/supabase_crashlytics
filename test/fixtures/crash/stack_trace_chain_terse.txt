@@ -1,0 +1,9 @@
+dart:core                        List.first
+package:shop/cart.dart 4:31      Cart.firstItem
+package:shop/checkout.dart 8:17  CheckoutService.loadCart
+===== asynchronous gap ===========================
+dart:async                       _CustomZone.registerBinaryCallback
+bin/chain.dart 6:5               main.<fn>
+package:stack_trace              Chain.capture
+bin/chain.dart 5:9               main
+

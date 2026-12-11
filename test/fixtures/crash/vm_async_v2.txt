@@ -1,0 +1,9 @@
+#0      List.first (dart:core-patch/growable_array.dart:352:5)
+#1      Cart.firstItem (package:shop/cart.dart:6:31)
+#2      CheckoutService.loadCart (package:shop/checkout.dart:14:17)
+<asynchronous suspension>
+#3      CheckoutService.checkout (package:shop/checkout.dart:18:18)
+<asynchronous suspension>
+#4      main (file:///tmp/sbc-crash-gen/v2/bin/async.dart:5:5)
+<asynchronous suspension>
+

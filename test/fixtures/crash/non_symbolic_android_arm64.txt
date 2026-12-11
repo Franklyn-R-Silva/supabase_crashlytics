@@ -1,0 +1,14 @@
+*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+pid: 21934, tid: 21968, name 1.ui
+os: android arch: arm64 comp: yes sim: no
+build_id: '7d8a1f3c9b2e44c1a06f5e3b2d9c8a71'
+isolate_dso_base: 7b5b8c3000, vm_dso_base: 7b5b8c3000
+isolate_instructions: 7b5b9a1f80, vm_instructions: 7b5b98c000
+    #00 abs 0000007b5bb6ad1c virt 00000000002a7d1c _kDartIsolateSnapshotInstructions+0x1c8d9c
+    #01 abs 0000007b5bb6ab48 virt 00000000002a7b48 _kDartIsolateSnapshotInstructions+0x1c8bc8
+    #02 abs 0000007b5bbe20e4 virt 000000000031f0e4 _kDartIsolateSnapshotInstructions+0x240164
+<asynchronous suspension>
+    #03 abs 0000007b5bbe1f58 virt 000000000031ef58 _kDartIsolateSnapshotInstructions+0x23ffd8
+<asynchronous suspension>
+    #04 abs 0000007b5ba99fb0 virt 00000000001d6fb0 _kDartIsolateSnapshotInstructions+0xf8030
+    #05 abs 0000007b5ba9a184 virt 00000000001d7184 _kDartIsolateSnapshotInstructions+0xf8204

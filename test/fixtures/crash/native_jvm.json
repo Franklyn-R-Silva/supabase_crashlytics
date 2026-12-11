@@ -1,0 +1,111 @@
+{
+  "v": 1,
+  "id": "3f2b8c1e-5d4a-4e7b-9c1f-2a6d8e0b4c71",
+  "kind": "jvm",
+  "fatal": true,
+  "at_ms": 1765459200123,
+  "exception_type": "java.lang.IllegalStateException",
+  "message": "Cart is empty",
+  "thread": "main",
+  "stack_trace": "java.lang.IllegalStateException: Cart is empty\n\tat com.example.shop.CartRepository.first(CartRepository.kt:42)\n\tat com.example.shop.MainActivity.onCreate(MainActivity.kt:18)\n\tat android.app.Activity.performCreate(Activity.java:8975)\n\tat android.app.Activity.performCreate(Activity.java:8945)\n\tat android.app.Instrumentation.callActivityOnCreate(Instrumentation.java:1456)\n\tat android.app.ActivityThread.performLaunchActivity(ActivityThread.java:4062)\n\tat android.os.Looper.loop(Looper.java:317)\n\tat android.app.ActivityThread.main(ActivityThread.java:8705)\n\tat java.lang.reflect.Method.invoke(Native Method)",
+  "frames": [
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "com.example.shop.CartRepository.first",
+      "file": "CartRepository.kt",
+      "line": 42
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "com.example.shop.MainActivity.onCreate",
+      "file": "MainActivity.kt",
+      "line": 18
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "android.app.Activity.performCreate",
+      "file": "Activity.java",
+      "line": 8975
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "android.app.Activity.performCreate",
+      "file": "Activity.java",
+      "line": 8945
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "android.app.Instrumentation.callActivityOnCreate",
+      "file": "Instrumentation.java",
+      "line": 1456
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "android.app.ActivityThread.performLaunchActivity",
+      "file": "ActivityThread.java",
+      "line": 4062
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "android.os.Looper.loop",
+      "file": "Looper.java",
+      "line": 317
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "android.app.ActivityThread.main",
+      "file": "ActivityThread.java",
+      "line": 8705
+    },
+    {
+      "module": null,
+      "address": null,
+      "offset": null,
+      "symbol": "java.lang.reflect.Method.invoke",
+      "file": null,
+      "line": null
+    }
+  ],
+  "images": [],
+  "metadata": {
+    "install_id": "8f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+    "session_id": "0b7e6f52-2c1d-4a8b-9e3f-5d6c7b8a9f01",
+    "user_id": "u-42",
+    "keys": {
+      "screen": "cart",
+      "items": 0,
+      "premium": false
+    },
+    "logs": [
+      {
+        "at": "2025-12-11T13:19:58.001Z",
+        "message": "opened cart"
+      },
+      {
+        "at": "2025-12-11T13:19:59.420Z",
+        "message": "tapped checkout"
+      }
+    ],
+    "app": {
+      "version": "1.4.0",
+      "build": "37",
+      "package": "com.example.shop"
+    }
+  }
+}

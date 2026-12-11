@@ -1,0 +1,4 @@
+dart:core-patch/growable_array.dart 352:5  List.first
+package:shop/cart.dart 4:31                Cart.firstItem
+package:shop/checkout.dart 8:17            CheckoutService.loadCart
+
