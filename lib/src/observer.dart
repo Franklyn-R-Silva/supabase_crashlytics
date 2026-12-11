@@ -31,31 +31,22 @@ String? defaultNameExtractor(RouteSettings settings) => settings.name;
 ///
 /// Before `SupabaseCrashlytics.initialize` has completed it records
 /// nothing. Like every [NavigatorObserver], one instance observes one
-/// navigator: give each navigator (and each go_router `ShellRoute`) its own.
+/// navigator.
+///
+/// Observe the one navigator whose routes are your screens when you can.
+/// With nested navigators, such as a go_router `ShellRoute` inside a
+/// `GoRouter`, an observer on each records the screens of both, but each
+/// sees only its own navigator: when a route of the outer one closes, the
+/// screen recorded is the outer route that holds the inner navigator (the
+/// shell), not the screen shown inside it. Log that screen with
+/// `SupabaseAnalytics.logScreenView` where it matters.
 class SupabaseCrashlyticsObserver extends NavigatorObserver {
   /// An observer that takes the routes [routeFilter] accepts as screens and
   /// names them with [nameExtractor].
   SupabaseCrashlyticsObserver({
-    bool Function(Route<dynamic>? route) routeFilter = defaultRouteFilter,
-    String? Function(RouteSettings settings) nameExtractor =
-        defaultNameExtractor,
-  }) : this.withCallbacks(
-         onScreenView: _logScreenView,
-         onRouteChange: _setCurrentRoute,
-         routeFilter: routeFilter,
-         nameExtractor: nameExtractor,
-       );
-
-  /// An observer that reports to [onScreenView] and [onRouteChange] instead
-  /// of to the package.
-  @visibleForTesting
-  SupabaseCrashlyticsObserver.withCallbacks({
-    required void Function(String screenName, String screenClass) onScreenView,
-    required void Function(String? name) onRouteChange,
     this.routeFilter = defaultRouteFilter,
     this.nameExtractor = defaultNameExtractor,
-  }) : _onScreenView = onScreenView,
-       _onRouteChange = onRouteChange;
+  });
 
   /// Whether a route is a screen.
   final bool Function(Route<dynamic>? route) routeFilter;
@@ -64,21 +55,7 @@ class SupabaseCrashlyticsObserver extends NavigatorObserver {
   /// that is not recorded.
   final String? Function(RouteSettings settings) nameExtractor;
 
-  final void Function(String screenName, String screenClass) _onScreenView;
-  final void Function(String? name) _onRouteChange;
   Route<dynamic>? _shown;
-
-  static void _logScreenView(String screenName, String screenClass) {
-    final module = CrashlyticsCore.current?.modules
-        .whereType<AnalyticsModule>()
-        .firstOrNull;
-    if (module != null) {
-      unawaited(module.observedScreenView(screenName, screenClass));
-    }
-  }
-
-  static void _setCurrentRoute(String? name) =>
-      CrashlyticsCore.current?.setCurrentRoute(name);
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
@@ -112,8 +89,13 @@ class SupabaseCrashlyticsObserver extends NavigatorObserver {
     _shown = route;
     final extracted = nameExtractor(route.settings);
     final name = extracted == null ? null : _cut(extracted);
-    _onRouteChange(name);
-    if (name != null) _onScreenView(name, _cut(route.runtimeType.toString()));
+    final core = CrashlyticsCore.current;
+    core?.setCurrentRoute(name);
+    if (name == null) return;
+    final analytics = core?.modules.whereType<AnalyticsModule>().firstOrNull;
+    unawaited(
+      analytics?.observedScreenView(name, _cut(route.runtimeType.toString())),
+    );
   }
 
   // The server's limit for event parameters and trace names.

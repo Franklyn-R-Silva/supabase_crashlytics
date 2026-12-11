@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:fake_async/fake_async.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:supabase_crashlytics/src/analytics/analytics_module.dart';
 import 'package:supabase_crashlytics/src/analytics/event_validation.dart';
 import 'package:supabase_crashlytics/src/core/core.dart';
@@ -106,6 +108,16 @@ void main() {
   Map<String, Object?> lastEvent(CrashlyticsCore core) =>
       items(core).lastWhere((item) => item['type'] == 'event');
 
+  /// The default parameters, as an event logged now carries them.
+  Map<Object?, Object?> defaultsOf(
+    FakeAsync async,
+    CrashlyticsCore core,
+    AnalyticsModule module,
+  ) {
+    settle(async, module.logEvent('probe', null));
+    return lastEvent(core)['params']! as Map;
+  }
+
   bool? stored(CrashlyticsCore core) =>
       core.prefs.getBool('supabase_crashlytics.first_open_done');
 
@@ -202,6 +214,35 @@ void main() {
 
         expect(lastEvent(core)['name'], 'session_start');
         expect(lastEvent(core)['params'], {'store': 'br'});
+        finish(async, core);
+      });
+    });
+
+    test('store their flags only after the queue holding them', () {
+      fakeAsync((async) {
+        final store = HeldQueueStore({
+          'flutter.supabase_crashlytics.last_app_version': '1.3.0',
+        });
+        SharedPreferences.resetStatic();
+        SharedPreferencesStorePlatform.instance = store;
+        Object? written(String name) =>
+            settle(async, store.getAll())['flutter.supabase_crashlytics.$name'];
+
+        final (core, module) = start(async);
+        // The consent switch right after the session start, while nothing
+        // is stored yet, decides nothing twice.
+        module.onConsentChange(CollectionKind.analytics, true);
+        async.flushMicrotasks();
+
+        expect(events(core), ['first_open', 'app_update', 'session_start']);
+        expect(written('first_open_done'), isNull);
+        expect(written('last_app_version'), '1.3.0');
+
+        store.release();
+        async.flushMicrotasks();
+        expect(written('first_open_done'), isTrue);
+        expect(written('last_app_version'), '1.4.0');
+        expect(events(core), ['first_open', 'app_update', 'session_start']);
         finish(async, core);
       });
     });
@@ -420,7 +461,7 @@ void main() {
         module.setDefaultEventParameters({'bad-key': 1});
 
         expect(core.queuedItems, hasLength(queued));
-        expect(module.defaultParameters, isEmpty);
+        expect(defaultsOf(async, core, module), isEmpty);
         expect(printed, [
           contains('event name'),
           contains('user_property name'),
@@ -490,9 +531,9 @@ void main() {
 
         module.setDefaultEventParameters({'a': 1, 'b': 2});
         module.setDefaultEventParameters({'b': 3, 'a': null});
-        expect(module.defaultParameters, {'b': 3});
+        expect(defaultsOf(async, core, module), {'b': 3});
         module.setDefaultEventParameters(null);
-        expect(module.defaultParameters, isEmpty);
+        expect(defaultsOf(async, core, module), isEmpty);
         finish(async, core);
       });
     });
@@ -510,7 +551,7 @@ void main() {
           }),
           throwsA(isA<AnalyticsArgumentError>()),
         );
-        expect(module.defaultParameters, hasLength(20));
+        expect(defaultsOf(async, core, module), hasLength(20));
         // 20 defaults and 6 event parameters do not fit either.
         expect(
           () => settle(
@@ -579,4 +620,20 @@ void main() {
       });
     });
   });
+}
+
+/// Storage whose queue writes wait until [release], to see what reaches
+/// the disk before the queue does.
+class HeldQueueStore extends InMemorySharedPreferencesStore {
+  HeldQueueStore(super.data) : super.withData();
+
+  final _held = Completer<void>();
+
+  void release() => _held.complete();
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (key == 'flutter.supabase_crashlytics.queue') await _held.future;
+    return super.setValue(valueType, key, value);
+  }
 }

@@ -31,9 +31,6 @@ class AnalyticsModule extends CrashlyticsModule {
   // Decided this run, ahead of the stored flags, which follow the queue.
   AutomaticEventsState? _decided;
 
-  /// The parameters added to every event, automatic ones included.
-  Map<String, Object> get defaultParameters => Map.unmodifiable(_defaults);
-
   @override
   Future<void> attach(CrashlyticsCore core) async => _core = core;
 
@@ -161,24 +158,27 @@ class AnalyticsModule extends CrashlyticsModule {
   }
 
   Future<void> _logDue(List<AutomaticEvent> events, String? version) async {
-    final prefs = _core.prefs;
-    final logged = [
-      _recordSession(),
+    // Started together, before any await: see _sessionSeen.
+    final session = _recordSession();
+    final queued = {
       for (final event in events)
-        _logAutomatic(event.name, event.parameters).then((queued) async {
-          // A version stored without its app_update would never report it.
-          if (queued && event.name == 'app_update') {
-            await prefs.setString(
-              CrashlyticsCore.prefsKey('last_app_version'),
-              version!,
-            );
-          }
-        }),
-      prefs.setBool(CrashlyticsCore.prefsKey('first_open_done'), true),
-      if (version != null && !events.any((event) => event.name == 'app_update'))
-        prefs.setString(CrashlyticsCore.prefsKey('last_app_version'), version),
-    ];
-    await Future.wait(logged);
+        event.name: _logAutomatic(event.name, event.parameters),
+    };
+    await session;
+    // Each flag once the queue holding its event is stored: a crash in
+    // between leaves the event due at the next launch rather than lost.
+    final prefs = _core.prefs;
+    if (await (queued['first_open'] ?? Future.value(false))) {
+      await prefs.setBool(CrashlyticsCore.prefsKey('first_open_done'), true);
+    }
+    final update = queued['app_update'];
+    if (version != null && (update == null || await update)) {
+      await prefs.setString(
+        CrashlyticsCore.prefsKey('last_app_version'),
+        version,
+      );
+    }
+    await queued['session_start'];
   }
 
   // Replaces the session's queued item, if any: the queue keeps one per id.
