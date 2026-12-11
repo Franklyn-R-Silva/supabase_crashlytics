@@ -33,10 +33,11 @@
 -- to crashlytics_symbolicate(), which moves the crash to the issue of its new
 -- fingerprint.
 --
--- Retention: crashlytics_prune() deletes the events, traces, sessions and
--- crashes older than retention_days (default 90), then the issues left with
--- no crash. Where pg_cron exists this script schedules it daily as the job
--- 'crashlytics_prune'; elsewhere call it yourself.
+-- Retention: crashlytics_prune() deletes the installs not seen for
+-- retention_days (default 90), the events, traces, sessions and crashes older
+-- than that, then the issues left with no crash. Where pg_cron exists this
+-- script schedules it daily as the job 'crashlytics_prune'; elsewhere call it
+-- yourself.
 
 begin;
 

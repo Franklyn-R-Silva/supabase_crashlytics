@@ -213,8 +213,13 @@ returning`. Over the limit the function stores nothing and returns
 `{"accepted": 0, "duplicates": 0, "rejected": [], "retry_after_s": <seconds
 until the window ends>}`; the client keeps the items and waits that long.
 
-Timestamps: `at` values more than 24 hours in the future are stored as
-`now()`. Every row also gets `received_at = now()`.
+Timestamps: `at`, a session's `last_seen_at` and a log line's `at` are
+`YYYY-MM-DDTHH:MM:SS`, an optional fraction of 1 to 9 digits, then `Z` or an
+offset `±HH`, `±HHMM` or `±HH:MM` of at most 14 hours, in ASCII digits only
+(the digits of other scripts are refused, also in a database whose collation
+is ICU); a date that does not exist (02-29 of a common year, 24:00) refuses the
+item. Values more than 24 hours in the future are stored as `now()`. Every
+row also gets `received_at = now()`.
 
 ### 2.4 Client sending rules
 
