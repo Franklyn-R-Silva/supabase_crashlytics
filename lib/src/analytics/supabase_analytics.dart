@@ -79,8 +79,12 @@ class SupabaseAnalytics {
       CrashlyticsCore.instance.setEnabled(CollectionKind.analytics, enabled);
 
   /// Drops the analytics items not sent yet and gives this install a new
-  /// id, so what comes next is not linked to what came before. Crashes and
-  /// traces stay queued, and are sent under the new id.
+  /// id, so what comes next is not linked to what came before through the
+  /// install id. Crashes and traces stay queued, and are sent under the new
+  /// id.
+  ///
+  /// A user id set with [setUserId] stays, on analytics and crashes alike,
+  /// until `setUserId(id: null)`: call that too to unlink the user.
   Future<void> resetAnalyticsData() => _module.resetAnalyticsData();
 
   /// Adds [defaultParameters] to the parameters of every event from now on,
