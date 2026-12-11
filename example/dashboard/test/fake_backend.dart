@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:supabase_crashlytics_dashboard/src/backend.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show OAuthProvider;
 
 /// A [Backend] that answers each `crashlytics_dash_*` call from [answers]: a
 /// JSON object, an error to throw, or a future to wait for.
@@ -19,6 +20,7 @@ class FakeBackend implements Backend {
   final Map<String, Object> answers;
   final calls = <(String, Map<String, Object?>)>[];
   final magicLinks = <String>[];
+  final oauthSignIns = <OAuthProvider>[];
   var closed = false;
   final _auth = StreamController<void>.broadcast();
 
@@ -31,6 +33,13 @@ class FakeBackend implements Backend {
 
   @override
   String get magicLinkRedirect => 'https://example.com/supabase_crashlytics/';
+
+  @override
+  List<OAuthProvider> oauthProviders = [];
+
+  @override
+  Future<void> signInWithOAuth(OAuthProvider provider) async =>
+      oauthSignIns.add(provider);
 
   @override
   Stream<void> get authChanges => _auth.stream;

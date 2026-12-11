@@ -4,7 +4,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:supabase_flutter/supabase_flutter.dart' show OAuthProvider;
+
 import 'backend.dart';
+import 'brand.dart';
 import 'shell.dart';
 import 'widgets.dart';
 
@@ -81,16 +84,13 @@ class _DashboardAppState extends State<DashboardApp> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    const seed = Color(0xFF3ECF8E);
-    return MaterialApp(
-      title: 'supabase_crashlytics',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: seed),
-      darkTheme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.dark),
-      home: _home(),
-    );
-  }
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'supabase_crashlytics',
+    debugShowCheckedModeBanner: false,
+    theme: dashboardTheme(Brightness.light),
+    darkTheme: dashboardTheme(Brightness.dark),
+    home: _home(),
+  );
 
   Widget _home() {
     final backend = _backend;
@@ -117,22 +117,166 @@ class _DashboardAppState extends State<DashboardApp> {
   }
 }
 
-/// A narrow centered column, for the pages before the dashboard.
-class _Narrow extends StatelessWidget {
-  const _Narrow({required this.children});
+/// The pages before the dashboard: a form under the brand and [title], and
+/// on wide screens a panel beside it that shows what the dashboard is for.
+class _AuthLayout extends StatelessWidget {
+  const _AuthLayout({required this.title, required this.children});
 
+  final String title;
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: Center(
+  Widget build(BuildContext context) {
+    final form = Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
+          constraints: const BoxConstraints(maxWidth: 420),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: children,
+            children: [
+              const BrandHeader(),
+              const SizedBox(height: 40),
+              Text(title, style: Theme.of(context).textTheme.headlineMedium),
+              const SizedBox(height: 12),
+              ...children,
+            ],
+          ),
+        ),
+      ),
+    );
+    return Scaffold(
+      body: LayoutBuilder(
+        builder: (context, constraints) => constraints.maxWidth < 960
+            ? form
+            : Row(
+                children: [
+                  const Expanded(child: _Pitch()),
+                  Expanded(child: form),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+/// A crash as the dashboard groups it: by the first frame of the app's own
+/// code, which names the issue.
+class _Pitch extends StatelessWidget {
+  const _Pitch();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    Widget frame(String text, {bool crashed = false}) => Container(
+      padding: const EdgeInsets.fromLTRB(12, 3, 12, 3),
+      decoration: BoxDecoration(
+        color: crashed ? crashAmber.withValues(alpha: .14) : null,
+        border: Border(
+          left: BorderSide(
+            width: 3,
+            color: crashed ? crashAmber : Colors.transparent,
+          ),
+        ),
+      ),
+      child: Text(
+        text,
+        style: crashed ? TextStyle(color: scheme.onSurface) : null,
+      ),
+    );
+    return ColoredBox(
+      color: scheme.surfaceContainerLow,
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(48),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ExcludeSemantics(
+                  child: DefaultTextStyle.merge(
+                    style: TextStyle(
+                      fontFamily: monoFont,
+                      fontSize: 13,
+                      height: 1.6,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(left: 15, bottom: 8),
+                          child: Text(
+                            'StateError: Bad state: No element',
+                            style: TextStyle(color: scheme.error),
+                          ),
+                        ),
+                        frame('#0  List.first (dart:core)'),
+                        frame(
+                          '#1  CartPage.total (cart_page.dart:58)',
+                          crashed: true,
+                        ),
+                        frame('#2  CartPage.build (cart_page.dart:31)'),
+                        frame('#3  StatelessElement.build (framework.dart)'),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 40),
+                Text(
+                  "Your Flutter app's crashes, grouped by where your own "
+                  'code failed.',
+                  style: theme.textTheme.headlineSmall,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Crash reports, analytics and performance, stored in your '
+                  'Supabase project.',
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Widget _errorText(BuildContext context, String? error) {
+  if (error == null) return const SizedBox.shrink();
+  final scheme = Theme.of(context).colorScheme;
+  return Padding(
+    padding: const EdgeInsets.only(top: 16),
+    child: Semantics(
+      liveRegion: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.errorContainer,
+          borderRadius: const BorderRadius.all(Radius.circular(10)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.error_outline,
+                size: 20,
+                color: scheme.onErrorContainer,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  error,
+                  style: TextStyle(color: scheme.onErrorContainer),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -140,15 +284,13 @@ class _Narrow extends StatelessWidget {
   );
 }
 
-Widget _errorText(BuildContext context, String? error) => error == null
-    ? const SizedBox.shrink()
-    : Padding(
-        padding: const EdgeInsets.only(top: 12),
-        child: Text(
-          error,
-          style: TextStyle(color: Theme.of(context).colorScheme.error),
-        ),
-      );
+/// Secondary text: hints under a title or a form.
+Text _note(BuildContext context, String text) => Text(
+  text,
+  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+    color: Theme.of(context).colorScheme.onSurfaceVariant,
+  ),
+);
 
 /// Asks for the project URL and anon key.
 class ConnectPage extends StatefulWidget {
@@ -187,54 +329,42 @@ class _ConnectPageState extends State<ConnectPage> {
 
   void _submit() {
     if (!_form.currentState!.validate()) return;
-    final url = _url.text.trim();
-    widget.onConnect(
-      Connection(
-        url.endsWith('/') ? url.substring(0, url.length - 1) : url,
-        _key.text.trim(),
-      ),
-    );
+    widget.onConnect(Connection(projectUrl(_url.text), _key.text.trim()));
   }
 
   @override
-  Widget build(BuildContext context) => _Narrow(
+  Widget build(BuildContext context) => _AuthLayout(
+    title: 'Connect a project',
     children: [
-      Text(
-        'supabase_crashlytics',
-        style: Theme.of(context).textTheme.headlineMedium,
+      _note(
+        context,
+        'The Supabase project your app reports to, once it has run '
+        'supabase/crashlytics.sql. Both values are in Project Settings › API.',
       ),
-      const SizedBox(height: 8),
-      const Text(
-        'Connect to a Supabase project that ran supabase/crashlytics.sql. '
-        'The URL and anon key are in Project Settings › API; they stay in '
-        'this browser.',
-      ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 24),
       Form(
         key: _form,
         child: Column(
           children: [
             TextFormField(
               controller: _url,
+              autofocus: true,
               decoration: const InputDecoration(
                 labelText: 'Project URL',
                 hintText: 'https://<project-ref>.supabase.co',
               ),
               keyboardType: TextInputType.url,
-              validator: (v) {
-                final uri = Uri.tryParse(v?.trim() ?? '');
-                return uri != null &&
-                        (uri.scheme == 'https' || uri.scheme == 'http') &&
-                        uri.host.isNotEmpty
-                    ? null
-                    : 'An http or https URL';
-              },
+              textInputAction: TextInputAction.next,
+              validator: (v) => projectUrlError(v ?? ''),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 16),
             TextFormField(
               controller: _key,
               decoration: const InputDecoration(
                 labelText: 'Anon or publishable key',
+                helperText:
+                    'Public, like the key in your app. Both stay in this '
+                    'browser.',
               ),
               validator: (v) =>
                   (v?.trim() ?? '').isEmpty ? 'The key is required' : null,
@@ -244,13 +374,40 @@ class _ConnectPageState extends State<ConnectPage> {
         ),
       ),
       _errorText(context, widget.error),
-      const SizedBox(height: 16),
+      const SizedBox(height: 24),
       FilledButton(onPressed: _submit, child: const Text('Connect')),
     ],
   );
 }
 
-/// Signs in with e-mail and password, or with a link sent by e-mail.
+/// [input] as a project URL: trimmed, without a trailing slash; a link to a
+/// project in the Supabase dashboard becomes that project's URL.
+String projectUrl(String input) {
+  final url = input.trim();
+  final ref = RegExp(
+    r'^https://supabase\.com/dashboard/project/([a-z0-9]+)',
+  ).firstMatch(url)?.group(1);
+  if (ref != null) return 'https://$ref.supabase.co';
+  return url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+}
+
+/// What is wrong with [input] as a project URL, or null.
+String? projectUrlError(String input) {
+  final uri = Uri.tryParse(projectUrl(input));
+  if (uri == null ||
+      !(uri.scheme == 'https' || uri.scheme == 'http') ||
+      uri.host.isEmpty) {
+    return 'An http or https URL';
+  }
+  if (uri.host == 'supabase.com' || uri.host.endsWith('.supabase.com')) {
+    return 'That is the Supabase dashboard. Open the project there and copy '
+        'its Project URL, such as https://<project-ref>.supabase.co';
+  }
+  return null;
+}
+
+/// Signs in with e-mail and password, with a link sent by e-mail, or with
+/// Google or GitHub when the project has them on.
 class SignInPage extends StatefulWidget {
   /// Signs in to [backend]; shows [error]; [onDisconnect] goes back to the
   /// connection.
@@ -304,60 +461,104 @@ class _SignInPageState extends State<SignInPage> {
     }
   }
 
+  /// Runs [action] with the e-mail typed, or asks for one: a disabled button
+  /// would not say why.
+  void _withEmail(
+    Future<void> Function(String email) action, [
+    String Function(String email)? info,
+  ]) {
+    final email = _email.text.trim();
+    if (email.isEmpty) {
+      setState(() {
+        _error = 'Enter your e-mail first.';
+        _info = null;
+      });
+      return;
+    }
+    _run(() => action(email), info?.call(email));
+  }
+
+  void _signIn() => _withEmail(
+    (email) => widget.backend.signInWithPassword(email, _password.text),
+  );
+
   @override
   Widget build(BuildContext context) {
-    final email = _email.text.trim();
-    return _Narrow(
+    final backend = widget.backend;
+    final providers = backend.oauthProviders;
+    return _AuthLayout(
+      title: 'Sign in',
       children: [
-        Text('Sign in', style: Theme.of(context).textTheme.headlineMedium),
-        const SizedBox(height: 16),
         TextField(
           controller: _email,
+          autofocus: true,
           decoration: const InputDecoration(labelText: 'E-mail'),
           keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
           autofillHints: const [AutofillHints.email],
-          onChanged: (_) => setState(() {}),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 16),
         TextField(
           controller: _password,
           decoration: const InputDecoration(labelText: 'Password'),
           obscureText: true,
           autofillHints: const [AutofillHints.password],
-          onSubmitted: (_) => _run(
-            () => widget.backend.signInWithPassword(email, _password.text),
-          ),
+          onSubmitted: (_) => _signIn(),
         ),
         _errorText(context, _error ?? widget.error),
         if (_info != null)
-          Padding(padding: const EdgeInsets.only(top: 12), child: Text(_info!)),
-        const SizedBox(height: 16),
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: Semantics(liveRegion: true, child: Text(_info!)),
+          ),
+        const SizedBox(height: 24),
         FilledButton(
-          onPressed: _busy || email.isEmpty
-              ? null
-              : () => _run(
-                  () =>
-                      widget.backend.signInWithPassword(email, _password.text),
-                ),
+          onPressed: _busy ? null : _signIn,
           child: const Text('Sign in'),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         OutlinedButton(
-          onPressed: _busy || email.isEmpty
+          onPressed: _busy
               ? null
-              : () => _run(
-                  () => widget.backend.sendMagicLink(email),
-                  'Check $email for a sign-in link.',
+              : () => _withEmail(
+                  backend.sendMagicLink,
+                  (email) => 'Check $email for a sign-in link.',
                 ),
           child: const Text('E-mail me a sign-in link'),
         ),
-        const SizedBox(height: 8),
-        Text(
-          'The link brings you back to ${widget.backend.magicLinkRedirect}: '
-          'add it to Authentication › URL Configuration › Redirect URLs.',
-          style: Theme.of(context).textTheme.bodySmall,
+        if (providers.isNotEmpty) ...[
+          const SizedBox(height: 24),
+          Row(
+            children: [
+              const Expanded(child: Divider()),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: _note(context, 'or'),
+              ),
+              const Expanded(child: Divider()),
+            ],
+          ),
+          for (final p in providers) ...[
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: _busy
+                  ? null
+                  : () => _run(() => backend.signInWithOAuth(p)),
+              child: Text(
+                'Continue with '
+                '${p == OAuthProvider.github ? 'GitHub' : 'Google'}',
+              ),
+            ),
+          ],
+        ],
+        const SizedBox(height: 24),
+        _note(
+          context,
+          '${providers.isEmpty ? 'The link brings' : 'Links and providers bring'}'
+          ' you back to ${backend.magicLinkRedirect}: add it to Authentication '
+          '› URL Configuration › Redirect URLs.',
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 8),
         TextButton(
           onPressed: widget.onDisconnect,
           child: const Text('Use another project'),
@@ -449,46 +650,51 @@ class NotAdminPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sql = addAdminSql(backend.userId!);
-    return _Narrow(
+    return _AuthLayout(
+      title: 'You are not an admin yet',
       children: [
-        Text(
-          'You are not an admin yet',
-          style: Theme.of(context).textTheme.headlineMedium,
-        ),
-        const SizedBox(height: 8),
-        Text(
+        _note(
+          context,
           'Signed in as ${backend.userEmail ?? backend.userId}. Only the users '
           'in crashlytics_admins see the data. To add yourself, run this in '
           'the SQL editor of the project:',
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
         Card(
+          margin: EdgeInsets.zero,
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
             child: Row(
               children: [
                 Expanded(
                   child: SelectableText(
                     sql,
-                    style: const TextStyle(fontFamily: 'monospace'),
+                    style: const TextStyle(fontFamily: monoFont, fontSize: 13),
                   ),
                 ),
                 IconButton(
                   tooltip: 'Copy',
                   icon: const Icon(Icons.copy),
-                  onPressed: () => Clipboard.setData(ClipboardData(text: sql)),
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: sql));
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(const SnackBar(content: Text('Copied')));
+                  },
                 ),
               ],
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 24),
         FilledButton(onPressed: onCheckAgain, child: const Text('Check again')),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         OutlinedButton(
           onPressed: backend.signOut,
           child: const Text('Sign out'),
         ),
+        const SizedBox(height: 8),
         TextButton(
           onPressed: onDisconnect,
           child: const Text('Use another project'),

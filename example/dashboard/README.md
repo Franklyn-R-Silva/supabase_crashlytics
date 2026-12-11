@@ -22,11 +22,16 @@ platform and app version filters. Long ranges are slower on big projects.
 ## Using it
 
 1. Run `supabase/crashlytics.sql` in the project.
-2. Open the dashboard and enter the project URL and anon key (Project Settings
+2. Open the dashboard and enter the project URL (`https://<project-ref>.supabase.co`,
+   not the address of the Supabase dashboard) and anon key (Project Settings
    › API). They are kept in this browser only.
-3. Sign in with e-mail and password, or with a link sent by e-mail. For the
-   link, add the dashboard's address to Authentication › URL Configuration ›
-   Redirect URLs. The link signs in existing users only.
+3. Sign in with e-mail and password, with a link sent by e-mail, or with
+   Google or GitHub when the project has them on (Authentication › Sign In /
+   Providers; the dashboard shows only the ones on). For the link and the
+   providers, add the dashboard's address to Authentication › URL
+   Configuration › Redirect URLs. The link signs in existing users only; a
+   provider creates the user when the project allows sign-ups, and that user
+   sees nothing until added as an admin.
 4. The first time, the dashboard shows the SQL that makes you an admin:
 
    ```sql

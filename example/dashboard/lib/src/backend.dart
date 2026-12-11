@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -49,8 +52,16 @@ abstract class Backend {
   /// The signed-in user's e-mail, or null.
   String? get userEmail;
 
-  /// Where the magic link brings the user back: this page.
+  /// Where a magic link or a provider's sign-in brings the user back: this
+  /// page.
   String get magicLinkRedirect;
+
+  /// Of Google and GitHub, the providers the project has turned on.
+  List<OAuthProvider> get oauthProviders;
+
+  /// Leaves for [provider]'s sign-in, which comes back to [magicLinkRedirect]
+  /// signed in, or with an error on [authChanges].
+  Future<void> signInWithOAuth(OAuthProvider provider);
 
   /// An event on every sign-in and sign-out; an error when a magic link fails.
   Stream<void> get authChanges;
@@ -78,21 +89,79 @@ abstract class Backend {
 typedef Connector = Future<Backend> Function(Connection connection);
 
 /// The [Connector] of the app: supabase_flutter, which also completes a magic
-/// link sign-in when the page opens from one.
+/// link or provider sign-in when the page opens from one. The project's auth
+/// settings are read first, so a wrong URL or key fails here and not at
+/// sign-in.
 Future<Backend> connectSupabase(Connection connection) async {
+  final providers = await readOAuthProviders(connection);
   final supabase = await Supabase.initialize(
     url: connection.url,
     publishableKey: connection.anonKey,
   );
-  return SupabaseBackend(supabase);
+  return SupabaseBackend(supabase, providers);
+}
+
+/// Why connecting failed, said as what to fix.
+class ConnectionFailed implements Exception {
+  /// Fails with [message].
+  const ConnectionFailed(this.message);
+
+  /// What to fix.
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Reads `/auth/v1/settings` of [connection]'s project: Google and GitHub
+/// when it has them on. Throws [ConnectionFailed] when nothing answers like a
+/// Supabase project there or the key is refused.
+Future<List<OAuthProvider>> readOAuthProviders(
+  Connection connection, {
+  http.Client? client,
+}) async {
+  const notAProject =
+      'No Supabase project answered at that URL. Use the Project URL from '
+      'Project Settings › API, such as https://<project-ref>.supabase.co.';
+  final http.Response res;
+  try {
+    final get = client?.get ?? http.get;
+    res = await get(
+      Uri.parse('${connection.url}/auth/v1/settings'),
+      headers: {'apikey': connection.anonKey},
+    ).timeout(const Duration(seconds: 20));
+  } on Object {
+    // On the web a wrong host fails as CORS does, with no detail to show.
+    throw const ConnectionFailed(notAProject);
+  }
+  if (res.statusCode == 401 || res.statusCode == 403) {
+    throw const ConnectionFailed(
+      'The project refused the key. Use its anon or publishable key, from '
+      'Project Settings › API.',
+    );
+  }
+  final Object? external;
+  try {
+    if (res.statusCode != 200) throw FormatException('${res.statusCode}');
+    external = (jsonDecode(res.body) as Map<String, dynamic>)['external'];
+  } on Object {
+    throw const ConnectionFailed(notAProject);
+  }
+  return [
+    for (final p in const [OAuthProvider.google, OAuthProvider.github])
+      if (external is Map && external[p.name] == true) p,
+  ];
 }
 
 /// A [Backend] on supabase_flutter.
 class SupabaseBackend implements Backend {
-  /// Reads through [_supabase].
-  SupabaseBackend(this._supabase);
+  /// Reads through [_supabase], whose project has [oauthProviders] on.
+  SupabaseBackend(this._supabase, this.oauthProviders);
 
   final Supabase _supabase;
+
+  @override
+  final List<OAuthProvider> oauthProviders;
 
   GoTrueClient get _auth => _supabase.client.auth;
 
@@ -119,6 +188,12 @@ class SupabaseBackend implements Backend {
     // Admins are added by hand: a link must not create users.
     shouldCreateUser: false,
   );
+
+  // Unlike a magic link, this creates a user when the project allows sign
+  // ups, as its own API already does; the data stays for admins only.
+  @override
+  Future<void> signInWithOAuth(OAuthProvider provider) =>
+      _auth.signInWithOAuth(provider, redirectTo: magicLinkRedirect);
 
   @override
   Future<void> signOut() => _auth.signOut();
