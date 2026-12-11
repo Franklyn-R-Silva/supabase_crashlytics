@@ -168,6 +168,14 @@ create table if not exists public.crashlytics_crashes (
   occurred_at              timestamptz not null,
   received_at              timestamptz not null default now()
 );
+-- Columns added after the first version go here, not in create table, so
+-- that running this file again upgrades a table an earlier version made.
+
+-- The app package the client fingerprinted the crash with (its in-app
+-- frames), for the symbolize command to fingerprint it again the same way.
+alter table public.crashlytics_crashes
+  add column if not exists app_package text check (char_length(app_package) <= 256);
+
 create index if not exists crashlytics_crashes_issue_id_occurred_at_idx on public.crashlytics_crashes (issue_id, occurred_at);
 create index if not exists crashlytics_crashes_occurred_at_idx on public.crashlytics_crashes (occurred_at);
 -- For marking a session crashed when its row arrives after its fatal crash.
@@ -227,7 +235,11 @@ grant select on table
 
 -- These never raise, whatever JSON they get: an item that fails one is
 -- skipped and reported, and the rest of its batch is stored. Types are
--- checked, never cast: a number where a string belongs is refused.
+-- checked, never cast: a number where a string belongs is refused. And they
+-- never print a number: ->> and #>> print every digit (1e131071 is 131072
+-- bytes), so text is read only from a value known to be a string, in a case
+-- branch after the check, since Postgres may evaluate either side of an or
+-- first; numbers are compared as jsonb or numeric.
 
 create or replace function public.crashlytics_is_uuid(p_value jsonb)
 returns boolean
@@ -235,8 +247,10 @@ language sql
 immutable
 set search_path = ''
 as $$
-  select coalesce(jsonb_typeof(p_value) = 'string'
-                  and p_value #>> '{}' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', false)
+  select case when jsonb_typeof(p_value) = 'string'
+              then p_value #>> '{}' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              else false
+         end
 $$;
 
 -- A JSON null (or nothing), or a string of at most p_max_chars characters.
@@ -324,7 +338,9 @@ as $$
   end
 $$;
 
--- At most 256 frames, each an object whose known fields have their type.
+-- At most 256 frames, each an object whose known fields have their type, and
+-- every number in them one a double holds, also under keys this does not
+-- know: frames are stored as sent, and read back whole.
 create or replace function public.crashlytics_frames_ok(p_frames jsonb)
 returns boolean
 language sql
@@ -335,6 +351,8 @@ as $$
     when coalesce(jsonb_typeof(p_frames), 'null') = 'null' then true
     when jsonb_typeof(p_frames) <> 'array' then false
     when jsonb_array_length(p_frames) > 256 then false
+    when jsonb_path_exists(p_frames, '$.** ? (@.type() == "number" && !(@ == 0 || (@.abs() >= 1e-307 && @.abs() <= 1e308)))')
+      then false
     else not exists (
       select from jsonb_array_elements(p_frames) f
        where case
@@ -372,7 +390,7 @@ set search_path = ''
 as $$
   select case
     when jsonb_typeof(p_device) is distinct from 'object' then false
-    else coalesce(p_device ->> 'platform', '') in ('android', 'ios', 'web', 'macos', 'windows', 'linux')
+    else coalesce(p_device -> 'platform' in ('"android"', '"ios"', '"web"', '"macos"', '"windows"', '"linux"'), false)
      and public.crashlytics_str_ok(p_device -> 'os_version', 256)
      and public.crashlytics_str_ok(p_device -> 'model', 256)
      and public.crashlytics_str_ok(p_device -> 'manufacturer', 256)
@@ -383,7 +401,7 @@ $$;
 -- Why crashlytics_ingest skips an item, or null when it is valid. The reason
 -- names the field: 'at', 'event name', 'crash stack_trace', ...
 -- case, not and/or: Postgres may evaluate either side of an or first, and the
--- casts raise on what the earlier branches keep out.
+-- casts raise on, and ->> prints, what the earlier branches keep out.
 create or replace function public.crashlytics_item_error(p_item jsonb)
 returns text
 language sql
@@ -392,7 +410,8 @@ set search_path = ''
 as $$
   select case
     when jsonb_typeof(p_item) is distinct from 'object' then 'not an object'
-    when coalesce(p_item ->> 'type', '') not in ('session', 'event', 'user_property', 'crash', 'trace') then 'type'
+    when not coalesce(p_item -> 'type' in ('"session"', '"event"', '"user_property"', '"crash"', '"trace"'), false)
+      then 'type'
     when not public.crashlytics_is_uuid(p_item -> 'id') then 'id'
     when coalesce(jsonb_typeof(p_item -> 'session_id'), 'null') <> 'null'
          and not public.crashlytics_is_uuid(p_item -> 'session_id') then 'session_id'
@@ -406,15 +425,15 @@ as $$
     end
 
     when p_item ->> 'type' = 'event' then case
-      when jsonb_typeof(p_item -> 'name') is distinct from 'string'
-           or p_item ->> 'name' !~ '^[A-Za-z][A-Za-z0-9_]{0,39}$' then 'event name'
+      when jsonb_typeof(p_item -> 'name') is distinct from 'string' then 'event name'
+      when p_item ->> 'name' !~ '^[A-Za-z][A-Za-z0-9_]{0,39}$' then 'event name'
       when not public.crashlytics_map_ok(p_item -> 'params', 25, '^[A-Za-z][A-Za-z0-9_]{0,39}$',
                                          '{string,number,boolean}', 100) then 'event params'
     end
 
     when p_item ->> 'type' = 'user_property' then case
-      when jsonb_typeof(p_item -> 'name') is distinct from 'string'
-           or p_item ->> 'name' !~ '^[A-Za-z][A-Za-z0-9_]{0,23}$' then 'user_property name'
+      when jsonb_typeof(p_item -> 'name') is distinct from 'string' then 'user_property name'
+      when p_item ->> 'name' !~ '^[A-Za-z][A-Za-z0-9_]{0,23}$' then 'user_property name'
       -- Present: a null value removes the property, a missing one is a bug.
       when not p_item ? 'value' or not public.crashlytics_str_ok(p_item -> 'value', 36) then 'user_property value'
     end
@@ -422,21 +441,21 @@ as $$
     -- Sizes in KiB are bytes of UTF-8; a null octet_length passes.
     when p_item ->> 'type' = 'crash' then case
       when jsonb_typeof(p_item -> 'fatal') is distinct from 'boolean' then 'crash fatal'
-      when jsonb_typeof(p_item -> 'kind') is distinct from 'string'
-           or p_item ->> 'kind' not in ('dart', 'flutter', 'jvm', 'nsexception', 'signal', 'anr') then 'crash kind'
-      when jsonb_typeof(p_item -> 'exception_type') is distinct from 'string'
-           or char_length(p_item ->> 'exception_type') > 1024 then 'crash exception_type'
-      when coalesce(jsonb_typeof(p_item -> 'message'), 'null') not in ('string', 'null')
-           or octet_length(p_item ->> 'message') > 4096 then 'crash message'
-      when coalesce(jsonb_typeof(p_item -> 'reason'), 'null') not in ('string', 'null')
-           or octet_length(p_item ->> 'reason') > 4096 then 'crash reason'
-      when coalesce(jsonb_typeof(p_item -> 'stack_trace'), 'null') not in ('string', 'null')
-           or octet_length(p_item ->> 'stack_trace') > 131072 then 'crash stack_trace'
+      when not coalesce(p_item -> 'kind' in ('"dart"', '"flutter"', '"jvm"', '"nsexception"', '"signal"', '"anr"'), false)
+        then 'crash kind'
+      when jsonb_typeof(p_item -> 'exception_type') is distinct from 'string' then 'crash exception_type'
+      when char_length(p_item ->> 'exception_type') > 1024 then 'crash exception_type'
+      when coalesce(jsonb_typeof(p_item -> 'message'), 'null') not in ('string', 'null') then 'crash message'
+      when octet_length(p_item ->> 'message') > 4096 then 'crash message'
+      when coalesce(jsonb_typeof(p_item -> 'reason'), 'null') not in ('string', 'null') then 'crash reason'
+      when octet_length(p_item ->> 'reason') > 4096 then 'crash reason'
+      when coalesce(jsonb_typeof(p_item -> 'stack_trace'), 'null') not in ('string', 'null') then 'crash stack_trace'
+      when octet_length(p_item ->> 'stack_trace') > 131072 then 'crash stack_trace'
       when not public.crashlytics_frames_ok(p_item -> 'frames') then 'crash frames'
-      when jsonb_typeof(p_item -> 'fingerprint') is distinct from 'string'
-           or p_item ->> 'fingerprint' !~ '^[0-9a-f]{64}$' then 'crash fingerprint'
-      when jsonb_typeof(p_item -> 'title') is distinct from 'string'
-           or char_length(p_item ->> 'title') > 200 then 'crash title'
+      when jsonb_typeof(p_item -> 'fingerprint') is distinct from 'string' then 'crash fingerprint'
+      when p_item ->> 'fingerprint' !~ '^[0-9a-f]{64}$' then 'crash fingerprint'
+      when jsonb_typeof(p_item -> 'title') is distinct from 'string' then 'crash title'
+      when char_length(p_item ->> 'title') > 200 then 'crash title'
       when not public.crashlytics_str_ok(p_item -> 'subtitle', 200) then 'crash subtitle'
       when coalesce(jsonb_typeof(p_item -> 'obfuscated'), 'null') not in ('boolean', 'null') then 'crash obfuscated'
       when not public.crashlytics_str_ok(p_item -> 'build_id', 128) then 'crash build_id'
@@ -444,22 +463,24 @@ as $$
       when coalesce(jsonb_typeof(p_item -> 'logs'), 'null') = 'null' then null
       when jsonb_typeof(p_item -> 'logs') <> 'array' then 'crash logs'
       when jsonb_array_length(p_item -> 'logs') > 64 then 'crash logs'
+      -- Stored as sent too, as frames are.
+      when jsonb_path_exists(p_item -> 'logs',
+                             '$.** ? (@.type() == "number" && !(@ == 0 || (@.abs() >= 1e-307 && @.abs() <= 1e308)))')
+        then 'crash logs'
       when exists (select from jsonb_array_elements(p_item -> 'logs') l
                     where case
                       when jsonb_typeof(l) <> 'object' then true
-                      else jsonb_typeof(l -> 'message') is distinct from 'string'
-                        or char_length(l ->> 'message') > 1024
-                        or public.crashlytics_at(l -> 'at') is null
+                      when jsonb_typeof(l -> 'message') is distinct from 'string' then true
+                      else char_length(l ->> 'message') > 1024 or public.crashlytics_at(l -> 'at') is null
                     end) then 'crash logs'
     end
 
     when p_item ->> 'type' = 'trace' then case
-      when jsonb_typeof(p_item -> 'kind') is distinct from 'string'
-           or p_item ->> 'kind' not in ('custom', 'http', 'screen', 'app_start') then 'trace kind'
-      when jsonb_typeof(p_item -> 'name') is distinct from 'string'
-           or char_length(p_item ->> 'name') > 100 then 'trace name'
+      when not coalesce(p_item -> 'kind' in ('"custom"', '"http"', '"screen"', '"app_start"'), false) then 'trace kind'
+      when jsonb_typeof(p_item -> 'name') is distinct from 'string' then 'trace name'
+      when char_length(p_item ->> 'name') > 100 then 'trace name'
       when not public.crashlytics_number_ok(p_item -> 'duration_ms') then 'trace duration_ms'
-      when (p_item ->> 'duration_ms')::numeric < 0 then 'trace duration_ms'
+      when (p_item -> 'duration_ms')::numeric < 0 then 'trace duration_ms'
       -- '' matches any key.
       when not public.crashlytics_map_ok(p_item -> 'attributes', 16, '', '{string}', 100) then 'trace attributes'
       when not public.crashlytics_map_ok(p_item -> 'metrics', 32, '', '{number}', null) then 'trace metrics'
@@ -519,9 +540,14 @@ declare
 begin
   if jsonb_typeof(p_batch) is distinct from 'object' then
     raise exception 'crashlytics: batch is not an object' using errcode = '22023';
-  -- 2 MiB of jsonb's text, which adds a space after every ':' and ',': the
-  -- client's 900 KiB of compact JSON can grow up to about 1.5 times here.
-  elsif octet_length(p_batch::text) > 2097152 then
+  -- 2 MiB of jsonb as stored, never of its text: a number prints every digit
+  -- (1e131071 is 8 bytes sent and 131072 printed), so measuring the text
+  -- made a few KB of request build hundreds of MB. The stored form is at most
+  -- about 1.9 times the client's compact JSON (traces of 32 metrics of small
+  -- numbers), under its 900 KiB. And never a compressed size, which
+  -- pg_column_size gives for a batch read from a table: || '{}' returns it
+  -- decompressed, and returns the one PostgREST builds as it is.
+  elsif pg_column_size(p_batch || '{}') > 2097152 then
     raise exception 'crashlytics: batch larger than 2 MiB' using errcode = '22023';
   elsif p_batch -> 'v' is distinct from '1' then
     raise exception 'crashlytics: unknown v' using errcode = '22023';
@@ -573,7 +599,7 @@ begin
   -- User properties, in the order the app set them.
   for r in select i.n, i.e ->> 'name' as name, i.e -> 'value' as value
              from jsonb_array_elements(v_items) with ordinality as i(e, n)
-            where v_ok[i.n::int] and i.e ->> 'type' = 'user_property'
+            where v_ok[i.n::int] and i.e -> 'type' = '"user_property"'
             order by i.n loop
     if r.value = 'null' then
       if v_props ? r.name then
@@ -606,7 +632,7 @@ begin
                  i.e ->> 'user_id' as user_id,
                  case when jsonb_typeof(i.e -> 'app') = 'object' then i.e -> 'app' else v_app end as app
             from jsonb_array_elements(v_items) with ordinality as i(e, n)
-           where v_ok[i.n::int] and i.e ->> 'type' = 'session'
+           where v_ok[i.n::int] and i.e -> 'type' = '"session"'
            order by id, last_seen_at desc, i.n desc) x
    order by x.id
   on conflict (id) do update
@@ -624,7 +650,7 @@ begin
      set crashed = true
    where s.id in (select (i.e ->> 'session_id')::uuid
                     from jsonb_array_elements(v_items) with ordinality as i(e, n)
-                   where v_ok[i.n::int] and i.e ->> 'type' = 'crash' and (i.e ->> 'fatal')::boolean)
+                   where v_ok[i.n::int] and i.e -> 'type' = '"crash"' and (i.e ->> 'fatal')::boolean)
      and s.install_id = v_install
      and not s.crashed;
 
@@ -634,7 +660,7 @@ begin
          (case when jsonb_typeof(i.e -> 'app') = 'object' then i.e -> 'app' else v_app end) ->> 'version',
          v_device ->> 'platform', public.crashlytics_at(i.e -> 'at')
     from jsonb_array_elements(v_items) with ordinality as i(e, n)
-   where v_ok[i.n::int] and i.e ->> 'type' = 'event'
+   where v_ok[i.n::int] and i.e -> 'type' = '"event"'
   on conflict (id) do nothing;
   get diagnostics v_count = row_count;
   v_accepted := v_accepted + v_count;
@@ -642,12 +668,12 @@ begin
   insert into public.crashlytics_traces
          (id, install_id, session_id, kind, name, duration_ms, attributes, metrics, app_version, platform, occurred_at)
   select (i.e ->> 'id')::uuid, v_install, (i.e ->> 'session_id')::uuid, i.e ->> 'kind', i.e ->> 'name',
-         (i.e ->> 'duration_ms')::double precision,
+         (i.e -> 'duration_ms')::double precision,
          coalesce(nullif(i.e -> 'attributes', 'null'), '{}'), coalesce(nullif(i.e -> 'metrics', 'null'), '{}'),
          (case when jsonb_typeof(i.e -> 'app') = 'object' then i.e -> 'app' else v_app end) ->> 'version',
          v_device ->> 'platform', public.crashlytics_at(i.e -> 'at')
     from jsonb_array_elements(v_items) with ordinality as i(e, n)
-   where v_ok[i.n::int] and i.e ->> 'type' = 'trace'
+   where v_ok[i.n::int] and i.e -> 'type' = '"trace"'
   on conflict (id) do nothing;
   get diagnostics v_count = row_count;
   v_accepted := v_accepted + v_count;
@@ -659,7 +685,7 @@ begin
            i.e ->> 'kind' as kind, public.crashlytics_at(i.e -> 'at') as at, i.n,
            (case when jsonb_typeof(i.e -> 'app') = 'object' then i.e -> 'app' else v_app end) ->> 'version' as version
       from jsonb_array_elements(v_items) with ordinality as i(e, n)
-     where v_ok[i.n::int] and i.e ->> 'type' = 'crash'
+     where v_ok[i.n::int] and i.e -> 'type' = '"crash"'
   ), issues as (
     insert into public.crashlytics_issues as s
            (fingerprint, title, subtitle, kind, first_seen_at, last_seen_at, first_version, last_version)
@@ -678,18 +704,18 @@ begin
     insert into public.crashlytics_crashes
            (id, issue_id, install_id, session_id, user_id, fatal, kind, exception_type, message, reason, stack_trace,
             frames, fingerprint, title, subtitle, obfuscated, build_id, keys, logs,
-            app_version, app_build, platform, os_version, model, occurred_at)
+            app_version, app_build, app_package, platform, os_version, model, occurred_at)
     select (c.e ->> 'id')::uuid, (v_issues ->> (c.e ->> 'fingerprint'))::bigint, v_install,
            (c.e ->> 'session_id')::uuid, c.e ->> 'user_id', (c.e ->> 'fatal')::boolean, c.e ->> 'kind',
            c.e ->> 'exception_type', c.e ->> 'message', c.e ->> 'reason', c.e ->> 'stack_trace',
            coalesce(nullif(c.e -> 'frames', 'null'), '[]'), c.e ->> 'fingerprint', c.e ->> 'title', c.e ->> 'subtitle',
            coalesce((c.e ->> 'obfuscated')::boolean, false), c.e ->> 'build_id',
            coalesce(nullif(c.e -> 'keys', 'null'), '{}'), coalesce(nullif(c.e -> 'logs', 'null'), '[]'),
-           c.app ->> 'version', c.app ->> 'build', v_device ->> 'platform', v_device ->> 'os_version',
-           v_device ->> 'model', public.crashlytics_at(c.e -> 'at')
+           c.app ->> 'version', c.app ->> 'build', c.app ->> 'package', v_device ->> 'platform',
+           v_device ->> 'os_version', v_device ->> 'model', public.crashlytics_at(c.e -> 'at')
       from (select i.e, case when jsonb_typeof(i.e -> 'app') = 'object' then i.e -> 'app' else v_app end as app
               from jsonb_array_elements(v_items) with ordinality as i(e, n)
-             where v_ok[i.n::int] and i.e ->> 'type' = 'crash') c
+             where v_ok[i.n::int] and i.e -> 'type' = '"crash"') c
     on conflict (id) do nothing
     returning issue_id, fatal, occurred_at, app_version
   ), counted as (

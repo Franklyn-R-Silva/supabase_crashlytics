@@ -360,11 +360,16 @@ begin
   perform test.expect_refused('"batch"', 'batch is not an object');
   perform test.expect_refused('null', 'batch is not an object');
 
-  -- 2 MiB of its text form exactly is fine; one byte more is not.
-  v_base := octet_length((v_ok || '{"padding": ""}')::text);
-  perform test.expect(public.crashlytics_ingest(v_ok || jsonb_build_object('padding', repeat('x', 2097152 - v_base))),
+  -- 2 MiB of jsonb as stored exactly is fine; one byte more is not. The key
+  -- sorts last, so its string is the last value and adds its length alone.
+  v_base := pg_column_size(v_ok || '{"padding_after_all_keys": ""}');
+  perform test.expect(pg_column_size(v_ok || jsonb_build_object('padding_after_all_keys', repeat('x', 2097152 - v_base))),
+                      2097152, 'the batch of 2 MiB');
+  perform test.expect(public.crashlytics_ingest(v_ok || jsonb_build_object('padding_after_all_keys',
+                                                                            repeat('x', 2097152 - v_base))),
                       test.answer(1, 0), '2 MiB');
-  perform test.expect_refused(v_ok || jsonb_build_object('padding', repeat('x', 2097153 - v_base)), 'batch larger than 2 MiB');
+  perform test.expect_refused(v_ok || jsonb_build_object('padding_after_all_keys', repeat('x', 2097153 - v_base)),
+                              'batch larger than 2 MiB');
   truncate public.crashlytics_installs, public.crashlytics_events;
 
   perform test.expect_refused(v_ok - 'v', 'unknown v');
@@ -375,6 +380,8 @@ begin
   perform test.expect_refused(v_ok - 'install_id', 'no valid install_id');
   perform test.expect_refused(v_ok || '{"install_id": "8f1c"}', 'no valid install_id');
   perform test.expect_refused(v_ok || '{"install_id": 5}', 'no valid install_id');
+  perform test.expect_refused(v_ok || '{"install_id": 1e131071}', 'no valid install_id');
+  perform test.expect_refused(v_ok || '{"v": 1e131071}', 'unknown v');
   perform test.expect_refused(v_ok || '{"install_id": null}', 'no valid install_id');
 
   perform test.expect_refused(v_ok - 'items', 'no items');
@@ -394,6 +401,8 @@ begin
   perform test.expect_refused(v_ok || '{"device": "android"}', 'invalid device');
   perform test.expect_refused(jsonb_set(v_ok, '{device,platform}', '"symbian"'), 'invalid device');
   perform test.expect_refused(jsonb_set(v_ok, '{device,platform}', '"Android"'), 'invalid device');
+  perform test.expect_refused(jsonb_set(v_ok, '{device,platform}', '1e131071'), 'invalid device');
+  perform test.expect_refused(jsonb_set(v_ok, '{app,package}', '1e131071'), 'invalid app');
   perform test.expect_refused(v_ok #- '{device,platform}', 'invalid device');
   perform test.expect_refused(jsonb_set(v_ok, '{device,model}', '8'), 'invalid device');
   perform test.expect_refused(jsonb_set(v_ok, '{device,os_version}', to_jsonb(repeat('1', 257))), 'invalid device');
@@ -408,6 +417,39 @@ begin
                                                           'model', null, 'manufacturer', null, 'os_version', repeat('1', 256)),
                                                         'install_id', upper(test.install()::text))),
                       test.answer(1, 0), 'a batch with only what it must have');
+end
+$$;
+
+\echo '== the 2 MiB are of jsonb as stored: not of its text, where a number prints every digit, nor compressed'
+do $$
+declare
+  v_ok jsonb := test.batch(jsonb_build_array(test.item('event')));
+  -- 2000 numbers of 131072 digits: 18 KB of JSON, about as much jsonb, and
+  -- 262 MB of text.
+  v_numbers jsonb := (select jsonb_agg(1e131071) from generate_series(1, 2000));
+  v_started timestamptz;
+begin
+  perform test.reset();
+  perform test.expect(pg_column_size(v_numbers) < 65536, true, 'the numbers, as stored');
+  v_started := clock_timestamp();
+  perform test.expect(public.crashlytics_ingest(v_ok || jsonb_build_object('pad', v_numbers)), test.answer(1, 0),
+                      'a batch that carries them');
+  perform test.expect(clock_timestamp() - v_started < interval '200 milliseconds', true, 'and does not print them');
+
+  -- 500 traces of 32 metrics of 1e308: 0.5 MB as stored, 5.2 MB of text.
+  perform test.expect(test.ingest((select jsonb_agg(test.item('trace', jsonb_build_object('metrics',
+                                     (select jsonb_object_agg('m' || k, 1e308) from generate_series(1, 32) k))))
+                                     from generate_series(1, 500))),
+                      test.answer(500, 0), 'a valid batch of large numbers');
+
+  -- Read from a table, a big batch is stored compressed, and pg_column_size
+  -- of it is the compressed size: measured decompressed.
+  create temp table stored (batch jsonb);
+  insert into stored values (v_ok || jsonb_build_object('pad', repeat('x', 3000000)));
+  perform test.expect((select pg_column_compression(batch) is not null and pg_column_size(batch) < 65536 from stored), true,
+                      'the batch, compressed in the table');
+  perform test.expect_refused((select batch from stored), 'batch larger than 2 MiB');
+  drop table stored;
 end
 $$;
 
@@ -469,7 +511,8 @@ begin
                                          'title', 'cart.dart - CartPage.build', 'subtitle', 'StateError: Bad state: No element',
                                          'obfuscated', false, 'build_id', null, 'keys', v_crash -> 'keys', 'logs', v_crash -> 'logs',
                                          'symbolicated_stack_trace', null, 'app_version', '1.4.0', 'app_build', '37',
-                                         'platform', 'android', 'os_version', '15 (API 35)', 'model', 'Pixel 8',
+                                         'app_package', 'com.example.app', 'platform', 'android',
+                                         'os_version', '15 (API 35)', 'model', 'Pixel 8',
                                          'occurred_at', now() - interval '2 minutes'),
                       'the crash');
   perform test.expect(to_jsonb(v_issue) - 'id',
@@ -685,6 +728,42 @@ begin
     (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"symbol": 5}'))), 'crash frames'),
     (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"offset": 7}'))), 'crash frames'),
     (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"in_app": "yes"}'))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"line": 1e131071}'))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"column": 1e131071}'))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"line": 1e-400}'))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"line": -1e309}'))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"extra": 1e131071}'))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"extra": {"deep": [1, 1e131071]}}'))),
+     'crash frames'),
+    (test.item('crash', '{"logs": [{"at": "2026-12-11T10:00:00Z", "message": "m", "extra": 1e131071}]}'), 'crash logs'),
+    -- Numbers of 131072 digits, which no field may print, wherever they are.
+    (test.item('event', '{"type": 1e131071}'), 'type'),
+    (test.item('event', '{"id": 1e131071}'), 'id'),
+    (test.item('event', '{"session_id": 1e131071}'), 'session_id'),
+    (test.item('event', '{"at": 1e131071}'), 'at'),
+    (test.item('event', '{"user_id": 1e131071}'), 'user_id'),
+    (test.item('event', '{"app": {"version": 1e131071}}'), 'app'),
+    (test.item('session', '{"last_seen_at": 1e131071}'), 'session last_seen_at'),
+    (test.item('event', '{"name": 1e131071}'), 'event name'),
+    (test.item('event', '{"params": {"value": 1e131071}}'), 'event params'),
+    (test.item('user_property', '{"name": 1e131071}'), 'user_property name'),
+    (test.item('user_property', '{"value": 1e131071}'), 'user_property value'),
+    (test.item('crash', '{"kind": 1e131071}'), 'crash kind'),
+    (test.item('crash', '{"exception_type": 1e131071}'), 'crash exception_type'),
+    (test.item('crash', '{"message": 1e131071}'), 'crash message'),
+    (test.item('crash', '{"reason": 1e131071}'), 'crash reason'),
+    (test.item('crash', '{"stack_trace": 1e131071}'), 'crash stack_trace'),
+    (test.item('crash', '{"fingerprint": 1e131071}'), 'crash fingerprint'),
+    (test.item('crash', '{"title": 1e131071}'), 'crash title'),
+    (test.item('crash', '{"subtitle": 1e131071}'), 'crash subtitle'),
+    (test.item('crash', '{"build_id": 1e131071}'), 'crash build_id'),
+    (test.item('crash', '{"keys": {"k": 1e131071}}'), 'crash keys'),
+    (test.item('crash', '{"logs": [{"at": "2026-12-11T10:00:00Z", "message": 1e131071}]}'), 'crash logs'),
+    (test.item('trace', '{"kind": 1e131071}'), 'trace kind'),
+    (test.item('trace', '{"name": 1e131071}'), 'trace name'),
+    (test.item('trace', '{"duration_ms": 1e131071}'), 'trace duration_ms'),
+    (test.item('trace', '{"attributes": {"status": 1e131071}}'), 'trace attributes'),
+    (test.item('trace', '{"metrics": {"bytes": 1e131071}}'), 'trace metrics'),
     (test.item('crash') - 'fingerprint', 'crash fingerprint'),
     (test.item('crash', jsonb_build_object('fingerprint', repeat('A', 64))), 'crash fingerprint'),
     (test.item('crash', jsonb_build_object('fingerprint', repeat('a', 63))), 'crash fingerprint'),
@@ -748,8 +827,9 @@ $$;
 \echo '== items at every limit are accepted'
 do $$
 declare
-  v_frame jsonb := '{"symbol": null, "file": null, "line": null, "column": null, "package": null, "module": "libapp.so",
-                     "address": "0x7a3c1e26d7", "offset": "0x1e26d7", "in_app": null}';
+  -- The largest numbers a double holds, also under a key the server does not know.
+  v_frame jsonb := '{"symbol": null, "file": null, "line": 1e308, "column": -1e-307, "package": null, "module": "libapp.so",
+                     "address": "0x7a3c1e26d7", "offset": "0x1e26d7", "in_app": null, "extra": [0, -1e308]}';
   v_items jsonb := jsonb_build_array(
     test.item('event', jsonb_build_object('session_id', upper(gen_random_uuid()::text), 'user_id', repeat('u', 256),
                                           'name', 'e' || repeat('x', 39),
@@ -956,8 +1036,8 @@ begin
                                          'os_version', '18.2', 'model', 'iPhone15,2', 'manufacturer', 'Apple',
                                          'locale', 'en_US', 'app_version', '1.5.0', 'app_build', '40'),
                       'the install: the user of the latest valid item, the batch''s app');
-  perform test.expect((select row(app_version, app_build, user_id)::text from public.crashlytics_crashes),
-                      '(1.3.0,30,u-old)', 'the crash keeps its own app and user');
+  perform test.expect((select row(app_version, app_build, app_package, user_id)::text from public.crashlytics_crashes),
+                      '(1.3.0,30,,u-old)', 'the crash keeps its own app and user');
   perform test.expect((select row(first_version, last_version)::text from public.crashlytics_issues),
                       '(1.3.0,1.3.0)', 'so does its issue');
   perform test.expect((select string_agg(user_id || ':' || app_version, ' ' order by occurred_at) from public.crashlytics_events),
@@ -1323,7 +1403,7 @@ begin
                                          'stack_trace', v_one -> 'stack_trace', 'symbolicated_stack_trace', 'readable trace',
                                          'frames', v_frames, 'fingerprint', v_new, 'title', 'cart.cc - Cart::checkout()',
                                          'subtitle', 'SIGSEGV: SEGV_MAPERR', 'obfuscated', true, 'build_id', 'b1',
-                                         'app_version', '1.3.0', 'app_build', '30'),
+                                         'app_version', '1.3.0', 'app_build', '30', 'app_package', null),
                       'the symbolicated crash');
   perform test.expect(to_jsonb(test.issue(v_new)) - 'closed_at' - 'notes',
                       jsonb_build_object('id', v_issue, 'fingerprint', v_new, 'title', 'cart.cc - Cart::checkout()',
@@ -1387,6 +1467,10 @@ begin
   perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
                                    v_one ->> 'id', 'trace', '[{"line": "12"}]', v_new, 'title'), '22023');
   perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                   v_one ->> 'id', 'trace', '[{"line": 1e131071}]', v_new, 'title'), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                   v_one ->> 'id', 'trace', '[{"extra": 1e131071}]', v_new, 'title'), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
                                    v_one ->> 'id', 'trace', '[]', 'D' || repeat('d', 63), 'title'), '22023');
   perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, null, %L, null)',
                                    v_one ->> 'id', 'trace', '[]', 'title'), '22023');
@@ -1402,6 +1486,26 @@ begin
   perform test.act_as('postgres');
   perform test.expect((select symbolicated_stack_trace from public.crashlytics_crashes where id = (v_one ->> 'id')::uuid),
                       'readable trace', 'a refused call changes nothing');
+end
+$$;
+
+\echo '== crashlytics_unsymbolicated gives the app package each crash was fingerprinted with'
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(
+    test.item('crash', '{"id": "00000000-0000-4000-8000-000000000001", "obfuscated": true}'),
+    test.item('crash', '{"id": "00000000-0000-4000-8000-000000000002", "obfuscated": true,
+                         "app": {"version": "1.3.0", "build": "30", "package": "com.example.old"}}'),
+    test.item('crash', '{"id": "00000000-0000-4000-8000-000000000003", "obfuscated": true,
+                         "app": {"version": "1.3.0", "build": "30"}}')));
+  perform test.act_as('service_role');
+  perform test.expect((select jsonb_object_agg(id, app_package) from public.crashlytics_unsymbolicated()),
+                      '{"00000000-0000-4000-8000-000000000001": "com.example.app",
+                        "00000000-0000-4000-8000-000000000002": "com.example.old",
+                        "00000000-0000-4000-8000-000000000003": null}',
+                      'the batch''s package, or that of the crash''s own app');
+  perform test.act_as('postgres');
 end
 $$;
 
@@ -1779,6 +1883,35 @@ begin
                       '(,,,crashlytics_crashes_unsymbolicated_page_idx)', 'the first version''s signatures and index replaced');
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
                          and proname like 'crashlytics\_%'), 30::bigint, 'functions after running the script again');
+end
+$$;
+
+\echo '== running the script on a table an earlier version made adds the columns it lacks, once'
+-- crashlytics_crashes as the first version made it, with a crash in it.
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(test.item('crash', '{"id": "00000000-0000-4000-8000-000000000001"}')));
+end
+$$;
+alter table public.crashlytics_crashes drop column app_package;
+\ir ../crashlytics.sql
+\ir ../crashlytics.sql
+do $$
+begin
+  perform test.expect((select count(*) from pg_attribute
+                        where attrelid = 'public.crashlytics_crashes'::regclass and attname = 'app_package'
+                          and not attisdropped),
+                      1::bigint, 'app_package added');
+  perform test.expect((select count(*) from pg_constraint
+                        where conrelid = 'public.crashlytics_crashes'::regclass and contype = 'c'
+                          and pg_get_constraintdef(oid) like '%app_package%'),
+                      1::bigint, 'with its check once');
+  perform test.expect_error(format('update public.crashlytics_crashes set app_package = %L', repeat('p', 257)), '23514');
+  perform test.expect((select app_package from public.crashlytics_crashes), null, 'null for a crash it did not keep');
+  perform test.ingest(jsonb_build_array(test.item('crash')));
+  perform test.expect((select array_agg(app_package) from public.crashlytics_crashes where id <> '00000000-0000-4000-8000-000000000001'),
+                      array['com.example.app'], 'kept for the next crash');
 end
 $$;
 
