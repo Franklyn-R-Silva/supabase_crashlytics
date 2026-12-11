@@ -43,7 +43,12 @@ void main() {
 
     await backend.flush();
 
-    expect(backend.batches.single['install_id'], core.installId);
+    // Two calls or one, as the flush at initialize and these records
+    // interleave.
+    expect(
+      {for (final batch in backend.batches) batch['install_id']},
+      {core.installId},
+    );
     expect(
       [for (final event in backend.itemsOfType('event')) event['name']],
       ['first_open', 'session_start', 'purchase'],
