@@ -6,15 +6,21 @@ a `StateError` until `SupabaseCrashlytics.initialize` has completed
 
 ## What is caught automatically
 
-With `catchErrors: true` (the default), `initialize` installs these handlers:
+With `catchErrors: true` (the default), `initialize` installs three Dart
+handlers; `catchErrors: false` leaves them out and nothing else:
 
 | Source | What it catches | Recorded as |
 | --- | --- | --- |
 | `FlutterError.onError` | Errors inside the framework: build, layout, paint, gestures. The handler that was there before still runs, so the console output stays. | `kind: flutter`, non-fatal |
 | `PlatformDispatcher.instance.onError` | Every other uncaught Dart error: a `Future` nobody awaited, a timer, a stream without `onError`. | `kind: dart`, fatal |
 | `Isolate.current.addErrorListener` | Uncaught errors of the main isolate (not on the web). The error's type does not cross the isolate port, so it is recorded as `IsolateError` with the error's text. | `kind: dart`, fatal |
-| `runGuarded` | Errors of the zone you run your app in, if you use one (below). | `kind: dart`, fatal |
-| Native handlers (Android, iOS) | JVM exceptions, signals and ANRs on Android; NSExceptions and signals on iOS. Sent at the next launch. | `kind: jvm`, `signal`, `anr`, `nsexception`, fatal |
+
+Two more sources do not depend on `catchErrors`:
+
+| Source | What it catches | Recorded as |
+| --- | --- | --- |
+| `runGuarded` | Errors of the zone you run your app in, if you use one ([below](#apps-that-run-in-a-zone)). | `kind: dart`, fatal |
+| Native handlers (Android, iOS) | JVM exceptions, signals and ANRs on Android; NSExceptions and signals on iOS. Always installed by `initialize`, and sent at the next launch when crash collection is on ([consent](#consent-and-unsent-reports)). | `kind: jvm`, `signal`, `anr`, `nsexception`, fatal |
 
 A Flutter framework error is non-fatal because the app keeps running: the
 framework shows an error widget in place of the broken one. An error that
@@ -30,8 +36,8 @@ Native crashes are covered in [native crashes](native-crashes.md).
 
 ### Your own handlers
 
-To install the handlers yourself, turn `catchErrors` off and record from
-them:
+To install the Dart handlers yourself, turn `catchErrors` off and record
+from them (native crashes are still captured):
 
 ```dart
 await SupabaseCrashlytics.initialize(
