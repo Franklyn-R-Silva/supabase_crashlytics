@@ -333,17 +333,23 @@ class DailyChart extends StatelessWidget {
     final colors = [scheme.primary, scheme.tertiary, scheme.error];
     final names = series.keys.toList();
     final step = math.max(1, (days.length / 6).ceil()).toDouble();
+    // What the chart plots: bars draw a missing value as 0, lines skip it.
+    final plotted = bars
+        ? [for (final v in series[names.first]!) v ?? 0]
+        : [for (final values in series.values) ...values.nonNulls];
+    final flat = plotted.every((v) => v == plotted.firstOrNull);
     final titles = FlTitlesData(
       topTitles: const AxisTitles(),
       rightTitles: const AxisTitles(),
-      leftTitles: const AxisTitles(
+      leftTitles: AxisTitles(
         // The data's own min and max (3.34K, 99.91) are labeled on top of
-        // the nearest round tick, and wrap: round ticks only.
+        // the nearest round tick, and wrap: round ticks only. A flat chart
+        // has no round tick between them, so it labels them instead.
         sideTitles: SideTitles(
           showTitles: true,
           reservedSize: 44,
-          minIncluded: false,
-          maxIncluded: false,
+          minIncluded: flat,
+          maxIncluded: flat,
         ),
       ),
       bottomTitles: AxisTitles(
