@@ -1,7 +1,7 @@
 /*
  * The Apple side of the module table (sbc_images.h): dyld's loaded images by
  * full path, with the Mach-O LC_UUID as their build ID. Runs off the signal
- * path only.
+ * path only. Also the per-thread alternate signal stacks of sbc_apple.h.
  *
  * Images loaded after the last snapshot are picked up by the next
  * sbc_refresh_images(), which the Swift side calls on every setMetadata.
@@ -16,10 +16,15 @@
 
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <pthread.h>
+#include <pthread/introspection.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "sbc_apple.h"
 #include "sbc_images.h"
 
 static const char sbc_hex_digits[] = "0123456789abcdef";
@@ -130,10 +135,65 @@ int sbc_images_snapshot(sbc_image *out, int max) {
   return n;
 }
 
-/* For the Swift NSException path, which finds images with dladdr. */
 int sbc_macho_uuid(const void *header, uint8_t uuid[16]) {
   uint64_t text_size;
   return sbc_macho_read((const struct mach_header *)header, uuid, &text_size);
+}
+
+/* Alternate stacks for every thread: sigaltstack only ever applies to the
+   calling thread, so each new thread sets its own as it starts. */
+#define SBC_THREAD_ALTSTACK_SIZE (64 * 1024)
+
+static pthread_once_t sbc_altstack_once = PTHREAD_ONCE_INIT;
+static pthread_key_t sbc_altstack_key;
+static pthread_introspection_hook_t sbc_previous_thread_hook;
+
+/* The key's destructor, run on the exiting thread. A stack that cannot be
+   switched off is left allocated rather than freed while still in use. */
+static void sbc_free_altstack(void *stack) {
+  stack_t current;
+  if (sigaltstack(NULL, &current) != 0) return;
+  if (current.ss_sp == stack && (current.ss_flags & SS_DISABLE) == 0) {
+    stack_t off;
+    memset(&off, 0, sizeof off);
+    off.ss_flags = SS_DISABLE;
+    if (sigaltstack(&off, NULL) != 0) return;
+  }
+  free(stack);
+}
+
+static void sbc_thread_hook(unsigned int event, pthread_t thread, void *addr,
+                            size_t size) {
+  stack_t current;
+  /* THREAD_START runs on the new thread itself, before its start routine. */
+  if (event == PTHREAD_INTROSPECTION_THREAD_START &&
+      sigaltstack(NULL, &current) == 0 &&
+      (current.ss_flags & SS_DISABLE) != 0) {
+    stack_t stack;
+    memset(&stack, 0, sizeof stack);
+    stack.ss_sp = malloc(SBC_THREAD_ALTSTACK_SIZE);
+    stack.ss_size = SBC_THREAD_ALTSTACK_SIZE;
+    if (stack.ss_sp != NULL && sigaltstack(&stack, NULL) == 0) {
+      if (pthread_setspecific(sbc_altstack_key, stack.ss_sp) != 0) {
+        sbc_free_altstack(stack.ss_sp);
+      }
+    } else {
+      free(stack.ss_sp);
+    }
+  }
+  if (sbc_previous_thread_hook != NULL) {
+    sbc_previous_thread_hook(event, thread, addr, size);
+  }
+}
+
+static void sbc_install_thread_hook(void) {
+  if (pthread_key_create(&sbc_altstack_key, sbc_free_altstack) == 0) {
+    sbc_previous_thread_hook = pthread_introspection_hook_install(sbc_thread_hook);
+  }
+}
+
+void sbc_apple_install_thread_altstacks(void) {
+  pthread_once(&sbc_altstack_once, sbc_install_thread_hook);
 }
 
 #else

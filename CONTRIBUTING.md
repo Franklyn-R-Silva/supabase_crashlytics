@@ -212,7 +212,8 @@ they are green:
 | `sql` | `tool/test_sql.sh`: the SQL suite on Postgres 17 |
 | `native-host` | `tool/test_native.sh`: the C suite, plain, with AddressSanitizer and with the frame-pointer unwinder |
 | `android` | builds the example APK, which compiles the Kotlin and the C, and runs the Kotlin unit tests |
-| `ios` | builds the example app without signing on macOS, which compiles the Swift and the C |
+| `ios` | tests the Apple C on the macOS host, builds the example app without signing (Swift Package Manager), which compiles the Swift and the C, and runs the XCTests on a simulator |
+| `ios (cocoapods)` | builds the example app with Swift Package Manager off, so the podspec path that apps on Flutter 3.35 to 3.43 use compiles too |
 | `dashboard` | analyzes, tests and builds `example/dashboard` for the web |
 
 Pushes to `main` also run `pages` (`.github/workflows/pages.yml`), which

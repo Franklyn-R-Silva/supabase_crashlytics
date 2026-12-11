@@ -269,6 +269,46 @@ jobs:
   ios:
     name: ios
     runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          cache: true
+
+      # The macOS host's dyld and libpthread are iOS's, so the module table and
+      # the per-thread alternate stacks are tested here, with the real ones.
+      - name: Test the Apple C
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -o "$RUNNER_TEMP/images_test" ios/Tests/sbc_images_apple_test.c
+          "$RUNNER_TEMP/images_test"
+
+      - name: Build the example app
+        working-directory: example
+        run: flutter build ios --debug --no-codesign
+
+      # The plugin's XCTests live in the example's RunnerTests target. A
+      # simulator build signs ad hoc, so no team is needed.
+      - name: Run the XCTests
+        working-directory: example
+        run: |
+          flutter build ios --simulator --debug --config-only
+          udid="$(xcrun simctl list --json devices available | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for r in runtimes if ".iOS-" in r for d in runtimes[r] if d["name"].startswith("iPhone")))
+          ')"
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination "id=$udid"
+
+  # Apps on Flutter 3.35 to 3.43 build plugins with CocoaPods, not Swift
+  # Package Manager: the podspec path compiles the same Swift and C here.
+  ios-cocoapods:
+    name: ios (cocoapods)
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -279,6 +319,9 @@ jobs:
         with:
           channel: stable
           cache: true
+
+      - name: Turn Swift Package Manager off
+        run: flutter config --no-enable-swift-package-manager
 
       - name: Build the example app
         working-directory: example

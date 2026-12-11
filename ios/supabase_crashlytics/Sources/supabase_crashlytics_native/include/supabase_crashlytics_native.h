@@ -11,8 +11,9 @@ int sbc_install(const char *reports_dir);
 void sbc_set_metadata(const char *json);
 void sbc_refresh_images(void);
 
-/* From src/sbc_images_apple.c: copies the LC_UUID of the Mach-O image whose
-   header is at `header`; returns 0 when it has none. */
+/* From src/sbc_apple.h (sbc_images_apple_forwarder.c checks it the same
+   way): copies the LC_UUID of the Mach-O image whose header is at `header`;
+   returns 0 when it has none. */
 int sbc_macho_uuid(const void *header, uint8_t uuid[16]);
 
 #endif
