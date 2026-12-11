@@ -21,7 +21,7 @@ completed, so await it before `runApp`.
 | `FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;` and `PlatformDispatcher.instance.onError = ...` in `main` | Nothing: `catchErrors: true` (the default) installs both, and an isolate error listener ([what is caught](crash-reporting.md#what-is-caught-automatically)). Flutter framework errors are recorded as non-fatal; install your own handlers with `catchErrors: false` to change that. |
 | `runZonedGuarded(..., FirebaseCrashlytics.instance.recordError)` | `SupabaseCrashlytics.runGuarded(...)` |
 | `recordError(exception, stack, reason: ..., information: ..., fatal: ...)` | The same |
-| `recordError(..., printDetails: true)` | No parameter; `CrashlyticsOptions(debugPrintReports: true)` prints every queued item |
+| `recordError(..., printDetails: true)` | The same; `CrashlyticsOptions(debugPrintReports: true)` also prints every queued item and every answer of the server |
 | `recordFlutterError(details)` | The same |
 | `recordFlutterFatalError(details)` | The same |
 | `log(message)` | The same; the last 64 lines are kept |
@@ -32,7 +32,7 @@ completed, so await it before `runApp`.
 | `checkForUnsentReports()` | The same |
 | `sendUnsentReports()` | The same |
 | `deleteUnsentReports()` | The same |
-| `didCrashOnPreviousExecution()` | The same, for fatal Dart crashes |
+| `didCrashOnPreviousExecution()` | The same: a fatal Dart crash of the previous run, or a native crash or ANR read at this launch |
 | `crash()` | The same name. It throws a Dart `StateError`, where Firebase crashes natively; the [example app](https://github.com/Franklyn-R-Silva/supabase_crashlytics/tree/main/example) has a button for each native crash |
 | Symbol upload in the build (the Crashlytics Gradle plugin, the Xcode run script, `firebase crashlytics:symbols:upload`) | `dart run supabase_crashlytics:symbolize` after the crashes arrive, with your debug files ([symbolication](symbolication.md)) |
 | Close, mute and regressed issues in the console | The same statuses in the dashboard |
@@ -45,7 +45,7 @@ completed, so await it before `runApp`.
 | `logEvent(name: ..., parameters: ...)` | The same. Booleans are allowed as values too. A bad event throws an `ArgumentError` in debug builds ([rules](analytics.md#events)) |
 | `logScreenView(screenName: ..., screenClass: ...)` | The same |
 | `FirebaseAnalyticsObserver(analytics: ...)` | `SupabaseCrashlyticsObserver()`. It also records [screen rendering traces](performance.md#screen-rendering) |
-| `setUserId(id: ...)` | `setUserId(...)`, the id without a name. Shared with `setUserIdentifier` |
+| `setUserId(id: ...)` | The same. Shared with `setUserIdentifier` |
 | `setUserProperty(name: ..., value: ...)` | The same: names up to 24 characters, values up to 36 |
 | `setDefaultEventParameters(parameters)` | The same |
 | `setAnalyticsCollectionEnabled(enabled)` | The same; the choice is kept on the device |
@@ -61,11 +61,11 @@ completed, so await it before `runApp`.
 | --- | --- |
 | `newTrace(name)` | The same |
 | `Trace`: `start()`, `stop()` | The same |
-| `Trace`: `putAttribute`, `removeAttribute`, `getAttribute` | The same; up to 16 attributes, where Firebase allows 5 |
+| `Trace`: `putAttribute`, `removeAttribute`, `getAttribute`, `getAttributes` | The same; up to 16 attributes, where Firebase allows 5 |
 | `Trace`: `incrementMetric`, `setMetric`, `getMetric` | The same |
 | `newHttpMetric(url, HttpMethod.Get)` | `newHttpMetric(url, 'GET')` |
-| `HttpMetric`: `start()`, `stop()`, `httpResponseCode`, `requestPayloadSize`, `responsePayloadSize`, `responseContentType`, `putAttribute` | The same |
-| `setPerformanceCollectionEnabled(enabled)` | The same; the choice is kept on the device |
+| `HttpMetric`: `start()`, `stop()`, `httpResponseCode`, `requestPayloadSize`, `responsePayloadSize`, `responseContentType`, `putAttribute`, `removeAttribute`, `getAttribute`, `getAttributes` | The same; up to 10 attributes of yours |
+| `setPerformanceCollectionEnabled(enabled)`, `isPerformanceCollectionEnabled()` | The same; the choice is kept on the device |
 | Automatic network traces | `CrashlyticsHttpClient(http.Client())` passed to `Supabase.initialize(httpClient: ...)` measures every Dart request through `package:http`, which Firebase does not see ([HTTP metrics](performance.md#http-metrics)) |
 | Automatic `_app_start` | `app_start` trace `cold_start`, from `markAppStart()` to the first frame. It starts later than Firebase's, so it is shorter ([app start](performance.md#app-start)) |
 | Automatic screen traces of activities and view controllers | One `screen` trace per named route, with slow and frozen frames |
@@ -80,7 +80,6 @@ completed, so await it before `runApp`.
 | Remote Config and A/B Testing linking (audiences or analytics conditions in Remote Config) | No link between the two. supabase_remote_config has its own rollouts; join its exposures with `crashlytics_events` in SQL. |
 | `setConsent` (Google consent mode), Google Ads conversions, on-device conversion measurement | Advertising features. Use the collection switches for consent. |
 | `getAppInstanceId()`, `getSessionId()` | Not public in this version. The ids are on every row in the database. |
-| `isPerformanceCollectionEnabled()`, `Trace.getAttributes()`, `HttpMetric.getAttributes()` | Not in this version. Keep the value you set, or read single attributes. |
 | Automatic tracing of `dart:io` `HttpClient`, Dio, and native network code (OkHttp, `URLSession`) | Only `package:http` through `CrashlyticsHttpClient` is automatic. Measure other requests with [`newHttpMetric`](performance.md#manual-with-newhttpmetric). |
 | `_app_in_foreground` and `_app_in_background` traces | Sessions cover how often and how long the app is used. |
 | iOS hangs (MetricKit) | Not in this version. Android ANRs are reported. |

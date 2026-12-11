@@ -11,7 +11,7 @@ import 'package:supabase_crashlytics/supabase_crashlytics.dart';
 ```
 
 Requires Flutter 3.35 or newer. To measure the app's network requests, also
-add `http` (step 3 below):
+add `http`, which your code then imports (step 2 below):
 
 ```bash
 flutter pub add http
@@ -48,6 +48,9 @@ select * from crashlytics_settings;
 -- t  | 90             | 60
 ```
 
+Where pg_cron is enabled, the file also schedules the daily job that deletes
+data older than 90 days ([retention](database.md#retention)).
+
 What each table and function is for, and who can read what, is in
 [the database](database.md) and [security](security.md). In short: apps can
 only call `crashlytics_ingest`, and nobody but the admins you name can read
@@ -72,10 +75,10 @@ To remove an admin, delete their row. Deleting the user removes it too.
 first line, before any `await`, so the app start trace begins there
 ([performance](performance.md#app-start)).
 
-**2. Start Supabase.** With supabase_flutter, as usual. Passing
-`CrashlyticsHttpClient` as `httpClient` is optional: it records a trace for
-every request the Supabase client makes ([HTTP
-metrics](performance.md#http-metrics)).
+**2. Start Supabase.** With supabase_flutter, as usual (older versions
+name the key `anonKey`). Passing `CrashlyticsHttpClient` as `httpClient`
+is optional: it records a trace for every request the Supabase client makes
+([HTTP metrics](performance.md#http-metrics)).
 
 **3. Start supabase_crashlytics** with the same client, and await it before
 `runApp`. It installs the error handlers, starts a session and sends what an
@@ -140,7 +143,7 @@ await SupabaseCrashlytics.initialize(
 | `performanceCollectionEnabled` | `true` | Whether performance traces are recorded ([consent](performance.md#consent)). |
 | `sessionTimeout` | 30 minutes | How long the app can stay in the background before coming back starts a new session ([sessions](analytics.md#sessions)). |
 | `flushInterval` | 30 seconds | How long the first unsent item waits before the queue is sent. |
-| `inAppPackages` | `null` | The Dart packages (and Android class packages) that are your own code, which is what groups crashes. `null`: the package of the first frame that is not `dart:` or Flutter ([grouping](crash-reporting.md#how-crashes-are-grouped-into-issues)). |
+| `inAppPackages` | `null` | The Dart packages (and Android class packages) that are your own code, which is what groups crashes. `null`: the package that calls `initialize`, your app's root package ([grouping](crash-reporting.md#how-crashes-are-grouped-into-issues)). |
 | `performanceSampleRate` | `1.0` | The fraction of sessions, from 0 to 1, whose traces are recorded ([sampling](performance.md#sampling)). |
 | `catchErrors` | `true` | Whether uncaught Dart and Flutter errors are recorded as crashes ([what is caught](crash-reporting.md#what-is-caught-automatically)). |
 | `debugPrintReports` | `false` | Prints every queued item and every answer of the server with `debugPrint`. |
@@ -215,12 +218,13 @@ any uncaught error. With `debugPrintReports: true` the console shows the
 queued item and then the server's answer:
 
 ```text
-supabase_crashlytics: sent 4 items: {accepted: 4, duplicates: 0, rejected: [], retry_after_s: null}
+supabase_crashlytics: sent 4 items: {accepted: 4, rejected: [], duplicates: 0, retry_after_s: null}
 ```
 
 A native crash (a JVM exception, a signal, an NSException) kills the
 process, so its report is sent at the **next** launch: crash, open the app
-again, wait a few seconds. The [example app](https://github.com/Franklyn-R-Silva/supabase_crashlytics/tree/main/example)
+again, wait a few seconds. Run it without a debugger attached, which would
+stop on the crash first. The [example app](https://github.com/Franklyn-R-Silva/supabase_crashlytics/tree/main/example)
 has a button for each kind. See [native crashes](native-crashes.md).
 
 ## Where to see it
@@ -231,7 +235,7 @@ enter your project URL and anon key (kept in your browser only) and sign in
 with the admin user from the step above. It works with any project that ran
 the SQL file; its source is
 [`example/dashboard/`](https://github.com/Franklyn-R-Silva/supabase_crashlytics/tree/main/example/dashboard)
-if you prefer to host it yourself.
+if you prefer to host it yourself ([dashboard](dashboard.md)).
 
 **Supabase Studio.** The Table Editor shows the raw rows:
 `crashlytics_issues`, `crashlytics_crashes`, `crashlytics_events`,
@@ -245,6 +249,56 @@ select title, subtitle, status, crash_count, last_seen_at
 from crashlytics_issues
 order by last_seen_at desc;
 ```
+
+## Tests of your app
+
+`package:supabase_crashlytics/testing.dart` has `FakeCrashlyticsBackend`, a
+Supabase project in memory that only has `crashlytics_ingest`. Pass its
+`client` to `initialize`, run the code under test, `flush()`, and read what
+arrived:
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_crashlytics/supabase_crashlytics.dart';
+import 'package:supabase_crashlytics/testing.dart';
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+  tearDown(SupabaseCrashlytics.dispose);
+
+  test('checkout logs a purchase', () async {
+    final backend = FakeCrashlyticsBackend();
+    await SupabaseCrashlytics.initialize(backend.client);
+
+    await checkout(cart);
+    await backend.flush();
+
+    expect(backend.itemsOfType('event').map((e) => e['name']), contains('purchase'));
+  });
+}
+```
+
+| Member | What it is |
+| --- | --- |
+| `FakeCrashlyticsBackend()` | An empty backend, online. |
+| `FakeCrashlyticsBackend.url` | The fake project's URL. |
+| `client` | A `SupabaseClient` of the fake project, for `SupabaseCrashlytics.initialize`. |
+| `items` | Every item stored, in the order it first arrived. Each is stored once by `id`; a `session` sent again replaces the stored one. |
+| `itemsOfType(type)` | The items of one type: `session`, `event`, `user_property`, `crash` or `trace`. |
+| `batches` | Every batch stored, oldest first, as the client sent it. |
+| `online` | Set it to `false` and every call fails as if the device were offline: the client keeps its items and retries later. |
+| `flush()` | Sends what the client has queued now, as a trigger would, and completes when the client is done. |
+| `dispose()` | Closes `client`. |
+
+It refuses a batch the real function refuses as a whole (an unknown `v`, no
+items, more than 500) with `22023`, but it does not check each item: the SQL
+tests do. The automatic events (`first_open`, `session_start`) and the
+`session` item arrive too, so look for the items you expect rather than
+counting all of them.
+
+`SupabaseCrashlytics.dispose()`, for tests only, stops everything and lets
+the next test call `initialize` again.
 
 ## Platforms
 

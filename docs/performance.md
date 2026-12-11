@@ -10,8 +10,8 @@ Four kinds of traces are recorded, each with a duration in milliseconds:
 | --- | --- | --- |
 | `custom` | The name you give | By your code, with `newTrace`. |
 | `http` | `GET api.example.com/items/*` | For each request through `CrashlyticsHttpClient`, or with `newHttpMetric`. |
-| `screen` | The route name | For each visit to a named route, with the observer. |
-| `app_start` | `cold_start` | Once per cold start. |
+| `screen` | The route name | For each visit to a named route, with `SupabaseCrashlyticsObserver` in your navigator. |
+| `app_start` | `cold_start` | Once per cold start, from `SupabaseCrashlytics.markAppStart()` before `runApp`. |
 
 ## Custom traces
 
@@ -37,22 +37,26 @@ when it stops, so a trace that never stops is never recorded.
 | `putAttribute(name, value)` | Sets a string attribute, such as a variant or a source. |
 | `removeAttribute(name)` | Removes it. |
 | `getAttribute(name)` | Its value, or `null`. |
-| `setMetric(name, value)` | Sets a number. |
-| `incrementMetric(name, value)` | Adds `value` to a number. |
-| `getMetric(name)` | Its value. |
+| `getAttributes()` | A copy of every attribute. |
+| `setMetric(name, value)` | Sets an integer. |
+| `incrementMetric(name, value)` | Adds `value` to an integer, which starts at 0. |
+| `getMetric(name)` | Its value, 0 when it was never set. |
 
 ```dart
 if (trace.getAttribute('source') == 'debug') trace.removeAttribute('source');
 final items = trace.getMetric('items');
+print(trace.getAttributes()); // {source: home}
 ```
 
-A trace name has at most 100 characters. A trace has at most 16 attributes,
-with values of at most 100 characters, and at most 32 metrics. Use
-attributes for values with few possibilities (`home`, `search`) and metrics
-for counts and sizes.
+A trace name has at most 100 characters (a longer one is cut). A trace has
+at most 16 attributes, with values of at most 100 characters, and at most 32
+metrics. Use attributes for values with few possibilities (`home`, `search`)
+and metrics for counts and sizes.
 
-Mistakes in the order of calls, such as stopping twice or starting after
-`stop()`, are ignored and print a line with `debugPrint`. They never throw.
+Nothing on a trace throws. A call out of order (a second `start()`, `stop()`
+before `start()` or twice, a change after `stop()`) and a value over a limit
+(a 17th attribute, a value over 100 characters, a 33rd metric) are ignored,
+with a `debugPrint` in debug builds.
 
 ## HTTP metrics
 
@@ -84,7 +88,7 @@ Each trace has:
 | Field | Example |
 | --- | --- |
 | name | `GET api.example.com/items/*` |
-| duration | How long the request took, in milliseconds. |
+| duration | From sending the request until its response body was read, in milliseconds. |
 | `method` attribute | `GET` |
 | `status` attribute | `200`; `0` when no response arrived. |
 | `error` attribute | The exception type, when no response arrived, such as `ClientException`. |
@@ -93,7 +97,10 @@ Each trace has:
 | `request_bytes`, `response_bytes` metrics | `0`, `5120` |
 
 The calls that send the package's own data (`crashlytics_ingest`) are never
-measured, so sending cannot feed itself.
+measured, so sending cannot feed itself. A request that gets no response is
+recorded with status `0`, and its error is rethrown unchanged. A response
+whose body is never read is not recorded. While performance is off, or the
+session is not [sampled](#sampling), the client only forwards.
 
 ### The URL is reduced
 
@@ -141,12 +148,18 @@ metric
 await metric.stop();
 ```
 
-The URL is reduced the same way. `putAttribute`, `removeAttribute` and
-`getAttribute` work as on a custom trace.
+The URL is reduced the same way. `method` is a string such as `'GET'`, not
+FlutterFire's `HttpMethod` enum, so an app can keep both packages for a while.
+A `url` that is not a URL throws a `FormatException`.
+
+`putAttribute`, `removeAttribute`, `getAttribute` and `getAttributes` work as
+on a custom trace, with room for 10 attributes of yours: the other 6 of the
+16 are the metric's own (`method`, `status`, `host`, `path`, `content_type`,
+`error`), which replace one of yours with the same name.
 
 | Member | Sets |
 | --- | --- |
-| `httpResponseCode` | The `status` attribute. |
+| `httpResponseCode` | The `status` attribute; `null` is recorded as `0`, no response. |
 | `requestPayloadSize` | The `request_bytes` metric. |
 | `responsePayloadSize` | The `response_bytes` metric. |
 | `responseContentType` | The `content_type` attribute. |
@@ -171,14 +184,18 @@ held to 8.3 ms. A screen with many slow frames feels janky; a frozen frame
 is a visible freeze.
 
 Measure in profile or release builds. A debug build runs unoptimized code
-and its frames are slow everywhere. Routes without a name are not recorded.
+and its frames are slow everywhere. Routes without a name are not recorded,
+and neither is time spent under a dialog: only page routes are screens
+([screen views](analytics.md#screen-views)).
 
 ## App start
 
 One `app_start` trace named `cold_start` per cold start: from
 `SupabaseCrashlytics.markAppStart()` to the first frame drawn on screen.
 Without `markAppStart()`, it starts at `initialize`, and the work before
-that is missing.
+that is missing. Only the first call of `markAppStart()` counts. If the first
+frame was drawn before `initialize` (`runApp` called first), there is no app
+start trace: initialize before `runApp`.
 
 ```dart
 Future<void> main() async {
@@ -217,6 +234,10 @@ await SupabasePerformance.instance.setPerformanceCollectionEnabled(false);
 With performance off no trace is recorded and the traces still queued are
 dropped. The choice is kept on the device and wins over the
 `performanceCollectionEnabled` option at every later launch.
+
+```dart
+final on = await SupabasePerformance.instance.isPerformanceCollectionEnabled();
+```
 
 ## Where to see it
 

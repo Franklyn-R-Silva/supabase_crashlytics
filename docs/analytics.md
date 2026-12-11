@@ -27,7 +27,9 @@ the database:
 
 A bad event throws an `ArgumentError` in a debug build, so you see it while
 writing the code. In a release build it is dropped and a line is printed
-with `debugPrint`; your app keeps running.
+with `debugPrint`; your app keeps running. The same goes for
+`setUserProperty`, `logScreenView` and `setDefaultEventParameters`. With
+analytics collection off, nothing is recorded.
 
 Names are case-sensitive: `Purchase` and `purchase` are two events. Pick one
 style (`snake_case`, as Firebase) and keep it.
@@ -41,23 +43,47 @@ data in an event ([privacy](privacy.md)).
 
 | Event | When | Parameters |
 | --- | --- | --- |
-| `first_open` | Once per install, at the first launch. | none |
+| `first_open` | Once per app install, at its first session. `resetAnalyticsData()` does not log it again. | none |
 | `session_start` | At the start of each [session](#sessions). | none |
-| `app_update` | At the first launch of a new app version. | `previous_app_version` |
-| `screen_view` | Each time a named route comes on screen, from the observer. | `screen_name`, `screen_class` |
+| `app_update` | At the first session after the app's version changed. Not on the first launch, and not when the version cannot be read. | `previous_app_version` |
+| `screen_view` | Each time a named screen comes on top, from the observer, or from `logScreenView`. | `screen_name`, `screen_class` |
+
+They carry the [default parameters](#default-parameters) too. With analytics
+off they wait: turning it on records the session and the automatic events
+that are due at once, so an app that asks for consent first still gets
+them.
 
 ## Screen views
 
 `SupabaseCrashlyticsObserver` is a `NavigatorObserver`. Add it to
 `MaterialApp.navigatorObservers`, or to `GoRouter(observers: ...)`
-([getting started](getting-started.md#screen-views)). On push, pop and
-replace it logs a `screen_view` for the route that is now on screen, with
-the route's name as `screen_name`. It also tells the performance side which
-screen is shown, for [screen rendering traces](performance.md#screen-rendering).
+([getting started](getting-started.md#screen-views)). On push, pop, replace
+and remove it logs a `screen_view` for the screen that is now on top, with
+the route's name as `screen_name` and its runtime type as `screen_class`
+(the obfuscated name in an obfuscated build), each cut to 100 characters. It
+also tells the performance side which screen is shown, for [screen rendering
+traces](performance.md#screen-rendering). Before `initialize` has completed
+it records nothing.
 
-A route without a name is not recorded. That leaves out most dialogs and
-bottom sheets, and any `MaterialPageRoute` pushed without
-`settings: RouteSettings(name: ...)`. Name the routes you want to see.
+Only page routes are screens: opening or closing a dialog, a bottom sheet or
+a popup menu changes nothing. A screen without a name is not recorded, and no
+screen is on top while it shows. A `MaterialPageRoute` pushed without
+`settings: RouteSettings(name: ...)` has no name. Name the routes you want to
+see.
+
+Two parameters change what counts:
+
+```dart
+SupabaseCrashlyticsObserver(
+  // Which routes are screens. Default: defaultRouteFilter, page routes only.
+  routeFilter: (route) => route is PageRoute || route is PopupRoute,
+  // A screen's name. Default: defaultNameExtractor, the route's name.
+  nameExtractor: (settings) => settings.name?.split('?').first,
+)
+```
+
+One observer watches one navigator: give each navigator (and each go_router
+`ShellRoute`) its own.
 
 Route names are what reports group by, so keep ids out of them: `/items/:id`,
 not `/items/42`. go_router uses the route's `name`, or else its path pattern,
@@ -73,20 +99,22 @@ SupabaseAnalytics.instance.logScreenView(
 );
 ```
 
+Each is at most 100 characters and left out when `null`.
+
 ## The user
 
 ```dart
 final analytics = SupabaseAnalytics.instance;
 
 // After sign-in:
-await analytics.setUserId(Supabase.instance.client.auth.currentUser!.id);
+await analytics.setUserId(id: Supabase.instance.client.auth.currentUser!.id);
 
 // After sign-out:
-await analytics.setUserId(null);
+await analytics.setUserId();
 ```
 
-The user id goes on every event, crash and trace recorded from then on. It
-is the same value as `SupabaseCrashlytics.instance.setUserIdentifier`, at
+The user id goes on every item recorded from then on; the database keeps it
+on sessions, events and crashes. It is the same value as `SupabaseCrashlytics.instance.setUserIdentifier`, at
 most 256 characters, and it is kept across launches. Use an id that means
 nothing outside your app, not an email. The server stores it as a label and
 never trusts it for access; when the app calls signed in, it also stores the
@@ -112,7 +140,7 @@ each value.
 | --- | --- |
 | Name | A letter, then letters, digits or `_`; at most 24 characters. |
 | Value | A string of at most 36 characters, or `null` to remove it. |
-| Count | At most 25 properties per install. The database refuses the 26th. |
+| Count | At most 25 properties per install. The database skips a 26th name; changing or removing one is always allowed. |
 
 ## Default parameters
 
@@ -126,8 +154,16 @@ await SupabaseAnalytics.instance.setDefaultEventParameters({
 });
 ```
 
-A parameter of the same name passed to `logEvent` wins. Defaults count
-toward the 25 parameters of each event. Set them again at every launch.
+They go on the automatic events too. A parameter of the same name passed to
+`logEvent` wins. Defaults count toward the 25 parameters of each event. They
+last for this run: set them again at every launch.
+
+```dart
+// Remove one:
+await SupabaseAnalytics.instance.setDefaultEventParameters({'variant': null});
+// Remove them all:
+await SupabaseAnalytics.instance.setDefaultEventParameters(null);
+```
 
 ## Consent
 
@@ -153,9 +189,10 @@ To start over, as when a user asks to be forgotten on this device:
 await SupabaseAnalytics.instance.resetAnalyticsData();
 ```
 
-It gives the install a new id and drops the analytics items still queued.
-Everything recorded later, crashes and traces included, goes under the new
-id. Data already sent stays in the database: deleting it is a SQL query,
+It gives the install a new id, starts a new session, and drops the analytics
+items still queued. Crashes and traces already queued stay, and everything is
+sent under the new id from then on, so what comes next is not linked to what
+came before. Data already sent stays in the database: deleting it is a SQL query,
 see [privacy](privacy.md).
 
 ## Sessions
@@ -186,9 +223,10 @@ order by e.occurred_at;
 ## Where to see it
 
 The Analytics page of the dashboard shows events per day, per name and per
-parameter value, and the user properties. In Studio, the
-`crashlytics_events` table has the rows, and the views `crashlytics_dau` and
-`crashlytics_event_counts_daily` count them per day
+parameter value, and the user properties of the installs with a session in
+the range. In Studio, the `crashlytics_events` table has the rows; the view
+`crashlytics_event_counts_daily` counts them per day, and `crashlytics_dau`
+counts the installs with a session per day
 ([dashboard SQL](dashboard-sql.md)).
 
 ```sql

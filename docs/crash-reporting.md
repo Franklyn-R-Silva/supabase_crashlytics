@@ -12,8 +12,8 @@ With `catchErrors: true` (the default), `initialize` installs these handlers:
 | --- | --- | --- |
 | `FlutterError.onError` | Errors inside the framework: build, layout, paint, gestures. The handler that was there before still runs, so the console output stays. | `kind: flutter`, non-fatal |
 | `PlatformDispatcher.instance.onError` | Every other uncaught Dart error: a `Future` nobody awaited, a timer, a stream without `onError`. | `kind: dart`, fatal |
-| `Isolate.current.addErrorListener` | Uncaught errors of the main isolate. | `kind: dart` |
-| `runGuarded` | Errors of the zone you run your app in, if you use one (below). | `kind: dart` |
+| `Isolate.current.addErrorListener` | Uncaught errors of the main isolate (not on the web). The error's type does not cross the isolate port, so it is recorded as `IsolateError` with the error's text. | `kind: dart`, fatal |
+| `runGuarded` | Errors of the zone you run your app in, if you use one (below). | `kind: dart`, fatal |
 | Native handlers (Android, iOS) | JVM exceptions, signals and ANRs on Android; NSExceptions and signals on iOS. Sent at the next launch. | `kind: jvm`, `signal`, `anr`, `nsexception`, fatal |
 
 A Flutter framework error is non-fatal because the app keeps running: the
@@ -40,7 +40,7 @@ await SupabaseCrashlytics.initialize(
 );
 
 FlutterError.onError = (details) {
-  FlutterError.presentError(details);
+  // Presents the error with FlutterError.presentError, then records it.
   SupabaseCrashlytics.instance.recordFlutterError(details);
 };
 PlatformDispatcher.instance.onError = (error, stack) {
@@ -57,7 +57,10 @@ To record Flutter errors as fatal instead, call
 
 If your app already runs inside `runZonedGuarded`, errors of that zone never
 reach `PlatformDispatcher`. Use `runGuarded` in its place, around everything
-`main` does:
+`main` does. An error raised before `initialize` has finished is printed and
+kept in memory (the first 16), and recorded as soon as it has; if
+`initialize` never runs, it is only printed. The future `runGuarded` returns
+completes when the body does, also when it fails.
 
 ```dart
 void main() {
@@ -92,10 +95,11 @@ try {
 | Parameter | Default | |
 | --- | --- | --- |
 | `exception` | required | The error. Its type becomes the `exception_type`, its text the `message`. |
-| `stack` | required | The stack trace from the `catch`. |
+| `stack` | required, may be `null` | The stack trace from the `catch`. `null` or an empty one is replaced with the current stack. |
 | `reason` | `null` | What the app was doing. Shown under the message. |
-| `information` | empty | More lines of context, stored with the reason. |
-| `fatal` | `false` | Whether this error ended what the user was doing. Counts against crash-free users and sessions. |
+| `information` | empty | More lines of context, each appended to the reason on its own line. |
+| `printDetails` | `true` in debug builds | Whether the error is printed with `debugPrint` first. |
+| `fatal` | `false` | Whether this error ended what the user was doing. Counts against crash-free users and sessions, and makes `didCrashOnPreviousExecution()` true at the next launch. |
 
 A fatal crash is sent at once. A non-fatal one waits for the next batch, at
 most `flushInterval` (30 seconds).
@@ -121,15 +125,22 @@ crashlytics.setUserIdentifier(Supabase.instance.client.auth.currentUser!.id);
 - **`log(message)`** keeps the last 64 lines of this run, each with its time
   and cut to 1024 characters.
 - **`setCustomKey(key, value)`** takes a string, a number or a boolean. At
-  most 64 keys go with a crash, names up to 64 characters, strings cut to
-  1024 characters. Setting a key again replaces its value.
-- **`setUserIdentifier(id)`** sets the id copied onto every crash, event and
-  trace from now on, at most 256 characters. It is the same value as
-  `SupabaseAnalytics.instance.setUserId`, and it is kept across launches.
+  most 64 keys go with a crash: a new key past that is ignored. Strings are
+  cut to 1024 characters; a number a double cannot hold is sent as its text.
+  Setting a key again replaces its value. A name longer than 64 characters,
+  or a value of another type, throws an `ArgumentError`.
+- **`setUserIdentifier(id)`** sets the id copied onto every item from now
+  on, crashes, events and sessions alike. It is the same value as
+  `SupabaseAnalytics.instance.setUserId(id: ...)`, and it is kept across
+  launches. An id longer than 256 characters throws an `ArgumentError`.
 
 Logs and custom keys belong to this run: they are not kept after the app
-closes. They are copied into native crash reports too, so a native crash
-carries the values it had at that moment.
+closes (Android keeps the last copy its native side received, for the ANR
+report of a run that hung). They are copied into native crash reports too, so
+a native crash carries the values it had at that moment.
+
+`setUserIdentifier` takes a string; to clear the user id after sign-out, call
+`SupabaseAnalytics.instance.setUserId()` ([analytics](analytics.md#the-user)).
 
 Use an id that means nothing outside your app, such as the Supabase user id,
 not an email. The server stores it as a label and never trusts it for access;
@@ -186,7 +197,8 @@ if (await SupabaseCrashlytics.instance.didCrashOnPreviousExecution()) {
 }
 ```
 
-It is true when the previous run recorded a fatal Dart crash.
+It is true when the previous run recorded a fatal Dart crash, or when
+`initialize` found a fatal native crash or ANR of an earlier run.
 
 ## How crashes are grouped into issues
 
@@ -209,15 +221,17 @@ The issue's title is the top frame (`cart.dart - CartPage.build`); its
 subtitle is `<type>: <message>`, cut to 200 characters.
 
 An issue is `open` when it appears. You can close or mute it in the
-dashboard. A closed issue that gets a new crash becomes `regressed`; a muted
-one stays muted.
+dashboard. A closed issue that gets a crash from after it was closed becomes
+`regressed`; a crash from before (a report kept offline) is counted and
+leaves it closed. A muted one stays muted.
 
 ### inAppPackages
 
 "Your own code" is decided per frame:
 
-- Dart frames whose package is in `inAppPackages`. By default, the package of
-  the first frame that is not `dart:` or Flutter.
+- Dart frames whose package is in `inAppPackages`. By default, the package
+  that calls `SupabaseCrashlytics.initialize`: your app's root package, found
+  once from that call's stack.
 - Android JVM and ANR frames whose class starts with the app's package name,
   or with an `inAppPackages` entry followed by a dot.
 - Native frames from libraries inside the app, except the Flutter engine.
@@ -264,5 +278,6 @@ handle them.
 ## Limits
 
 A crash keeps a stack trace of up to 128 KiB, a message and a reason of up
-to 4 KiB each, and the top 256 frames. Longer values are cut on the device,
-not refused. All the limits are in [limits](limits.md).
+to 4 KiB each, an exception type of up to 1024 characters, a title and a
+subtitle of up to 200, and the top 256 frames. Longer values are cut on the
+device, not refused. All the limits are in [limits](limits.md).
