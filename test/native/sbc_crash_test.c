@@ -9,6 +9,7 @@
 #include "../../src/sbc_crash.h"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <signal.h>
@@ -17,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -121,6 +124,61 @@ static void crash_on_worker(void) {
 
 static void second_signal_during_handler(void) { g_hook = HOOK_SECOND_SIGNAL; }
 
+// What the kernel sends for faults that do not happen again when the handler
+// returns: an asynchronous MTE tag check fault, a memory error found later.
+static void send_to_self(int sig, int code, int value) {
+  siginfo_t si;
+  memset(&si, 0, sizeof si);
+  si.si_signo = sig;
+  si.si_code = code;
+  si.si_value.sival_int = value;
+  syscall(SYS_rt_tgsigqueueinfo, getpid(), (pid_t)syscall(SYS_gettid), sig, &si);
+}
+
+__attribute__((noinline)) static void async_mte_fault(void) {
+  send_to_self(SIGSEGV, 8 /* SEGV_MTEAERR */, 0);
+  _exit(77);  // the process went on after a fatal signal
+}
+
+__attribute__((noinline)) static void async_memory_error(void) {
+  send_to_self(SIGBUS, 5 /* BUS_MCEERR_AO */, 0);
+  _exit(77);
+}
+
+static void use_up_descriptors(void) {
+  struct rlimit limit = {64, 64};
+  setrlimit(RLIMIT_NOFILE, &limit);
+  while (open("/dev/null", O_RDONLY) >= 0) {
+  }
+}
+
+// A previous SIGBUS handler that recovers, as some libraries' do for a
+// truncated mapping: it must get the siginfo that was sent, and the process
+// must go on with crashes still reported.
+static volatile sig_atomic_t g_recovered;
+
+static void recover_from_sigbus(int sig, siginfo_t *info, void *context) {
+  (void)sig;
+  (void)context;
+  if (info->si_code != SI_QUEUE || info->si_value.sival_int != 4242) _exit(93);
+  g_recovered = 1;
+}
+
+static void install_recovering_handler(void) {
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_sigaction = recover_from_sigbus;
+  sa.sa_flags = SA_SIGINFO;
+  sigaction(SIGBUS, &sa, NULL);
+}
+
+__attribute__((noinline)) static void recovered_then_crash(void) {
+  send_to_self(SIGBUS, SI_QUEUE, 4242);
+  if (!g_recovered) _exit(94);
+  sbc_set_metadata("{\"after\":1}");
+  crash_segv();
+}
+
 static void install_twice(void) {
   if (sbc_install("/nonexistent/other") != 0) _exit(92);
 }
@@ -136,6 +194,8 @@ typedef struct {
   const char *thread;
   const char *metadata; /* set before the crash; NULL: never set */
   const char *expected_metadata;
+  void (*before_install)(void);
+  int reports; /* 0: one, when exception_type is set; else the SIGSEGV one is checked */
 } test_case;
 
 static char g_exe[PATH_MAX];
@@ -237,6 +297,7 @@ static void run_case(const test_case *c) {
   long long lo = now_ms();
   pid_t pid = fork();
   if (pid == 0) {
+    if (c->before_install != NULL) c->before_install();
     if (sbc_install(dir) != 0) _exit(90);
     if (c->metadata != NULL) sbc_set_metadata(c->metadata);
     if (c->setup != NULL) c->setup();
@@ -254,14 +315,24 @@ static void run_case(const test_case *c) {
   DIR *d = opendir(dir);
   if (d == NULL) FAIL("no reports directory");
   int json = 0, other = 0;
-  char path[PATH_MAX * 2];
+  char path[PATH_MAX * 2] = "";
   struct dirent *e;
   while ((e = readdir(d)) != NULL) {
     if (e->d_name[0] == '.') continue;
     size_t n = strlen(e->d_name);
     if (n > 5 && strcmp(e->d_name + n - 5, ".json") == 0) {
+      char candidate[PATH_MAX * 2], head[512] = "";
+      snprintf(candidate, sizeof candidate, "%s/%s", dir, e->d_name);
+      FILE *f = fopen(candidate, "r");
+      if (f != NULL) {
+        size_t got = fread(head, 1, sizeof head - 1, f);
+        head[got] = '\0';
+        fclose(f);
+      }
+      if (c->reports < 2 || strstr(head, "\"exception_type\":\"SIGSEGV\"") != NULL) {
+        snprintf(path, sizeof path, "%s", candidate);
+      }
       json++;
-      snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
     } else {
       other++;
     }
@@ -271,7 +342,8 @@ static void run_case(const test_case *c) {
   if (c->exception_type == NULL) {
     if (json != 0) FAIL("a report from the second signal");
   } else {
-    if (json != 1) FAIL("%d reports instead of 1", json);
+    int expected = c->reports > 0 ? c->reports : 1;
+    if (json != expected) FAIL("%d reports instead of %d", json, expected);
     if (!run_checker(root, path, c, lo, hi)) FAIL("report check");
   }
   printf("ok   %s\n", c->name);
@@ -287,12 +359,12 @@ int main(void) {
   if (n <= 0) return 2;
   g_exe[n] = '\0';
 
-  // 256 KiB - 1 bytes: the largest metadata kept whole.
-  static char big[256 * 1024];
+  // 1 MiB - 1 bytes: the largest metadata kept whole.
+  static char big[1024 * 1024];
   memset(big, 'y', sizeof big);
   memcpy(big, "{\"k\":\"", 6);
   memcpy(big + sizeof big - 3, "\"}", 3);
-  static char too_big[300 * 1024];
+  static char too_big[1200 * 1024];
   memset(too_big, 'z', sizeof too_big);
   memcpy(too_big, "{\"k\":\"", 6);
   memcpy(too_big + sizeof too_big - 3, "\"}", 3);
@@ -301,23 +373,31 @@ int main(void) {
                      "\"logs\":[{\"at\":\"t\",\"message\":\"\\u00e9 \xc3\xa9\"}]}";
   const test_case cases[] = {
       {"SIGSEGV from a null write", crash_segv, NULL, SIGSEGV, "SIGSEGV", "SEGV_MAPERR at 0x0000000000000000",
-       "fault", "main", meta, meta},
-      {"SIGABRT from abort()", crash_abort, NULL, SIGABRT, "SIGABRT", "SI_TKILL", KILL_MODE, "main", meta, meta},
-      {"SIGILL", crash_ill, NULL, SIGILL, "SIGILL", ILL_CODE, ILL_MODE, "main", meta, meta},
-      {"SIGFPE from a division by zero", crash_fpe, NULL, SIGFPE, "SIGFPE", FPE_CODE, FPE_MODE, "main", meta, meta},
-      {"SIGBUS from raise()", crash_bus, NULL, SIGBUS, "SIGBUS", "SI_TKILL", KILL_MODE, "main", meta, meta},
-      {"SIGTRAP", crash_trap, NULL, SIGTRAP, "SIGTRAP", TRAP_CODE, TRAP_MODE, "main", meta, meta},
+       "fault", "main", meta, meta, NULL, 0},
+      {"SIGABRT from abort()", crash_abort, NULL, SIGABRT, "SIGABRT", "SI_TKILL", KILL_MODE, "main", meta, meta, NULL, 0},
+      {"SIGILL", crash_ill, NULL, SIGILL, "SIGILL", ILL_CODE, ILL_MODE, "main", meta, meta, NULL, 0},
+      {"SIGFPE from a division by zero", crash_fpe, NULL, SIGFPE, "SIGFPE", FPE_CODE, FPE_MODE, "main", meta, meta, NULL, 0},
+      {"SIGBUS from raise()", crash_bus, NULL, SIGBUS, "SIGBUS", "SI_TKILL", KILL_MODE, "main", meta, meta, NULL, 0},
+      {"SIGTRAP", crash_trap, NULL, SIGTRAP, "SIGTRAP", TRAP_CODE, TRAP_MODE, "main", meta, meta, NULL, 0},
       {"a crash on another thread", crash_on_worker, NULL, SIGSEGV, "SIGSEGV", "SEGV_MAPERR", "fault",
-       "sbc-worker", meta, meta},
+       "sbc-worker", meta, meta, NULL, 0},
       {"metadata rewritten by another thread while crashing", crash_segv, start_metadata_writer, SIGSEGV, "SIGSEGV",
-       "SEGV_MAPERR", "fault", "main", "{}", "@torn"},
+       "SEGV_MAPERR", "fault", "main", "{}", "@torn", NULL, 0},
       {"a second signal during the handler", crash_segv, second_signal_during_handler, SIGBUS, NULL, NULL, NULL,
-       NULL, meta, meta},
-      {"metadata at the size cap", crash_segv, NULL, SIGSEGV, "SIGSEGV", "SEGV_MAPERR", "fault", "main", big, big},
+       NULL, meta, meta, NULL, 0},
+      {"metadata at the size cap", crash_segv, NULL, SIGSEGV, "SIGSEGV", "SEGV_MAPERR", "fault", "main", big, big, NULL, 0},
       {"metadata over the size cap", crash_segv, NULL, SIGSEGV, "SIGSEGV", "SEGV_MAPERR", "fault", "main", too_big,
-       "{\"truncated\": true}"},
+       "{\"truncated\": true}", NULL, 0},
       {"sbc_install twice, metadata never set", crash_segv, install_twice, SIGSEGV, "SIGSEGV", "SEGV_MAPERR",
-       "fault", "main", NULL, "{}"},
+       "fault", "main", NULL, "{}", NULL, 0},
+      {"an asynchronous MTE fault is passed on", async_mte_fault, NULL, SIGSEGV, "SIGSEGV",
+       "SEGV_MTEAERR at 0x0000000000000000", KILL_MODE, "main", meta, meta, NULL, 0},
+      {"an asynchronous memory error is passed on", async_memory_error, NULL, SIGBUS, "SIGBUS",
+       "BUS_MCEERR_AO at 0x0000000000000000", KILL_MODE, "main", meta, meta, NULL, 0},
+      {"abort() with every descriptor in use", crash_abort, use_up_descriptors, SIGABRT, "SIGABRT", "SI_TKILL",
+       KILL_MODE, "main", meta, meta, NULL, 0},
+      {"a previous handler that recovers, then a crash", recovered_then_crash, NULL, SIGSEGV, "SIGSEGV",
+       "SEGV_MAPERR", "fault", "main", meta, "{\"after\": 1}", install_recovering_handler, 2},
   };
   for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) run_case(&cases[i]);
 

@@ -427,14 +427,25 @@ void sbc_refresh_images(void);                // re-snapshots loaded modules
   `close`, `rename`. No `malloc`, no `printf`, no locks. Strings that need
   escaping (module names, metadata) are escaped when they are captured, not
   in the handler.
-- After writing, restore the previous handler and re-raise the signal, so the
-  system crash report (tombstone, iOS crash log) still happens.
+- After writing, restore the previous action of that signal and send the
+  signal again with its original siginfo (`rt_tgsigqueueinfo` to the same
+  thread on Linux and Android), delivered as the handler returns, so the
+  system crash report (tombstone, iOS crash log) still happens with the real
+  fault address and code, asynchronous faults (`SEGV_MTEAERR`,
+  `BUS_MCEERR_AO`) included. Darwin cannot send a siginfo: a fault runs into
+  the previous handler again when the handler returns, any other signal is
+  raised. Should the previous handler recover, the process goes on with the
+  other signals still handled and metadata updates working.
 - A second signal while the handler runs goes straight to the previous
   handler.
+- Three descriptors on `/dev/null`, opened by `sbc_install` and closed first
+  thing in the handler, leave room for the report and the unwinder in a
+  process that ran out of descriptors.
 - The module table holds at least 1024 images (an iOS process has several
   hundred dyld images) with paths of up to 511 bytes; the metadata buffer holds
-  at least 256 KiB, which fits the largest payload the limits of section 2.2
-  allow, and is never cut in the middle of a JSON value.
+  1 MiB, more than the largest payload the limits of section 2.2 allow, and
+  is never cut in the middle of a JSON value: a longer one is replaced by
+  `{"truncated":true}`.
 - On Apple platforms a thread's alternate stack is its own, so `sbc_install`
   also calls `sbc_apple_install_thread_altstacks()` (`src/sbc_apple.h`): a
   libpthread introspection hook gives every thread that starts afterwards a

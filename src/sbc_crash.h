@@ -1,7 +1,7 @@
 // The native crash handler of docs/contract.md section 5.2, shared by Android
 // and iOS. A fatal signal is written as a report file of section 5.1 into the
-// reports directory, and the previous handler then runs as if this one were
-// not there.
+// reports directory, and the previous handler then gets the signal with its
+// original siginfo, as if this one were not there.
 #ifndef SBC_CRASH_H
 #define SBC_CRASH_H
 
@@ -14,7 +14,7 @@ extern "C" {
 // A second call returns 0 and changes nothing.
 int sbc_install(const char *reports_dir);
 
-// Copies json (a JSON object, under 256 KiB) as the "metadata" of the next
+// Copies json (a JSON object, under 1 MiB) as the "metadata" of the next
 // report; a longer one is replaced by {"truncated":true}. Never call it from a
 // signal handler.
 void sbc_set_metadata(const char *json);
