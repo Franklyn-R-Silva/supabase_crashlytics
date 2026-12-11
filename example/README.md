@@ -1,10 +1,12 @@
 # supabase_crashlytics example
 
-Starts supabase_crashlytics against your project, with a button for each
-crash kind the platform has: a Dart error, a Flutter error, a non-fatal
-error, and the native ones (a JVM exception and an ANR on Android, an
-NSException on iOS, a signal on both). Its two named routes give the screen
-views and screen traces names.
+Starts supabase_crashlytics against your project. It has a button for each
+crash kind the platform has (a Dart error, a Flutter error, a non-fatal
+error, a JVM exception and an ANR on Android, an NSException on iOS, a
+signal on both), and buttons that log an analytics event, record a custom
+trace and send an HTTP request through `CrashlyticsHttpClient`. Its two
+named routes, seen by `SupabaseCrashlyticsObserver`, give the screen views
+and screen traces names.
 
 Run [`supabase/crashlytics.sql`](../supabase/crashlytics.sql) on your project
 first, then:

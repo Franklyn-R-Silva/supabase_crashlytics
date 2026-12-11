@@ -55,6 +55,7 @@ class ExampleApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'supabase_crashlytics',
+    navigatorObservers: [SupabaseCrashlyticsObserver()],
     routes: {
       '/': (_) => const HomeScreen(),
       '/second': (_) => const SecondScreen(),
@@ -62,7 +63,8 @@ class ExampleApp extends StatelessWidget {
   );
 }
 
-/// A button for each crash kind the platform has.
+/// A button for each crash kind the platform has, an event, a custom trace
+/// and an HTTP request.
 class HomeScreen extends StatelessWidget {
   /// The first screen.
   const HomeScreen({super.key});
@@ -126,6 +128,14 @@ class HomeScreen extends StatelessWidget {
               ),
               onTap: () => crashNatively('anr'),
             ),
+          const ListTile(dense: true, title: Text('Analytics')),
+          ListTile(
+            title: const Text('Log an event'),
+            onTap: () => SupabaseAnalytics.instance.logEvent(
+              name: 'example_tap',
+              parameters: {'button': 'log_event'},
+            ),
+          ),
           const ListTile(dense: true, title: Text('Performance')),
           ListTile(
             title: const Text('Custom trace'),
