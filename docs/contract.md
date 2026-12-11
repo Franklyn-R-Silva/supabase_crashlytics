@@ -267,7 +267,9 @@ row also gets `received_at = now()`.
   database error: keep them, back off.
 - `retry_after_s`: keep the items and wait that long, at least 1 s.
 - While a backoff or a `retry_after_s` wait is pending, every trigger waits
-  for it: the wait's timer sends what is queued.
+  for it: the wait's timer sends what is queued. Only `flush()` of the test
+  backend (`package:supabase_crashlytics/testing.dart`) ends the wait and
+  sends at once.
 - Items listed in `rejected` are not sent again.
 - The ingest call itself is never measured by the HTTP metrics (section 7)
   and never reported as a crash, so a failing ingest cannot feed itself.
@@ -354,6 +356,11 @@ Consent:
   `checkForUnsentReports()` says whether there are any.
 - Analytics or performance off: nothing of that kind is recorded, and what is
   already queued of that kind is dropped.
+- Turning a kind off, `deleteUnsentReports()` and `resetAnalyticsData()` also
+  stop the calls of a running flush that have not started: each call, and
+  each half sent again after a timeout, takes only the items still queued and
+  sendable when it starts. Only a call already on the wire may still carry
+  them.
 - The kinds: `crash` items are crashes; `event`, `user_property` and `session`
   are analytics; `trace` is performance. Sessions follow analytics consent, so
   crash-free numbers only cover users with analytics on, as with Firebase
