@@ -11,6 +11,19 @@ Install with `flutter pub add supabase_crashlytics` and import `package:supabase
 ## Docs
 
 - [README](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/README.md): What it is and the quick start
+- [Getting started](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/getting-started.md): Installing, the SQL, main(), CrashlyticsOptions, SupabaseCrashlyticsObserver, a test crash, FakeCrashlyticsBackend for tests
+- [Crash reporting](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/crash-reporting.md): What is caught, runGuarded, recordError, log, setCustomKey, setUserIdentifier, consent and unsent reports, didCrashOnPreviousExecution, grouping, obfuscated builds
+- [Native crashes](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/native-crashes.md): Android JVM, signal and ANR handlers, iOS NSException and signal handlers, report files, what is not caught
+- [Symbolication](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/symbolication.md): dart run supabase_crashlytics:symbolize: obfuscated Dart, R8, NDK and dSYMs
+- [Analytics](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/analytics.md): SupabaseAnalytics: logEvent, automatic events, logScreenView, setUserId, setUserProperty, setDefaultEventParameters, consent, resetAnalyticsData, sessions
+- [Performance](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/performance.md): SupabasePerformance: newTrace, Trace, CrashlyticsHttpClient, newHttpMetric, HttpMetric, screen traces, app start, sampling, consent
+- [Dashboard](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/dashboard.md): The web dashboard, admins, hosting it, alerts with a trigger and an Edge Function
+- [Dashboard SQL](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/dashboard-sql.md): Every crashlytics_dash_* function and Studio view, and what each number counts
+- [Database](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/database.md): Installing, tables, settings, retention, admins, upgrading, uninstalling
+- [Security](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/security.md): What the anon key can and cannot do, the rate limit, App Check, the service role key
+- [Privacy](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/privacy.md): What is collected, retention, deleting a user's data, consent, App Store and Google Play forms
+- [Limits](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/limits.md): Every limit, where it is enforced and what happens past it
+- [Coming from Firebase](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/migrating-from-firebase.md): FlutterFire API mapping, what is not supported, switching
 - [Contract](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/contract.md): The ingest batch and items, the database, the storage on the device, the method channel, the native report files, the fingerprint
 
 ## Package
