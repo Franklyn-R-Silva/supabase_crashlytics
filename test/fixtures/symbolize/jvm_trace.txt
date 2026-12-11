@@ -1,0 +1,9 @@
+a.b: cart is empty
+	at a.a.a(SourceFile:1)
+	at a.a.a(SourceFile:3)
+	at a.a.b(Unknown Source)
+	at com.example.shop.MainActivity.onCreate(MainActivity.kt:20)
+	at android.app.Activity.performCreate(Activity.java:8000)
+Caused by: java.lang.IllegalStateException: empty
+	at a.a.a(SourceFile:2)
+	... 3 more

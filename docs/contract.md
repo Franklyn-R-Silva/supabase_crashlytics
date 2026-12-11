@@ -538,23 +538,36 @@ Supabase client the app passed to `initialize`; if that client uses a
 ## 8. Symbolication
 
 `dart run supabase_crashlytics:symbolize` runs on a developer machine or in
-CI with the service role key, reads `crashlytics_unsymbolicated`, and for each
-crash:
+CI with the service role key, reads `crashlytics_unsymbolicated` in keyset
+pages (after the last row's `occurred_at` and `id`), and for each crash:
 
 | Kind | Tool | Input |
 |---|---|---|
-| `dart`/`flutter` obfuscated | `flutter symbolize` | `--split-debug-info` directory |
-| `jvm` with R8 | `retrace` (Android SDK cmdline-tools) | `mapping.txt` |
+| `dart`/`flutter` obfuscated | `flutter symbolize` | `--split-debug-info` directory, the `.symbols` file matched by build ID |
+| `jvm`/`anr` with R8 | `retrace` (Android SDK cmdline-tools) | `mapping.txt`, only for crashes of `--app-version` and `--app-build` |
 | `signal` on Android | `llvm-symbolizer` (NDK) | unstripped `.so` files, matched by build ID |
 | `signal`/`nsexception` on iOS | `atos` (macOS only) | dSYM bundles, matched by UUID |
 
-It pages through `crashlytics_unsymbolicated` by `(occurred_at, id)`, so a
-crash it cannot symbolicate (debug info missing) is skipped, not read again.
-Then it recomputes frames, fingerprint, title and subtitle with the function
-of section 6 and calls `crashlytics_symbolicate`, with the exception type when
-symbolication renamed it (`retrace` on a JVM class). An app that sets
-`inAppPackages` passes the same packages with `--in-app-package` (repeatable),
-so the symbolicated crash groups like the original.
+- A `jvm` crash is read from its root cause (the innermost `Caused by:`, with
+  the frames that `... n more` stands for), an `anr` from the main thread of
+  its dump, as section 5.1 reports them. The retraced class of the root cause
+  is passed as `p_exception_type`.
+- Native frames after the first, and every frame of an `nsexception`, are
+  return addresses: the instruction before each is looked up. Android offsets
+  get the vaddr of the library's first `PT_LOAD` added. On arm64, a frame 1
+  that resolves to the same function as frame 0 (the link register) is
+  dropped.
+- Other modules of the same build are matched by file name next to the
+  build-ID match; a native crash without a build ID by file name in the ABI
+  directory it ran from. A build ID that no file has skips the crash.
+
+Then it recomputes frames (`in_app` included), fingerprint, title (cut to 200
+characters) and subtitle with the functions of section 6 and calls
+`crashlytics_symbolicate`, again up to 3 times when it answers `40001`. The
+in-app packages are the `name` of the `pubspec.yaml` the command runs next to,
+plus each `--in-app-package` (repeatable) for an app that sets
+`inAppPackages`, so the symbolicated crash groups like the original;
+`app_package`, when the row has it, marks the app's JVM classes.
 
 ## 9. Dashboard
 

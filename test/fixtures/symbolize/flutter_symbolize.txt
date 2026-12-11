@@ -1,0 +1,12 @@
+*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+pid: 543217, tid: 140614243448512, name DartWorker
+os: linux arch: x64 comp: no sim: no
+build_id: '66cf252b621516e6dc834cbb7f285842'
+isolate_dso_base: 7fe34e2ac000, vm_dso_base: 0
+isolate_instructions: 7fe34e2e0000, vm_instructions: 0
+#0      CartPage.build (package:shop/cart.dart:7:24)
+#1      checkout (package:shop/cart.dart:12:50)
+#2      main (file:///tmp/sbc-sym/shop/bin/main.dart:5:5)
+#3      _delayEntrypointInvocation.<anonymous closure> (dart:isolate-patch/isolate_patch.dart:311:33)
+#4      _RawReceivePort._handleMessage (dart:isolate-patch/isolate_patch.dart:192:12)
+

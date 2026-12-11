@@ -1,0 +1,19 @@
+Error: Could not find mapping file 'nope.txt'.
+Exception in thread "main" java.lang.RuntimeException: Retrace failed
+	at com.android.tools.r8.retrace.Retrace.main(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:8)
+Caused by: com.android.tools.r8.retrace.RetraceFailedException: Compilation failed to complete
+	at Version.fakeStackEntry(Version_9.3.16.java:0)
+	at com.android.tools.r8.retrace.Retrace.a(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:98)
+	at com.android.tools.r8.internal.hs0.a(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:81)
+	at com.android.tools.r8.retrace.Retrace.run(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:103)
+	at com.android.tools.r8.retrace.Retrace.a(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:110)
+	at com.android.tools.r8.retrace.Retrace.main(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:2)
+Caused by: com.android.tools.r8.internal.fs3
+	at com.android.tools.r8.retrace.Retrace.b(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:32)
+	at com.android.tools.r8.internal.tv.b(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:4)
+	at com.android.tools.r8.internal.vv.a(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:30)
+	at com.android.tools.r8.internal.tv.a(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:8)
+	at com.android.tools.r8.retrace.Retrace.a(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:71)
+	at com.android.tools.r8.retrace.Retrace.b(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:47)
+	at com.android.tools.r8.retrace.Retrace.run(R8_9.3.16_058f5a5645a67d5d5935d3f75a14d281888acff68c582db110f8fef2407ef577:101)
+	... 2 more

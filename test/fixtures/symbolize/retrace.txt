@@ -1,0 +1,11 @@
+com.example.shop.CheckoutException: cart is empty
+	at com.example.shop.CartRepository.check(CartRepository.kt:30)
+	at com.example.shop.CartRepository.load(CartRepository.kt:13)
+	at com.example.shop.CartRepository.load(CartRepository.kt:15)
+	at com.example.shop.CartRepository.delete(CartRepository.kt)
+	<OR> at com.example.shop.CartRepository.save(CartRepository.kt)
+	at com.example.shop.MainActivity.onCreate(MainActivity.kt:20)
+	at android.app.Activity.performCreate(Activity.java:8000)
+Caused by: java.lang.IllegalStateException: empty
+	at com.example.shop.CartRepository.load(CartRepository.kt:14)
+	... 3 more

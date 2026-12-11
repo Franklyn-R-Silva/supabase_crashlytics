@@ -1,0 +1,4 @@
+-[CartViewController checkout] (in Runner) (CartViewController.m:42)
+CartStore.load() (in Runner) (CartStore.swift:17)
+main (in Runner) + 52
+0x0000000100009abc

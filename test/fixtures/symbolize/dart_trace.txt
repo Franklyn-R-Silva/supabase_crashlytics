@@ -1,0 +1,15 @@
+*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+pid: 543217, tid: 140614243448512, name DartWorker
+os: linux arch: x64 comp: no sim: no
+build_id: '66cf252b621516e6dc834cbb7f285842'
+isolate_dso_base: 7fe34e2ac000, vm_dso_base: 0
+isolate_instructions: 7fe34e2e0000, vm_instructions: 0
+    #00 abs 00007fe34e31673c virt 000000000006a73c _kDartSnapshotText+0x3673c
+    #01 abs 00007fe34e3166dd virt 000000000006a6dd _kDartSnapshotText+0x366dd
+    #02 abs 00007fe34e31f952 virt 0000000000073952 _kDartSnapshotText+0x3f952
+    #03 abs 00007fe34e3167b2 virt 000000000006a7b2 _kDartSnapshotText+0x367b2
+    #04 abs 00007fe34e320588 virt 0000000000074588 _kDartSnapshotText+0x40588
+    #05 abs 00007fe34e316bd5 virt 000000000006abd5 _kDartSnapshotText+0x36bd5
+    #06 abs 00007fe34e320588 virt 0000000000074588 _kDartSnapshotText+0x40588
+    #07 abs 00007fe34e3184b8 virt 000000000006c4b8 _kDartSnapshotText+0x384b8
+
