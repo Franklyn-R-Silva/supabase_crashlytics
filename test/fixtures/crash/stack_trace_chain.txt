@@ -1,0 +1,16 @@
+dart:core-patch/growable_array.dart 352:5     List.first
+package:shop/cart.dart 4:31                   Cart.firstItem
+package:shop/checkout.dart 8:17               CheckoutService.loadCart
+===== asynchronous gap ===========================
+dart:async/zone.dart 849:35                   _CustomZone.registerBinaryCallback
+bin/chain.dart 6:5                            main.<fn>
+package:stack_trace/src/chain.dart 97:24      Chain.capture.<fn>
+dart:async/zone_root.dart 35:13               _rootRun
+dart:async/zone.dart 810:35                   _CustomZone.run
+dart:async/zone_api.dart 165:6                _runZoned
+dart:async/zone_api.dart 91:10                runZoned
+package:stack_trace/src/chain.dart 95:12      Chain.capture
+bin/chain.dart 5:9                            main
+dart:isolate-patch/isolate_patch.dart 313:19  _delayEntrypointInvocation.<fn>
+dart:isolate-patch/isolate_patch.dart 192:12  _RawReceivePort._handleMessage
+

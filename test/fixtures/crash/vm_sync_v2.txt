@@ -1,0 +1,7 @@
+#0      List.first (dart:core-patch/growable_array.dart:352:5)
+#1      Cart.firstItem (package:shop/cart.dart:6:31)
+#2      CartPage.build (package:shop/cart.dart:14:36)
+#3      main (file:///tmp/sbc-crash-gen/v2/bin/sync.dart:5:22)
+#4      _delayEntrypointInvocation.<anonymous closure> (dart:isolate-patch/isolate_patch.dart:313:19)
+#5      _RawReceivePort._handleMessage (dart:isolate-patch/isolate_patch.dart:192:12)
+

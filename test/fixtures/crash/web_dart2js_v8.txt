@@ -1,0 +1,11 @@
+Bad state: No element
+    at Object.wrapException (/tmp/sbc-crash-gen/v1/sync_node.js:397:47)
+    at JavaScriptObject.get$first (/tmp/sbc-crash-gen/v1/sync_node.js:2333:15)
+    at Cart.firstItem$0 (/tmp/sbc-crash-gen/v1/sync_node.js:2592:32)
+    at main (/tmp/sbc-crash-gen/v1/sync_node.js:2280:67)
+    at /tmp/sbc-crash-gen/v1/sync_node.js:2700:7
+    at /tmp/sbc-crash-gen/v1/sync_node.js:2677:7
+    at dartProgram (/tmp/sbc-crash-gen/v1/sync_node.js:2694:5)
+    at Object.<anonymous> (/tmp/sbc-crash-gen/v1/sync_node.js:2703:3)
+    at Module._compile (node:internal/modules/cjs/loader:1781:14)
+    at Module._extensions..js (node:internal/modules/cjs/loader:1913:10)
