@@ -3,6 +3,19 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+/// A native crash report not deleted yet (docs/contract.md section 5.1).
+@immutable
+class PendingReport {
+  /// The report [id], its file name without `.json`, and its [json].
+  const PendingReport(this.id, this.json);
+
+  /// What `NativeBridge.deleteReports` takes, even when [json] is corrupt.
+  final String id;
+
+  /// The report file's content, as written by the native handler.
+  final String json;
+}
+
 /// The `supabase_crashlytics` method channel of docs/contract.md section 5.
 ///
 /// Off Android and iOS every call is skipped. A failed call is printed in
@@ -56,13 +69,19 @@ class NativeBridge {
     });
   }
 
-  /// The native crash reports not deleted yet, as JSON strings, oldest
-  /// first.
-  Future<List<String>> pendingReports() async =>
-      (await _call<List<Object?>>(
-        'pendingReports',
-      ))?.whereType<String>().toList() ??
-      const [];
+  /// The native crash reports not deleted yet, oldest first. An entry that
+  /// is not `{"id", "json"}` with two strings is skipped.
+  Future<List<PendingReport>> pendingReports() async {
+    final reports = <PendingReport>[];
+    for (final entry in await _call<List<Object?>>('pendingReports') ?? []) {
+      if (entry case {'id': final String id, 'json': final String json}) {
+        reports.add(PendingReport(id, json));
+      } else {
+        debugPrint('supabase_crashlytics: skipped a pending report: $entry');
+      }
+    }
+    return reports;
+  }
 
   /// Deletes the native reports with [ids].
   Future<void> deleteReports(List<String> ids) =>

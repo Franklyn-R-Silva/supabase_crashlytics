@@ -60,7 +60,13 @@ void main() {
     answer(
       (call) => switch (call.method) {
         'initialize' => {'os_version': '15 (API 35)', 'model': 'Pixel 8'},
-        'pendingReports' => ['{"id": "a"}', 7, '{"id": "b"}'],
+        'pendingReports' => [
+          {'id': 'a', 'json': '{"id": "a"}'},
+          '{"id": "x"}',
+          {'id': 'y'},
+          {'id': 7, 'json': '{}'},
+          {'id': 'b', 'json': 'corrupt'},
+        ],
         _ => null,
       },
     );
@@ -71,7 +77,11 @@ void main() {
       'model': 'Pixel 8',
     });
     await bridge.setMetadata({'install_id': 'a'});
-    expect(await bridge.pendingReports(), ['{"id": "a"}', '{"id": "b"}']);
+    final reports = await bridge.pendingReports();
+    expect(reports.map((report) => [report.id, report.json]), [
+      ['a', '{"id": "a"}'],
+      ['b', 'corrupt'],
+    ]);
     await bridge.deleteReports(['a', 'b']);
     await bridge.crash('signal');
 
