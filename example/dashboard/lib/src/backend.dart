@@ -121,8 +121,10 @@ Future<List<OAuthProvider>> readOAuthProviders(
   http.Client? client,
 }) async {
   const notAProject =
-      'No Supabase project answered at that URL. Use the Project URL from '
-      'Project Settings › API, such as https://<project-ref>.supabase.co.';
+      'Could not reach a Supabase project at that URL. Check that it is the '
+      'Project URL from Project Settings › API '
+      '(https://<project-ref>.supabase.co) and that the project is not '
+      'paused.';
   final http.Response res;
   try {
     final get = client?.get ?? http.get;
