@@ -53,6 +53,7 @@ context7.json
 /tool/
 /supabase/test/
 /android/src/test/
+/ios/Tests/
 
 # The dashboard is a separate web app, deployed to GitHub Pages; apps never
 # depend on it.

@@ -26,7 +26,8 @@ problems [privately](SECURITY.md), not in an issue.
 
 You need Git and **Flutter 3.35 or newer**: the oldest version `pubspec.yaml`
 supports, and CI checks it. Any current stable works. The SQL tests also need
-**Docker**, and the tests of the C signal handler **clang**.
+**Docker**, and the tests of the C signal handler **clang** and **python3**
+(on Linux).
 
 ```sh
 # Fork the repository on GitHub, then:
@@ -40,8 +41,8 @@ flutter test
 # The SQL suite: a throwaway Postgres 17 container, always removed afterwards
 tool/test_sql.sh
 
-# The C signal handler, built and run on this machine, plain and with
-# AddressSanitizer
+# The C signal handler, built and run on this machine: plain, with
+# AddressSanitizer and with the frame-pointer unwinder of arm64
 tool/test_native.sh
 
 git checkout -b fix/short-description
@@ -138,9 +139,11 @@ contract gets a test that it is enforced.
   `supabase/crashlytics.sql` twice and runs `supabase/test/*.sql`, once with
   the default grants of older projects and once without.
 - **C**: `tool/test_native.sh` compiles `src/*.c` with each
-  `test/native/*_test.c`, runs it, then does it again with
-  `-fsanitize=address,undefined`. A test is a `main` that returns non-zero on
-  failure; crash tests fork a child and check the report it leaves.
+  `test/native/*_test.c` and runs it three times: plain, with
+  `-fsanitize=address,undefined`, and with `-DSBC_UNWIND_FP`, the
+  frame-pointer walk arm64 uses. A test is a `main` that returns non-zero on
+  failure; crash tests fork a child and check, with python3, the report it
+  leaves.
 - **Kotlin**: build the example once (`cd example && flutter build apk
   --debug`), then `cd example/android && ./gradlew
   :supabase_crashlytics:testDebugUnitTest`. Tests live in
@@ -207,7 +210,7 @@ they are green:
 | `pana` | pub.dev's scorer; fails on any pub point below the maximum |
 | `dependency review` | fails if the PR adds a package or action with a known vulnerability |
 | `sql` | `tool/test_sql.sh`: the SQL suite on Postgres 17 |
-| `native-host` | `tool/test_native.sh`: the C suite, plain and with AddressSanitizer |
+| `native-host` | `tool/test_native.sh`: the C suite, plain, with AddressSanitizer and with the frame-pointer unwinder |
 | `android` | builds the example APK, which compiles the Kotlin and the C, and runs the Kotlin unit tests |
 | `ios` | builds the example app without signing on macOS, which compiles the Swift and the C |
 | `dashboard` | analyzes, tests and builds `example/dashboard` for the web |
