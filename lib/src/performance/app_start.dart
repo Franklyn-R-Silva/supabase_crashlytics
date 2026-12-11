@@ -27,5 +27,9 @@ Future<void> recordAppStart(
     return;
   }
   await firstFrameRasterized;
-  recorder.record(kind: 'app_start', name: 'cold_start', start: startedAt);
+  await recorder.record(
+    kind: 'app_start',
+    name: 'cold_start',
+    start: startedAt,
+  );
 }

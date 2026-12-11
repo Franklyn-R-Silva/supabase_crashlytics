@@ -10,7 +10,10 @@ void main() {
     debugPrint = (message, {wrapWidth}) => prints.add(message!);
     addTearDown(() => debugPrint = debugPrintThrottled);
     final traces = <Map<String, Object?>>[];
-    final recorder = TraceRecorder(now: DateTime.now, sink: traces.add);
+    final recorder = TraceRecorder(
+      now: DateTime.now,
+      sink: (trace) async => traces.add(trace),
+    );
 
     await recordAppStart(recorder, DateTime.now(), null);
     // Not even a later initialize: the cold start is gone.

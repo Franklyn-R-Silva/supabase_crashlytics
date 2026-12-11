@@ -2,25 +2,19 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import '../core/ids.dart';
 import 'url_pattern.dart';
 
 /// Receives each finished trace as the fields of a `trace` item
 /// (docs/contract.md section 2.2): `kind`, `name`, `at`, `duration_ms`,
 /// `attributes` and `metrics`. Must not throw.
-typedef TraceSink = void Function(Map<String, Object?> trace);
+typedef TraceSink = Future<void> Function(Map<String, Object?> trace);
 
 /// The most attributes of a trace.
 const maxAttributes = 16;
 
 /// The most metrics of a trace.
 const maxMetrics = 32;
-
-/// Whether the database takes [value] as a metric: a number a double holds,
-/// and not a subnormal one (`crashlytics_number_ok`).
-bool fitsDouble(num value) {
-  final abs = value.abs();
-  return abs == 0 || (abs >= 1e-307 && abs <= 1e308);
-}
 
 /// Makes traces on the clock [now] and hands each finished one to [sink]:
 /// what `SupabasePerformance`, the HTTP client, the screen traces and the
@@ -37,7 +31,7 @@ class TraceRecorder {
 
   /// A trace of [kind] (`custom`, `screen`), not started.
   Trace newTrace(String name, {String kind = 'custom'}) =>
-      Trace._(this, kind, name);
+      Trace._(this, kind, name, maxAttributes);
 
   /// A metric for one [method] request to [url], not started.
   HttpMetric newHttpMetric(Uri url, String method) =>
@@ -45,26 +39,21 @@ class TraceRecorder {
 
   /// Hands [sink] a trace of [kind] named [name] that ran from [start] until
   /// now, with [attributes] and [metrics] already within their limits.
-  void record({
+  Future<void> record({
     required String kind,
     required String name,
     required DateTime start,
     Map<String, String> attributes = const {},
-    Map<String, num> metrics = const {},
-  }) {
-    sink({
-      'kind': kind,
-      'name': cutChars(name, maxTraceChars),
-      'at': _iso(start),
-      // The wall clock can go back; the database refuses a negative time.
-      'duration_ms': math.max(
-        0.0,
-        now().difference(start).inMicroseconds / 1000,
-      ),
-      'attributes': {...attributes},
-      'metrics': {...metrics},
-    });
-  }
+    Map<String, int> metrics = const {},
+  }) => sink({
+    'kind': kind,
+    'name': cutChars(name, maxTraceChars),
+    'at': isoTimestamp(start),
+    // The wall clock can go back; the database refuses a negative time.
+    'duration_ms': math.max(0.0, now().difference(start).inMicroseconds / 1000),
+    'attributes': {...attributes},
+    'metrics': {...metrics},
+  });
 }
 
 /// A piece of work timed from [start] to [stop], with attributes and
@@ -75,37 +64,36 @@ class TraceRecorder {
 /// [start] or twice, a change after [stop]) and a value over a limit are
 /// ignored, with a `debugPrint` in debug builds.
 class Trace {
-  Trace._(this._recorder, this._kind, String name)
-    : name = cutChars(name, maxTraceChars);
+  Trace._(this._recorder, this._kind, String name, this._maxAttributes)
+    : _name = cutChars(name, maxTraceChars);
 
   final TraceRecorder _recorder;
   final String _kind;
+  final String _name;
+  final int _maxAttributes;
   final _attributes = <String, String>{};
-  final _metrics = <String, num>{};
+  final _metrics = <String, int>{};
   DateTime? _startedAt;
   bool _stopped = false;
 
-  /// The name of the trace, cut to 100 characters.
-  final String name;
-
   /// Starts timing.
-  void start() {
+  Future<void> start() async {
     if (_startedAt != null) {
       return _ignore('start', _stopped ? 'stopped' : 'started already');
     }
     _startedAt = _recorder.now();
   }
 
-  /// Stops timing and records the trace.
-  void stop() {
+  /// Stops timing and records the trace; completes once it is queued.
+  Future<void> stop() async {
     final startedAt = _startedAt;
     if (startedAt == null || _stopped) {
       return _ignore('stop', _stopped ? 'stopped already' : 'not started');
     }
     _stopped = true;
-    _recorder.record(
+    await _recorder.record(
       kind: _kind,
-      name: name,
+      name: _name,
       start: startedAt,
       attributes: _attributes,
       metrics: _metrics,
@@ -119,8 +107,9 @@ class Trace {
     if (value.runes.length > maxTraceChars) {
       return _ignore('putAttribute', '"$name" is over $maxTraceChars chars');
     }
-    if (_attributes.length >= maxAttributes && !_attributes.containsKey(name)) {
-      return _ignore('putAttribute', 'it has $maxAttributes attributes');
+    if (_attributes.length >= _maxAttributes &&
+        !_attributes.containsKey(name)) {
+      return _ignore('putAttribute', 'it has $_maxAttributes attributes');
     }
     _attributes[name] = value;
   }
@@ -131,23 +120,22 @@ class Trace {
   /// The value of the attribute [name], or null.
   String? getAttribute(String name) => _attributes[name];
 
+  /// Every attribute, as a copy.
+  Map<String, String> getAttributes() => {..._attributes};
+
   /// Adds [value] to the metric [name], which starts at 0.
-  void incrementMetric(String name, num value) =>
+  void incrementMetric(String name, int value) =>
       _setMetric('incrementMetric', name, getMetric(name) + value);
 
-  /// Sets the metric [name] to [value]. A trace holds at most 32 metrics,
-  /// each a number a double holds.
-  void setMetric(String name, num value) =>
+  /// Sets the metric [name] to [value]. A trace holds at most 32 metrics.
+  void setMetric(String name, int value) =>
       _setMetric('setMetric', name, value);
 
   /// The value of the metric [name], 0 when it was never set.
-  num getMetric(String name) => _metrics[name] ?? 0;
+  int getMetric(String name) => _metrics[name] ?? 0;
 
-  void _setMetric(String call, String name, num value) {
+  void _setMetric(String call, String name, int value) {
     if (_stopped) return _ignore(call, 'stopped');
-    if (!fitsDouble(value)) {
-      return _ignore(call, '"$name" = $value is no double');
-    }
     if (_metrics.length >= maxMetrics && !_metrics.containsKey(name)) {
       return _ignore(call, 'it has $maxMetrics metrics');
     }
@@ -156,7 +144,9 @@ class Trace {
 
   void _ignore(String call, String why) {
     if (kDebugMode) {
-      debugPrint('supabase_crashlytics: $call of trace "$name" ignored: $why.');
+      debugPrint(
+        'supabase_crashlytics: $call of trace "$_name" ignored: $why.',
+      );
     }
   }
 }
@@ -171,7 +161,11 @@ class Trace {
 class HttpMetric {
   HttpMetric._(TraceRecorder recorder, this._url, String method)
     : _method = cutChars(method.toUpperCase(), maxTraceChars),
-      _trace = Trace._(recorder, 'http', _url.name);
+      _trace = Trace._(recorder, 'http', _url.name, maxAttributes - _own);
+
+  // method, status, host, path, content_type and error: room is kept for
+  // them, and they replace an attribute of the same name.
+  static const _own = 6;
 
   final ({String host, String path, String name}) _url;
   final String _method;
@@ -192,29 +186,44 @@ class HttpMetric {
   String? responseContentType;
 
   /// Starts timing, before the request is sent.
-  void start() => _trace.start();
+  Future<void> start() => _trace.start();
 
-  /// Stops timing, once the response arrived or failed, and records it.
-  void stop() {
+  /// Stops timing, once the response arrived or failed, and records it;
+  /// completes once it is queued.
+  Future<void> stop() {
     if (_trace._startedAt != null && !_trace._stopped) {
-      _trace
-        ..putAttribute('method', _method)
-        ..putAttribute('status', '${httpResponseCode ?? 0}')
-        ..putAttribute('host', _url.host)
-        ..putAttribute('path', _url.path);
-      if (responseContentType case final type?) {
-        _trace.putAttribute('content_type', cutChars(type, maxTraceChars));
-      }
-      if (_error case final error?) _trace.putAttribute('error', error);
-      if (requestPayloadSize case final bytes?) {
-        _trace.setMetric('request_bytes', bytes);
-      }
-      if (responsePayloadSize case final bytes?) {
-        _trace.setMetric('response_bytes', bytes);
-      }
+      _trace._attributes.addAll({
+        'method': _method,
+        'status': '${httpResponseCode ?? 0}',
+        'host': _url.host,
+        'path': _url.path,
+        if (responseContentType case final type?)
+          'content_type': cutChars(type, maxTraceChars),
+        'error': ?_error,
+      });
+      _trace._metrics.addAll({
+        'request_bytes': ?requestPayloadSize,
+        'response_bytes': ?responsePayloadSize,
+      });
     }
-    _trace.stop();
+    return _trace.stop();
   }
+
+  /// Sets the attribute [name] to [value], at most 100 characters. A metric
+  /// holds at most 10 attributes of the app's: the rest of the 16 a trace
+  /// may have is kept for its own (`method`, `status`, `host`, `path`,
+  /// `content_type`, `error`), which replace an attribute of the same name.
+  void putAttribute(String name, String value) =>
+      _trace.putAttribute(name, value);
+
+  /// Removes the attribute [name].
+  void removeAttribute(String name) => _trace.removeAttribute(name);
+
+  /// The value of the attribute [name], or null.
+  String? getAttribute(String name) => _trace.getAttribute(name);
+
+  /// Every attribute, as a copy.
+  Map<String, String> getAttributes() => _trace.getAttributes();
 }
 
 /// Marks [metric] as a request that got no response because of [error]:
@@ -223,15 +232,4 @@ void httpMetricFailed(HttpMetric metric, Object error) {
   metric
     ..httpResponseCode = null
     .._error = cutChars('${error.runtimeType}', maxTraceChars);
-}
-
-// shortcut: a copy of the core's isoTimestamp until this branch sits on the
-// core; stage 2 imports it instead.
-String _iso(DateTime time) {
-  if (time.isUtc) return time.toIso8601String();
-  final offset = time.timeZoneOffset;
-  final minutes = offset.inMinutes.abs();
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${time.toIso8601String()}${offset.isNegative ? '-' : '+'}'
-      '${two(minutes ~/ 60)}:${two(minutes % 60)}';
 }

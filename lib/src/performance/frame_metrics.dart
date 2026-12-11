@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show FrameTiming;
 
 import 'package:flutter/widgets.dart' show AppLifecycleState;
@@ -82,7 +83,8 @@ class ScreenTracker {
     final route = _route;
     if (route == null) return;
     _total = _slow = _frozen = 0;
-    _trace = _recorder.newTrace(route, kind: 'screen')..start();
+    final trace = _trace = _recorder.newTrace(route, kind: 'screen');
+    unawaited(trace.start());
   }
 
   void _end() {
@@ -92,7 +94,7 @@ class ScreenTracker {
     trace
       ..setMetric('frames_total', _total)
       ..setMetric('frames_slow', _slow)
-      ..setMetric('frames_frozen', _frozen)
-      ..stop();
+      ..setMetric('frames_frozen', _frozen);
+    unawaited(trace.stop());
   }
 }

@@ -55,7 +55,10 @@ void main() {
       traces = [];
       clock = DateTime.utc(2026, 12, 11, 12);
       tracker = ScreenTracker(
-        TraceRecorder(now: () => clock, sink: traces.add),
+        TraceRecorder(
+          now: () => clock,
+          sink: (trace) async => traces.add(trace),
+        ),
       );
     });
 

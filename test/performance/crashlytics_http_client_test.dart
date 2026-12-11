@@ -38,7 +38,10 @@ void main() {
   setUp(() {
     traces = [];
     clock = DateTime.utc(2026, 12, 11, 12);
-    httpTraceRecorder = TraceRecorder(now: () => clock, sink: traces.add);
+    httpTraceRecorder = TraceRecorder(
+      now: () => clock,
+      sink: (trace) async => traces.add(trace),
+    );
     addTearDown(() => httpTraceRecorder = null);
   });
 

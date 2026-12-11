@@ -2,20 +2,17 @@ import 'dart:async';
 
 import 'package:http/http.dart' as http;
 
+import '../core/core.dart';
 import 'trace.dart';
 
 /// Where [CrashlyticsHttpClient] records; null while performance is not
 /// being recorded, and then the client only forwards.
 TraceRecorder? httpTraceRecorder;
 
-/// The path of the ingest call, which is never measured
-/// (docs/contract.md section 7).
-const _ingestPath = '/rest/v1/rpc/crashlytics_ingest';
-
 /// An `http` client that records an `http` trace for every request it sends
-/// through the client it wraps (docs/contract.md sections 2.2 and 7): method, host and
-/// path, status, request and response sizes, content type and the time from
-/// sending until the response body was read.
+/// through the client it wraps (docs/contract.md sections 2.2 and 7):
+/// method, host and path, status, request and response sizes, content type
+/// and the time from sending until the response body was read.
 ///
 /// ```dart
 /// await Supabase.initialize(
@@ -38,7 +35,8 @@ class CrashlyticsHttpClient extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) {
     final recorder = httpTraceRecorder;
-    if (recorder == null || request.url.path.endsWith(_ingestPath)) {
+    if (recorder == null ||
+        request.url.path.endsWith(CrashlyticsCore.ingestPath)) {
       return _inner.send(request);
     }
     return _send(recorder, request);
@@ -49,23 +47,22 @@ class CrashlyticsHttpClient extends http.BaseClient {
     http.BaseRequest request,
   ) async {
     final metric = recorder.newHttpMetric(request.url, request.method)
-      ..requestPayloadSize = request.contentLength
-      ..start();
+      ..requestPayloadSize = request.contentLength;
+    unawaited(metric.start());
     final http.StreamedResponse response;
     try {
       response = await _inner.send(request);
     } catch (error) {
       httpMetricFailed(metric, error);
-      metric.stop();
+      unawaited(metric.stop());
       rethrow;
     }
     metric
       ..httpResponseCode = response.statusCode
       ..responseContentType = response.headers['content-type'];
     final body = _counted(response.stream, (bytes) {
-      metric
-        ..responsePayloadSize = bytes
-        ..stop();
+      metric.responsePayloadSize = bytes;
+      unawaited(metric.stop());
     });
     return switch (response) {
       http.BaseResponseWithUrl(:final url) => _CountedResponseWithUrl(
@@ -89,6 +86,7 @@ Stream<List<int>> _counted(
 ) {
   var bytes = 0;
   var ended = false;
+  var sourceDone = false;
   void end() {
     if (ended) return;
     ended = true;
@@ -109,6 +107,7 @@ Stream<List<int>> _counted(
           controller.addError(error, stack);
         },
         onDone: () {
+          sourceDone = true;
           end();
           controller.close();
         },
@@ -118,7 +117,9 @@ Stream<List<int>> _counted(
     ..onResume = (() => source.resume())
     ..onCancel = () {
       end();
-      return source.cancel();
+      // A finished source needs no cancel, and the reader's done event then
+      // does not wait for one.
+      return sourceDone ? null : source.cancel();
     };
   return controller.stream;
 }
