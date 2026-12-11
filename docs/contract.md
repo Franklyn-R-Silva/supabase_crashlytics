@@ -482,7 +482,17 @@ void sbc_refresh_images(void);                // re-snapshots loaded modules
   (at most 128 frames), format numbers into a stack buffer, `open`, `write`,
   `close`, `rename`. No `malloc`, no `printf`, no locks. Strings that need
   escaping (module names, metadata) are escaped when they are captured, not
-  in the handler.
+  in the handler. The one exception is the unwinding off arm64:
+  - arm64 (Android and Apple) walks the frame-record chain (`x29`) from the
+    signal context, each read through a pipe so a bad pointer ends the walk;
+    it takes no lock and crosses Dart AOT frames.
+  - arm, x86 and x86_64 omit the frame pointer by default, so a frame-pointer
+    walk would stop after a frame or two there. They use `_Unwind_Backtrace`,
+    which reads the unwind tables and crosses the signal frame but is not
+    formally async-signal-safe (it can take the loader lock): the price of
+    getting frames at all on those architectures, mostly emulators and old
+    devices on Android. It does not cross Dart AOT frames (`libapp.so` has no
+    unwind tables).
 - After writing, restore the previous action of that signal and send the
   signal again with its original siginfo (`rt_tgsigqueueinfo` to the same
   thread on Linux and Android), delivered as the handler returns, so the
@@ -603,9 +613,10 @@ plus each `--in-app-package` (repeatable) for an app that sets
 ## 9. Dashboard
 
 `example/dashboard/` is a Flutter web app. It asks for the project URL and
-anon key (kept in the browser), signs in with Supabase Auth, and reads only
-through `crashlytics_dash_*` functions, so a signed-in user who is not in
-`crashlytics_admins` sees nothing. It is deployed to GitHub Pages and works
+anon key (kept in the browser), signs in with Supabase Auth, calls
+`crashlytics_is_admin()` to show a signed-in user who is not an admin the SQL
+that makes them one, and reads only through `crashlytics_dash_*` functions, so
+a signed-in user who is not in `crashlytics_admins` sees nothing. It is deployed to GitHub Pages and works
 with any project that ran `supabase/crashlytics.sql`.
 
 Active users (DAU, WAU, MAU, the daily active users of the Overview, the users
