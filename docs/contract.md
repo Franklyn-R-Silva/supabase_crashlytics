@@ -177,7 +177,8 @@ most 36 characters, or `null` to remove it. At most 25 properties per install.
 
 The function validates the batch first. A batch that is not an object, has no
 valid `install_id`, an unknown `v`, no items, more than 500 items or is larger
-than 2 MiB (`octet_length(p_batch::text)`) is refused with
+than 2 MiB (`pg_column_size` of the batch decompressed, see below) is
+refused with
 
 ```sql
 raise exception 'crashlytics: <reason>' using errcode = '22023';
@@ -186,10 +187,18 @@ raise exception 'crashlytics: <reason>' using errcode = '22023';
 The client treats `22023` as permanent: it drops that batch and does not
 retry it.
 
-The size is measured on jsonb's text, which puts a space after every `:` and
-`,`: the client's 900 KiB of compact JSON (section 2.4) is at most about 1.5
-times larger there (one-digit array elements), so 2 MiB never refuses a batch
-the client split correctly.
+The size is that of the jsonb as Postgres holds it, checked before anything
+else reads the batch, the install and the rate limit included. Never its text:
+jsonb keeps numbers as `numeric`, whose text has every digit (`1e131071` is 8
+bytes sent and 131072 bytes printed), so a few KB of request would make the
+database build hundreds of MB. Never a compressed size either (a batch read
+from a table): it is measured decompressed. For the items of section 2.2 the
+jsonb is at most about 1.9 times the client's compact JSON (traces of 32
+metrics of small numbers), so 2 MiB never refuses a batch the client split
+correctly (900 KiB, section 2.4). Validation never prints a number either: an
+item field of the wrong type is refused without turning it into text, and
+numbers anywhere in an item, frame `line` and `column` included, must fit a
+double.
 
 Inside a valid batch each item is validated on its own. An invalid item is
 skipped and reported; the others are stored. Items are inserted with
@@ -207,7 +216,8 @@ stack_trace`, `trace duration_ms`, `user_property limit` for the 26th
 property), or a bare field name for fields every item has (`type`, `id`,
 `session_id`, `at`, `user_id`, `app`, `not an object`). Missing or `null`
 `params`, `attributes`, `metrics`, `keys`, `frames` and `logs` are stored as
-empty; unknown keys in an item are ignored; numbers must fit a double.
+empty; unknown keys in an item are ignored; numbers must fit a double (0, or
+1e-307 to 1e308 either side of 0), frame `line` and `column` too.
 
 Rate limit: at most `max_calls_per_minute` (setting, default 60) calls per
 `install_id` per minute, counted in the install row with a single `update …
@@ -228,7 +238,7 @@ row also gets `received_at = now()`.
 - Items are persisted before any network call (section 4).
 - A flush sends at most 500 items and 900 KiB of compact JSON per call, the
   batch around them included (the client splits); the database allows 2 MiB
-  of jsonb text (section 2.3). One flush runs at a time.
+  of jsonb (section 2.3). One flush runs at a time.
 - Flush triggers: 30 seconds after the first unsent item (`flushInterval`),
   50 unsent items, the app going to `paused`/`hidden`, a fatal Dart crash, and
   `initialize` when the queue is not empty.
