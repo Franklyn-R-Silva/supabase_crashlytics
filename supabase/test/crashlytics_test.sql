@@ -1409,7 +1409,7 @@ $$;
 -- Retention
 -- =============================================================================
 
-\echo '== crashlytics_prune deletes what is older than retention_days, then the issues left with no crash'
+\echo '== crashlytics_prune deletes what is older than retention_days, the installs not seen since, then the issues left with no crash'
 do $$
 declare
   v_old text := test.iso(now() - interval '30 days 1 second');
@@ -1432,10 +1432,17 @@ begin
     test.item('crash', jsonb_build_object('fingerprint', v_a, 'at', v_kept)),
     test.item('crash', jsonb_build_object('fingerprint', v_b, 'at', v_old)),
     test.item('crash', jsonb_build_object('fingerprint', v_b, 'at', v_old))));
+  perform test.ingest(jsonb_build_array(test.item('user_property')), md5('old')::uuid);
+  perform test.ingest(jsonb_build_array(test.item('user_property')), md5('kept')::uuid);
+  update public.crashlytics_installs set last_seen_at = v_old::timestamptz where install_id = md5('old')::uuid;
+  update public.crashlytics_installs set last_seen_at = v_kept::timestamptz where install_id = md5('kept')::uuid;
 
   perform test.act_as('service_role');
   perform public.crashlytics_prune();
   perform test.act_as('postgres');
+  perform test.expect((select array_agg(install_id order by install_id) from public.crashlytics_installs),
+                      (select array_agg(x order by x) from unnest(array[test.install(), md5('kept')::uuid]) x),
+                      'the installs seen in the last 30 days');
   perform test.expect((select string_agg(x, ' ' order by x) from (
                          select 'event:' || occurred_at from public.crashlytics_events union all
                          select 'trace:' || occurred_at from public.crashlytics_traces union all
@@ -1456,11 +1463,18 @@ begin
   update public.crashlytics_settings set retention_days = 31;
   perform public.crashlytics_prune();
   perform test.expect((select count(*) from public.crashlytics_crashes), 2::bigint, 'a longer retention deletes nothing more');
+  perform test.expect((select count(*) from public.crashlytics_installs), 2::bigint, 'nor installs');
   update public.crashlytics_settings set retention_days = 29;
   perform public.crashlytics_prune();
   perform test.expect((select (select count(*) from public.crashlytics_events) + (select count(*) from public.crashlytics_traces)
                             + (select count(*) from public.crashlytics_sessions) + (select count(*) from public.crashlytics_crashes)
                             + (select count(*) from public.crashlytics_issues)), 0::bigint, 'a shorter one deletes the rest');
+  perform test.expect((select array_agg(install_id) from public.crashlytics_installs), array[test.install()],
+                      'but the install seen today');
+  -- Seen again: a new install, with no properties.
+  perform test.ingest(jsonb_build_array(test.item('event')), md5('old')::uuid);
+  perform test.expect((select row(first_seen_at, properties)::text from public.crashlytics_installs
+                        where install_id = md5('old')::uuid), row(now(), '{}'::jsonb)::text, 'an install pruned, then back');
 end
 $$;
 

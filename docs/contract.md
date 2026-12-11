@@ -281,7 +281,7 @@ Other functions (all `set search_path = ''`):
 | `crashlytics_dash_*(…)` | authenticated, admins only (others get `42501`) | the dashboard's reads and issue status changes (defined in the dashboard section of the SQL file, section 9) |
 | `crashlytics_unsymbolicated(p_build_id text default null, p_limit int default 100)` | service_role | crashes with `obfuscated = true` and no `symbolicated_stack_trace` |
 | `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text)` | service_role | stores the readable trace and moves the crash to the issue of the new fingerprint (created if needed); the old issue's count drops and an issue left with no crashes is deleted |
-| `crashlytics_prune()` | service_role (and pg_cron) | deletes events, traces, sessions and crashes older than `retention_days`, then issues with no crashes left |
+| `crashlytics_prune()` | service_role (and pg_cron) | deletes the installs not seen for `retention_days` (with their user properties; one that calls again starts over as new), events, traces, sessions (by `started_at`) and crashes older than that, then issues with no crashes left |
 
 `supabase/crashlytics.sql` is re-runnable: running it twice changes nothing
 that is already right.

@@ -842,9 +842,10 @@ $$;
 -- Retention
 -- =============================================================================
 
--- Deletes the events, traces, sessions (by when they started) and crashes
--- older than retention_days, then the issues left with no crash. An issue
--- keeps its first and last seen: they say when, not how many.
+-- Deletes the installs not seen for retention_days (their user properties
+-- with them), and the events, traces, sessions (by when they started) and
+-- crashes older than that, then the issues left with no crash. An issue keeps
+-- its first and last seen: they say when, not how many.
 create or replace function public.crashlytics_prune()
 returns void
 language plpgsql
@@ -856,6 +857,9 @@ declare
   v_issues bigint[];
   v_counts bigint[];
 begin
+  -- crashlytics_installs_last_seen_at_idx. An install that calls again is
+  -- inserted again, as new.
+  delete from public.crashlytics_installs i where i.last_seen_at < v_cutoff;
   delete from public.crashlytics_events e where e.occurred_at < v_cutoff;
   delete from public.crashlytics_traces t where t.occurred_at < v_cutoff;
   delete from public.crashlytics_sessions s where s.started_at < v_cutoff;
