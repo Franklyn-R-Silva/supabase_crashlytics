@@ -1,0 +1,209 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import 'analytics.dart';
+import 'backend.dart';
+import 'crashes.dart';
+import 'filter.dart';
+import 'overview.dart';
+import 'performance.dart';
+
+/// The pages, with the range and filters they share.
+class Shell extends StatefulWidget {
+  /// The pages of [backend].
+  const Shell({super.key, required this.backend, required this.onDisconnect});
+
+  /// The project.
+  final Backend backend;
+
+  /// Connects to another project.
+  final VoidCallback onDisconnect;
+
+  @override
+  State<Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<Shell> {
+  var _page = 0;
+  var _filter = DashFilter.lastDays(7);
+
+  static const _pages = [
+    (Icons.dashboard_outlined, 'Overview'),
+    (Icons.bug_report_outlined, 'Crashes'),
+    (Icons.insights_outlined, 'Analytics'),
+    (Icons.speed_outlined, 'Performance'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final backend = widget.backend;
+    final page = switch (_page) {
+      0 => OverviewPage(backend: backend, filter: _filter),
+      1 => CrashesPage(backend: backend, filter: _filter),
+      2 => AnalyticsPage(backend: backend, filter: _filter),
+      _ => PerformancePage(backend: backend, filter: _filter),
+    };
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_pages[_page].$2),
+        actions: [
+          if (backend.userEmail != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Center(child: Text(backend.userEmail!)),
+            ),
+          IconButton(
+            tooltip: 'Sign out',
+            icon: const Icon(Icons.logout),
+            onPressed: backend.signOut,
+          ),
+          IconButton(
+            tooltip: 'Use another project',
+            icon: const Icon(Icons.swap_horiz),
+            onPressed: widget.onDisconnect,
+          ),
+        ],
+      ),
+      body: Row(
+        children: [
+          NavigationRail(
+            selectedIndex: _page,
+            labelType: NavigationRailLabelType.all,
+            onDestinationSelected: (i) => setState(() => _page = i),
+            destinations: [
+              for (final (icon, label) in _pages)
+                NavigationRailDestination(icon: Icon(icon), label: Text(label)),
+            ],
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(
+            child: Column(
+              children: [
+                FilterBar(
+                  filter: _filter,
+                  onChanged: (f) => setState(() => _filter = f),
+                ),
+                const Divider(height: 1),
+                Expanded(child: page),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The range, platform and app version every page reads with.
+class FilterBar extends StatefulWidget {
+  /// Shows [filter]; [onChanged] gets the new one.
+  const FilterBar({super.key, required this.filter, required this.onChanged});
+
+  /// The current filter.
+  final DashFilter filter;
+
+  /// A new filter was picked.
+  final ValueChanged<DashFilter> onChanged;
+
+  @override
+  State<FilterBar> createState() => _FilterBarState();
+}
+
+class _FilterBarState extends State<FilterBar> {
+  late final _version = TextEditingController(text: widget.filter.appVersion);
+
+  @override
+  void dispose() {
+    _version.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickRange() async {
+    final today = DateTime.now();
+    final picked = await showDateRangePicker(
+      context: context,
+      // The database refuses ranges longer than this.
+      firstDate: today.subtract(const Duration(days: DashFilter.maxDays - 1)),
+      lastDate: today,
+    );
+    if (picked == null) return;
+    final (s, e) = (picked.start, picked.end);
+    String day(DateTime d) => d.toIso8601String().substring(0, 10);
+    widget.onChanged(
+      widget.filter.withRange(
+        DateTime.utc(s.year, s.month, s.day),
+        DateTime.utc(e.year, e.month, e.day + 1),
+        '${day(s)} – ${day(e)}',
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filter = widget.filter;
+    final presets = {
+      for (final days in DashFilter.presets)
+        DashFilter.lastDays(days).label: days,
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Wrap(
+        spacing: 16,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          DropdownButton<String>(
+            value: filter.label,
+            items: [
+              for (final label in {...presets.keys, filter.label})
+                DropdownMenuItem(value: label, child: Text(label)),
+              const DropdownMenuItem(value: '', child: Text('Custom range…')),
+            ],
+            onChanged: (label) {
+              final days = presets[label];
+              if (days != null) {
+                final range = DashFilter.lastDays(days);
+                widget.onChanged(
+                  filter.withRange(range.from, range.to, range.label),
+                );
+              } else if (label == '') {
+                _pickRange();
+              }
+            },
+          ),
+          DropdownButton<String?>(
+            value: filter.platform,
+            items: [
+              const DropdownMenuItem(child: Text('All platforms')),
+              for (final p in DashFilter.platforms)
+                DropdownMenuItem(value: p, child: Text(p)),
+            ],
+            onChanged: (p) =>
+                widget.onChanged(filter.withFilters(p, filter.appVersion)),
+          ),
+          SizedBox(
+            width: 180,
+            child: TextField(
+              controller: _version,
+              decoration: const InputDecoration(
+                labelText: 'App version',
+                hintText: 'All versions',
+                isDense: true,
+              ),
+              onSubmitted: (v) => widget.onChanged(
+                filter.withFilters(
+                  filter.platform,
+                  v.trim().isEmpty ? null : v.trim(),
+                ),
+              ),
+            ),
+          ),
+          Text(
+            'Days in UTC · long ranges are slower on big projects',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+}
