@@ -415,6 +415,11 @@ void sbc_refresh_images(void);                // re-snapshots loaded modules
   hundred dyld images) with paths of up to 511 bytes; the metadata buffer holds
   at least 256 KiB, which fits the largest payload the limits of section 2.2
   allow, and is never cut in the middle of a JSON value.
+- On Apple platforms a thread's alternate stack is its own, so `sbc_install`
+  also calls `sbc_apple_install_thread_altstacks()` (`src/sbc_apple.h`): a
+  libpthread introspection hook gives every thread that starts afterwards a
+  64 KiB alternate stack, freed when the thread exits. Threads already running
+  at `initialize` (the Flutter engine's) keep what they have.
 
 ## 6. Fingerprint
 

@@ -122,11 +122,45 @@ static void test_snapshot(const char *argv0) {
   CHECK(sbc_images_snapshot(images, 0) == 0);
 }
 
+static int earlier_hook_starts = 0;
+
+static void earlier_hook(unsigned int event, pthread_t thread, void *addr,
+                         size_t size) {
+  (void)thread;
+  (void)addr;
+  (void)size;
+  if (event == PTHREAD_INTROSPECTION_THREAD_START) earlier_hook_starts++;
+}
+
+static void *check_altstack(void *unused) {
+  stack_t current;
+  (void)unused;
+  CHECK(sigaltstack(NULL, &current) == 0);
+  CHECK((current.ss_flags & SS_DISABLE) == 0);
+  CHECK(current.ss_size == SBC_THREAD_ALTSTACK_SIZE);
+  CHECK(current.ss_sp != NULL &&
+        pthread_getspecific(sbc_altstack_key) == current.ss_sp);
+  return NULL;
+}
+
+static void test_thread_altstacks(void) {
+  pthread_t thread;
+
+  (void)pthread_introspection_hook_install(earlier_hook);
+  sbc_apple_install_thread_altstacks();
+  /* A second install that chained to itself would recurse at thread start. */
+  sbc_apple_install_thread_altstacks();
+  CHECK(pthread_create(&thread, NULL, check_altstack, NULL) == 0);
+  CHECK(pthread_join(thread, NULL) == 0);
+  CHECK(earlier_hook_starts >= 1);
+}
+
 int main(int argc, char **argv) {
   (void)argc;
   test_macho_read();
   test_json_escape();
   test_snapshot(argv[0]);
+  test_thread_altstacks();
   if (failures == 0) printf("sbc_images_apple: all tests passed\n");
   return failures == 0 ? 0 : 1;
 }
