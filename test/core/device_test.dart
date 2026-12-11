@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:supabase_crashlytics/src/core/device.dart';
+import 'package:supabase_crashlytics/src/core/version_json.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -32,6 +33,40 @@ void main() {
       'build': '41',
       'package': 'com.example.shop',
     });
+  });
+
+  test('version.json without build_number keeps the version and package', () {
+    expect(
+      parseVersionJson(
+        '{"app_name":"shop","version":"1.2.0","package_name":"shop"}',
+      ),
+      ('1.2.0', 'unknown', 'shop'),
+    );
+    expect(parseVersionJson('{"app_name":"shop","package_name":"shop"}'), (
+      'unknown',
+      'unknown',
+      'shop',
+    ));
+    expect(parseVersionJson('{"version":2,"build_number":null}'), (
+      'unknown',
+      'unknown',
+      'unknown',
+    ));
+  });
+
+  test('version.json with every key gives the three values', () {
+    expect(
+      parseVersionJson(
+        '{"app_name":"shop","version":"1.2.0","build_number":"7",'
+        '"package_name":"shop"}',
+      ),
+      ('1.2.0', '7', 'shop'),
+    );
+  });
+
+  test('an unreadable version.json throws, for AppInfo.load to catch', () {
+    expect(() => parseVersionJson('<html>'), throwsFormatException);
+    expect(() => parseVersionJson('["1.2.0"]'), throwsA(isA<TypeError>()));
   });
 
   test('DeviceInfo.fromDart has the platform, OS version and locale', () {
