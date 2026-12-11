@@ -1,12 +1,14 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_crashlytics_dashboard/main.dart';
 import 'package:supabase_crashlytics_dashboard/src/backend.dart';
 import 'package:supabase_crashlytics_dashboard/src/filter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
-    show AuthException, PostgrestException;
+    show AuthException, OAuthProvider, PostgrestException;
 
 import 'fake_backend.dart';
 import 'support.dart';
@@ -88,6 +90,38 @@ void main() {
       await start(tester);
       expect(connected.single.url, 'https://abc.supabase.co');
       expect(find.text('E-mail me a sign-in link'), findsOneWidget);
+      expect(find.textContaining('Continue with'), findsNothing);
+    });
+
+    testWidgets('a link to the Supabase dashboard is not a project URL', (
+      tester,
+    ) async {
+      await start(tester);
+      final url = find.widgetWithText(TextFormField, 'Project URL');
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Anon or publishable key'),
+        'anon-key',
+      );
+      await tester.enterText(
+        url,
+        'https://supabase.com/dashboard/org/yqsryvwytbsuuarccohc',
+      );
+      await tester.tap(find.text('Connect'));
+      await tester.pump();
+      expect(
+        find.textContaining('That is the Supabase dashboard'),
+        findsOneWidget,
+      );
+      expect(connected, isEmpty);
+
+      // A link to a project names it: that is enough for its URL.
+      await tester.enterText(
+        url,
+        'https://supabase.com/dashboard/project/abcdefghij/settings/api',
+      );
+      await tester.tap(find.text('Connect'));
+      await tester.pumpAndSettle();
+      expect(connected.single.url, 'https://abcdefghij.supabase.co');
     });
 
     testWidgets('shows why a connection failed, and keeps nothing', (
@@ -159,6 +193,23 @@ void main() {
         find.text('Check alice@example.com for a sign-in link.'),
         findsOneWidget,
       );
+    });
+
+    testWidgets('without an e-mail, says so', (tester) async {
+      await start(tester);
+      await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+      await tester.pump();
+      expect(find.text('Enter your e-mail first.'), findsOneWidget);
+      expect(backend.magicLinks, isEmpty);
+    });
+
+    testWidgets('offers only the providers the project has on', (tester) async {
+      backend.oauthProviders = [OAuthProvider.github];
+      await start(tester);
+      expect(find.text('Continue with Google'), findsNothing);
+      await tester.tap(find.text('Continue with GitHub'));
+      await tester.pumpAndSettle();
+      expect(backend.oauthSignIns, [OAuthProvider.github]);
     });
 
     testWidgets('a link that failed says why', (tester) async {
@@ -282,6 +333,59 @@ void main() {
     expect(week.from, DateTime.utc(2026, 2, 25));
     expect(week.to, DateTime.utc(2026, 3, 4));
     expect(DashFilter.lastDays(1).label, 'Today');
+  });
+
+  group('reading the auth settings', () {
+    const connection = Connection('https://abc.supabase.co', 'anon-key');
+
+    test('lists Google and GitHub when they are on, sending the key', () async {
+      late http.Request sent;
+      final providers = await readOAuthProviders(
+        connection,
+        client: MockClient((r) async {
+          sent = r;
+          return http.Response(
+            '{"external": {"google": false, "github": true, "apple": true}}',
+            200,
+          );
+        }),
+      );
+      expect(providers, [OAuthProvider.github]);
+      expect(sent.url.toString(), 'https://abc.supabase.co/auth/v1/settings');
+      expect(sent.headers['apikey'], 'anon-key');
+    });
+
+    test(
+      'says what to fix when no project answers or the key is refused',
+      () async {
+        Future<String> failure(MockClientHandler answer) async {
+          try {
+            await readOAuthProviders(connection, client: MockClient(answer));
+          } on ConnectionFailed catch (e) {
+            return e.message;
+          }
+          fail('connected');
+        }
+
+        const noProject = 'No Supabase project answered';
+        expect(
+          await failure((_) async => throw http.ClientException('fetch')),
+          startsWith(noProject),
+        );
+        expect(
+          await failure((_) async => http.Response('<html></html>', 200)),
+          startsWith(noProject),
+        );
+        expect(
+          await failure((_) async => http.Response('{}', 404)),
+          startsWith(noProject),
+        );
+        expect(
+          await failure((_) async => http.Response('{}', 401)),
+          startsWith('The project refused the key'),
+        );
+      },
+    );
   });
 
   test('database and auth errors show their message', () {

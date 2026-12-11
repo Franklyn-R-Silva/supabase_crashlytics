@@ -1,46 +1,52 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-  <!--
-    If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
-
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
-  -->
+  <!-- Replaced by the value of `flutter build web --base-href`. -->
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="The supabase_crashlytics dashboard.">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Crash reports, analytics and performance of a Flutter app, from its Supabase project.">
+  <!-- The surface colors of the app's light and dark themes (lib/src/brand.dart). -->
+  <meta name="theme-color" content="#f6fbf4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1511" media="(prefers-color-scheme: dark)">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="supabase_crashlytics_dashboard">
+  <meta name="apple-mobile-web-app-title" content="crashlytics">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
-  <!-- Favicon -->
-  <link rel="icon" type="image/png" href="favicon.png"/>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon.png">
 
-  <title>supabase_crashlytics_dashboard</title>
+  <title>supabase_crashlytics</title>
   <link rel="manifest" href="manifest.json">
+
+  <style>
+    html, body { margin: 0; height: 100%; background: #f6fbf4; }
+    @media (prefers-color-scheme: dark) {
+      html, body { background: #0f1511; }
+    }
+    /* Until the app runs: flutter_bootstrap.js removes it. */
+    #splash {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+    }
+    #splash img { width: 56px; height: 56px; animation: pulse 1.4s ease-in-out infinite alternate; }
+    @keyframes pulse { from { opacity: 1; } to { opacity: .45; } }
+    @media (prefers-reduced-motion: reduce) {
+      #splash img { animation: none; }
+    }
+  </style>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
-
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
+  <div id="splash" role="progressbar" aria-label="Loading the dashboard">
+    <img src="favicon.svg" alt="">
+  </div>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

@@ -1,14 +1,18 @@
 {
-    "name": "supabase_crashlytics_dashboard",
-    "short_name": "supabase_crashlytics_dashboard",
+    "name": "supabase_crashlytics",
+    "short_name": "crashlytics",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "The supabase_crashlytics dashboard.",
-    "orientation": "portrait-primary",
+    "background_color": "#0F1511",
+    "theme_color": "#0F1511",
+    "description": "Crash reports, analytics and performance of a Flutter app, from its Supabase project.",
     "prefer_related_applications": false,
     "icons": [
+        {
+            "src": "favicon.svg",
+            "sizes": "any",
+            "type": "image/svg+xml"
+        },
         {
             "src": "icons/Icon-192.png",
             "sizes": "192x192",

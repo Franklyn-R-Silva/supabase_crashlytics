@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'analytics.dart';
 import 'backend.dart';
+import 'brand.dart';
 import 'crashes.dart';
 import 'filter.dart';
 import 'overview.dart';
@@ -45,6 +46,7 @@ class _ShellState extends State<Shell> {
     };
     return Scaffold(
       appBar: AppBar(
+        leading: const Padding(padding: EdgeInsets.all(12), child: BrandMark()),
         title: Text(_pages[_page].$2),
         actions: [
           if (backend.userEmail != null)
@@ -185,10 +187,12 @@ class _FilterBarState extends State<FilterBar> {
             width: 180,
             child: TextField(
               controller: _version,
+              // Underlined like the dropdowns beside it.
               decoration: const InputDecoration(
                 labelText: 'App version',
                 hintText: 'All versions',
                 isDense: true,
+                border: UnderlineInputBorder(),
               ),
               onSubmitted: (v) => widget.onChanged(
                 filter.withFilters(

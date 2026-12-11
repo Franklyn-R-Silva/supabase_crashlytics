@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'backend.dart';
+import 'brand.dart';
 import 'filter.dart';
 import 'widgets.dart';
 
@@ -444,7 +445,7 @@ class _CrashDetailState extends State<CrashDetail> {
     final keys = (c['keys'] as Map<String, dynamic>?) ?? const {};
     final logs = ((c['logs'] as List<dynamic>?) ?? const [])
         .cast<Map<String, dynamic>>();
-    const mono = TextStyle(fontFamily: 'monospace', fontSize: 12);
+    const mono = TextStyle(fontFamily: monoFont, fontSize: 12);
     return Section(
       title: 'Crash at ${formatTime(c['occurred_at'])}',
       child: Column(
