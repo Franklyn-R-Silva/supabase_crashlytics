@@ -97,10 +97,10 @@ class SupabaseCrashlyticsObserver extends NavigatorObserver {
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
       _uncover(route, previousRoute);
 
-  // Only a screen that leaves uncovers another: a dialog closing leaves the
-  // screen under it where it was.
+  // Any route leaving can uncover a screen: a dialog closed after a page
+  // opened from it went away. _show skips the screen already on top.
   void _uncover(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (previousRoute != null && routeFilter(route)) _show(previousRoute);
+    if (previousRoute != null) _show(previousRoute);
   }
 
   // isCurrent skips routes added or replaced under the top one; _shown skips

@@ -94,13 +94,15 @@ class AnalyticsModule extends CrashlyticsModule {
         'screen_class': ?screenClass,
       }, automatic: true);
 
-  /// The navigator observer's screen view: like [logScreenView], but an
-  /// event the default parameters make invalid is dropped, never thrown.
+  /// The navigator observer's screen view: like [logScreenView], but it
+  /// never fails. An invalid event or a queue that cannot be stored is
+  /// printed: the observer cannot await it, and an uncaught error there
+  /// would be recorded as a crash on every navigation.
   Future<void> observedScreenView(String screenName, String screenClass) =>
       _logAutomatic('screen_view', {
         'screen_name': screenName,
         'screen_class': screenClass,
-      });
+      }).catchError(_printError);
 
   /// `setUserProperty`: records the property [name] with [value], or its
   /// removal when [value] is null.

@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:supabase_crashlytics/src/analytics/analytics_module.dart';
 import 'package:supabase_crashlytics/src/core/core.dart';
 import 'package:supabase_crashlytics/src/core/module.dart';
@@ -239,6 +240,13 @@ void main() {
 
     // The dialog is not a screen, so /a stays the last one recorded.
     expect(views, ['/ $page', '/a $page']);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+
+    // Closing the dialog uncovers /.
+    expect(views, ['/ $page', '/a $page', '/ $page']);
+    expect(routes, ['/', '/a', '/']);
   });
 
   testWidgets('routeFilter decides what a screen is', (tester) async {
@@ -359,7 +367,12 @@ void main() {
   group('SupabaseCrashlyticsObserver()', () {
     late FakeIngest ingest;
 
-    setUp(() => SharedPreferences.setMockInitialValues({}));
+    late FailingStore store;
+
+    setUp(() {
+      SharedPreferences.resetStatic();
+      SharedPreferencesStorePlatform.instance = store = FailingStore();
+    });
 
     // Started and disposed in the test's fake time, which runs its timers.
     Future<CrashlyticsCore> startCore(
@@ -425,6 +438,26 @@ void main() {
       await disposeCore(tester, core);
     });
 
+    testWidgets('a screen view that cannot be stored is only printed', (
+      tester,
+    ) async {
+      final core = await startCore(tester, [AnalyticsModule()]);
+      final printed = <String>[];
+      final print = debugPrint;
+      debugPrint = (message, {wrapWidth}) => printed.add(message ?? '');
+      try {
+        store.failing = true;
+        await pumpApp(tester, navigatorObserver: SupabaseCrashlyticsObserver());
+      } finally {
+        debugPrint = print;
+        store.failing = false;
+      }
+
+      expect(tester.takeException(), isNull);
+      expect(printed.single, contains('storage is full'));
+      await disposeCore(tester, core);
+    });
+
     testWidgets('only sets the route without the analytics module', (
       tester,
     ) async {
@@ -437,4 +470,17 @@ void main() {
       await disposeCore(tester, core);
     });
   });
+}
+
+/// Storage that throws on writes while [failing], as a full `localStorage`
+/// does on the web.
+class FailingStore extends InMemorySharedPreferencesStore {
+  FailingStore() : super.empty();
+
+  bool failing = false;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) => failing
+      ? Future.error(StateError('storage is full'))
+      : super.setValue(valueType, key, value);
 }
