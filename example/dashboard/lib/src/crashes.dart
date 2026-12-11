@@ -84,7 +84,7 @@ class _CrashesPageState extends State<CrashesPage> {
         builder: (context, d, reload) {
           final issues = (d['issues'] as List<dynamic>)
               .cast<Map<String, dynamic>>();
-          if (issues.isEmpty) {
+          if (issues.isEmpty && _offset == 0) {
             return const EmptyState('No crashes in this range.');
           }
           return Column(
@@ -292,7 +292,9 @@ class _IssuePageState extends State<IssuePage> {
             builder: (context, d, _) {
               final crashes = (d['crashes'] as List<dynamic>)
                   .cast<Map<String, dynamic>>();
-              if (crashes.isEmpty) return const EmptyState('None.');
+              if (crashes.isEmpty && _offset == 0) {
+                return const EmptyState('None.');
+              }
               return Column(
                 children: [
                   for (final c in crashes)

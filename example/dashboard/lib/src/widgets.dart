@@ -222,7 +222,9 @@ class Stats extends StatelessWidget {
 }
 
 /// Previous and next buttons for a list of [total] rows shown [limit] at a
-/// time from [offset]; nothing when it all fits.
+/// time from [offset]; nothing when it all fits. A page past the end goes
+/// back to the last page that has rows, so lists show it even when the page
+/// came back empty, and say they are empty only on the first page.
 class Pager extends StatelessWidget {
   /// Pages through [total] rows.
   const Pager({
@@ -247,6 +249,14 @@ class Pager extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (offset > 0 && offset >= total) {
+      // Rows left the list while a later page was open (an issue closed
+      // under the Open filter, a prune).
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) onChanged(math.max(0, total - 1) ~/ limit * limit);
+      });
+      return const Loading();
+    }
     if (offset == 0 && total <= limit) return const SizedBox.shrink();
     return Row(
       mainAxisAlignment: MainAxisAlignment.end,

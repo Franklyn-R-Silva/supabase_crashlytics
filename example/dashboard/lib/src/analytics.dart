@@ -65,7 +65,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
               ),
               Section(
                 title: 'Events by name',
-                child: names.isEmpty
+                child: names.isEmpty && _offset == 0
                     ? const EmptyState(
                         'No events in this range. Apps log them with '
                         'SupabaseAnalytics.instance.logEvent.',
