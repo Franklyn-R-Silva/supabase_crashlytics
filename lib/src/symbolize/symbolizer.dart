@@ -371,7 +371,10 @@ class Symbolizer {
       appPackage: appPackage,
     );
     return Symbolicated(
-      stackTrace: _cutBytes(trace, _maxTrace),
+      // U+FFFD for U+0000 before the cut, so the cut counts its 3 bytes:
+      // this goes to the database through the command's own client, not the
+      // uploader, and Postgres text refuses U+0000.
+      stackTrace: _cutBytes(trace.replaceAll('\u0000', '\ufffd'), _maxTrace),
       frames: [
         for (final frame in markInAppFrames(
           kept,

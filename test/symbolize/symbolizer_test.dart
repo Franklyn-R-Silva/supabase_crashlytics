@@ -360,6 +360,19 @@ void main() {
         expect(long, startsWith(outcome.stackTrace));
       },
     );
+
+    test('counts U+0000 as the 3 bytes of the U+FFFD it is sent as', () async {
+      const limit = 128 * 1024;
+      final head = fixture('retrace.txt').readAsStringSync();
+      // U+0000 as the last byte that fits when it counts 1.
+      final long = '$head${'a' * (limit - 1 - head.length)}\u0000${'b' * 10}';
+      run.answers['retrace'] = (_) => result(long);
+      final outcome =
+          await symbolizer(mapping: mapping).symbolize(crash) as Symbolicated;
+      expect(outcome.stackTrace, isNot(contains('\u0000')));
+      expect(utf8.encode(outcome.stackTrace).length, limit - 1);
+      expect(outcome.stackTrace, endsWith('a'));
+    });
   });
 
   group('Android native', () {
