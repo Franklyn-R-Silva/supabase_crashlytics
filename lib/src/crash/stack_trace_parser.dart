@@ -39,10 +39,28 @@ const maxLineLength = 4096;
 /// can, the JavaScript traces of web builds (Chrome and Firefox styles). A
 /// line it does not recognize becomes a frame with only `symbol`. Never
 /// throws.
-ParsedStackTrace parseStackTrace(Object stackTrace) {
-  final lines = [
-    for (final line in LineSplitter.split('$stackTrace')) line.trim(),
-  ];
+ParsedStackTrace parseStackTrace(Object stackTrace) =>
+    _parse(LineSplitter.split('$stackTrace').toList());
+
+/// The text of [stackTrace] without its first [count] frames, as
+/// [parseStackTrace] counts them. The lines that are not frames (the header
+/// of the non-symbolic format, the message line of a JavaScript error, async
+/// gaps) stay, so the rest parses as before. Never throws.
+String withoutTopFrames(Object stackTrace, int count) {
+  final lines = LineSplitter.split('$stackTrace').toList();
+  final frameLines = <int>[];
+  _parse(lines, frameLines);
+  final dropped = frameLines.take(count).toSet();
+  return [
+    for (final (index, line) in lines.indexed)
+      if (!dropped.contains(index)) line,
+  ].join('\n');
+}
+
+// Parses [rawLines]; [frameLines], when given, gets the index of the line
+// of each frame.
+ParsedStackTrace _parse(List<String> rawLines, [List<int>? frameLines]) {
+  final lines = [for (final line in rawLines) line.trim()];
   // A JavaScript error's trace starts with its message, which is not a frame.
   final javaScript = lines.any(
     (line) => line.length <= maxLineLength && _chromeFrame.hasMatch(line),
@@ -52,10 +70,11 @@ ParsedStackTrace parseStackTrace(Object stackTrace) {
   String? buildId;
   BigInt? dsoBase;
   var obfuscated = false;
-  for (final line in lines) {
+  for (final (index, line) in lines.indexed) {
     if (line.isEmpty || _gap.hasMatch(line) || _headerLine.hasMatch(line)) {
       continue;
     }
+    final before = frames.length;
     RegExpMatch? match;
     if (line.length > maxLineLength) {
       frames.add(CrashFrame(symbol: line));
@@ -97,6 +116,7 @@ ParsedStackTrace parseStackTrace(Object stackTrace) {
     } else if (!(javaScript && frames.isEmpty)) {
       frames.add(CrashFrame(symbol: line));
     }
+    if (frames.length > before) frameLines?.add(index);
   }
   return ParsedStackTrace(
     frames: frames,

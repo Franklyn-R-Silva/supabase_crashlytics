@@ -336,6 +336,45 @@ void main() {
     });
   });
 
+  group('withoutTopFrames', () {
+    test('drops the first frames of a VM trace', () {
+      final text = withoutTopFrames(fixture('vm_async_v1.txt'), 2);
+      expect(parseStackTrace(text).frames.map((frame) => frame.symbol), [
+        'CheckoutService.loadCart',
+        'CheckoutService.checkout',
+        'main',
+      ]);
+    });
+
+    test('keeps the header of a non-symbolic trace', () {
+      final text = withoutTopFrames(
+        fixture('non_symbolic_android_arm64.txt'),
+        3,
+      );
+      final parsed = parseStackTrace(text);
+      expect(parsed.buildId, '7d8a1f3c9b2e44c1a06f5e3b2d9c8a71');
+      expect(parsed.frames.first.offset, '0x31ef58');
+      expect(parsed.frames, hasLength(3));
+    });
+
+    test('keeps the message line of a JavaScript trace', () {
+      final text = withoutTopFrames(fixture('web_dart2js_v8.txt'), 1);
+      expect(text, startsWith('Bad state: No element'));
+      expect(
+        parseStackTrace(text).frames.first.symbol,
+        'JavaScriptObject.get\$first',
+      );
+    });
+
+    test('dropping more frames than there are leaves none', () {
+      expect(
+        parseStackTrace(withoutTopFrames(fixture('vm_sync_v1.txt'), 99)).frames,
+        isEmpty,
+      );
+      expect(withoutTopFrames('', 3), '');
+    });
+  });
+
   group('robustness', () {
     test('an unknown line is kept as a frame with only symbol', () {
       final parsed = parseStackTrace(

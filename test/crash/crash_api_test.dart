@@ -16,6 +16,18 @@ final cartStack = StackTrace.fromString(
   '#1      CartPage.build (package:shop/cart.dart:12:36)\n',
 );
 
+// App code that records without a stack.
+Future<void> checkout(SupabaseCrashlytics crashlytics) =>
+    crashlytics.recordError(StateError('checkout'), null);
+
+Future<void> renderCart(SupabaseCrashlytics crashlytics) => crashlytics
+    .recordFlutterError(FlutterErrorDetails(exception: StateError('render')));
+
+Future<void> renderCartFatal(SupabaseCrashlytics crashlytics) =>
+    crashlytics.recordFlutterFatalError(
+      FlutterErrorDetails(exception: StateError('render')),
+    );
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late FakeCrashlyticsBackend backend;
@@ -90,6 +102,33 @@ void main() {
       containsPair('message', 'tapped checkout'),
     );
     expect(presented, hasLength(2));
+  });
+
+  test('without a stack, the first frame is the code that called the '
+      'package', () async {
+    final crashlytics = await initialize();
+    final present = FlutterError.presentError;
+    FlutterError.presentError = (_) {};
+    addTearDown(() => FlutterError.presentError = present);
+    await checkout(crashlytics);
+    await renderCart(crashlytics);
+    await renderCartFatal(crashlytics);
+    await backend.flush();
+
+    final crashes = backend.itemsOfType('crash');
+    expect(
+      [
+        for (final crash in crashes)
+          ((crash['frames']! as List).first as Map)['symbol'],
+      ],
+      ['checkout', 'renderCart', 'renderCartFatal'],
+    );
+    for (final crash in crashes) {
+      expect(
+        crash['stack_trace'],
+        isNot(contains('package:supabase_crashlytics/')),
+      );
+    }
   });
 
   test('setUserIdentifier and setCustomKey check their arguments', () async {

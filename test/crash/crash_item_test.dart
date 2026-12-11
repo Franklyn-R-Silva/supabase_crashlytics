@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_crashlytics/src/core/uploader.dart';
 import 'package:supabase_crashlytics/src/crash/crash_item.dart';
 
 void main() {
@@ -18,6 +19,45 @@ void main() {
       final cut = cutUtf8('a${'😀' * 2000}', 4096);
       expect(utf8.encode(cut), hasLength(4093));
       expect(cut.runes.last, 0x1f600);
+    });
+  });
+
+  group('U+0000 and lone surrogates, sent as U+FFFD', () {
+    // An exception that quotes a binary response body.
+    final binary = 'Unexpected response: ${'\u0000\u0001PNG' * 40000}';
+
+    int sentBytes(Map<String, Object?> item, String field) {
+      final sent = sanitizeJson(item)! as Map<String, Object?>;
+      return utf8.encode(sent[field]! as String).length;
+    }
+
+    test('count as its 3 bytes, so a cut field fits once sent', () {
+      final item = crashFields(
+        kind: 'dart',
+        fatal: false,
+        exceptionType: 'Exception',
+        message: binary,
+        reason: binary,
+        stackTrace: binary,
+      );
+      expect(sentBytes(item, 'message'), lessThanOrEqualTo(4096));
+      expect(sentBytes(item, 'reason'), lessThanOrEqualTo(4096));
+      expect(sentBytes(item, 'stack_trace'), lessThanOrEqualTo(131072));
+    });
+
+    test('a lone surrogate counts as 3 bytes too', () {
+      final item = crashFields(
+        kind: 'dart',
+        fatal: false,
+        exceptionType: 'E',
+        message: '\ud800' * 3000,
+      );
+      expect(sentBytes(item, 'message'), 4095);
+    });
+
+    test('cutUtf8 counts them as 3 bytes', () {
+      expect(cutUtf8('\u0000' * 10, 7), '\u0000\u0000');
+      expect(cutUtf8('a\u0000b' * 10, 9), 'a\u0000ba\u0000');
     });
   });
 
