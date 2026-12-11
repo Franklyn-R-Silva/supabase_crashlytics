@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 
+import 'app_info_io.dart'
+    if (dart.library.js_interop) 'app_info_web.dart'
+    as app;
 import 'os_version_io.dart'
     if (dart.library.js_interop) 'os_version_web.dart'
     as os;
@@ -17,16 +19,12 @@ class AppInfo {
     required this.package,
   });
 
-  /// What `package_info_plus` reports, or `unknown` for each field when it
-  /// cannot be read.
+  /// What `package_info_plus` reports (on the web, the `version.json` it
+  /// reads), or `unknown` for each field when it cannot be read.
   static Future<AppInfo> load() async {
     try {
-      final info = await PackageInfo.fromPlatform();
-      return AppInfo(
-        version: info.version,
-        build: info.buildNumber,
-        package: info.packageName,
-      );
+      final (version, build, package) = await app.readAppInfo();
+      return AppInfo(version: version, build: build, package: package);
     } catch (error) {
       debugPrint('supabase_crashlytics: no package info: $error');
       return const AppInfo(
