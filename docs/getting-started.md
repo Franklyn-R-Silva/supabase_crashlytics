@@ -197,7 +197,9 @@ final router = GoRouter(
 
 go_router names each page after its route's `name`, or else its `path`
 pattern (`/items/:id`), so screens do not split by id. A `ShellRoute` has a
-navigator of its own: give it its own `observers: [SupabaseCrashlyticsObserver()]`.
+navigator of its own, which this observer does not see: give it
+`observers: [SupabaseCrashlyticsObserver()]` too if its pages are screens,
+and read [nested navigators](analytics.md#screen-views).
 
 A route without a name is not recorded. `Navigator.push(MaterialPageRoute(...))`
 has none unless you give it `settings: const RouteSettings(name: '/cart')`.

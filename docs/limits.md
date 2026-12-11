@@ -63,6 +63,7 @@ which jsonb cannot hold.
 | `event` | `name` matches `^[A-Za-z][A-Za-z0-9_]{0,39}$` (1 to 40 characters) | Server and client | Rejected: `event name`; refused by `logEvent` |
 | `event` | `first_open`, `session_start`, `screen_view`, `app_update` are logged by the package only | Client | Refused by `logEvent`; the server accepts them |
 | `event` | `params`: at most 25 keys (default parameters included) matching the name pattern; values strings of at most 100 characters, numbers or booleans; no `null`, objects or lists | Server and client | Rejected: `event params`; refused by `logEvent` |
+| `event` | Default parameters (`setDefaultEventParameters`): at most 23, so that an automatic event, which adds up to 2, still fits the 25 | Client | Refused by `setDefaultEventParameters`; the defaults stay as they were |
 | `event` | `screen_name`, `screen_class` of a screen view: 100 characters | Client | Cut by the navigator observer |
 | `user_property` | `name` matches `^[A-Za-z][A-Za-z0-9_]{0,23}$` (1 to 24 characters) | Server and client | Rejected: `user_property name`; refused by `setUserProperty` |
 | `user_property` | `value` present: a string of at most 36 characters, or `null` to remove it | Server and client | Rejected: `user_property value`; refused by `setUserProperty` |

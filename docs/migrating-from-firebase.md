@@ -49,7 +49,7 @@ completed, so await it before `runApp`.
 | `setUserProperty(name: ..., value: ...)` | The same: names up to 24 characters, values up to 36 |
 | `setDefaultEventParameters(parameters)` | The same |
 | `setAnalyticsCollectionEnabled(enabled)` | The same; the choice is kept on the device |
-| `resetAnalyticsData()` | The same: a new install id, and the queued analytics dropped |
+| `resetAnalyticsData()` | The same: a new install id, and the queued analytics dropped. The user id stays until `setUserId(id: null)` |
 | `setSessionTimeoutDuration(duration)` | `CrashlyticsOptions(sessionTimeout: duration)` on `initialize` |
 | `logLogin`, `logSignUp`, `logPurchase`, `logAddToCart`, `logAppOpen` and the other `log...` helpers | `logEvent` with the same event and parameter names, such as `logEvent(name: 'login', parameters: {'method': 'email'})`. Reports keep working if the names match |
 | DebugView | `CrashlyticsOptions(debugPrintReports: true)` prints what the app sends |

@@ -69,8 +69,10 @@ also tells the performance side which screen is shown, for [screen rendering
 traces](performance.md#screen-rendering). Before `initialize` has completed
 it records nothing.
 
-Only page routes are screens: opening or closing a dialog, a bottom sheet or
-a popup menu changes nothing. A screen without a name is not recorded, and no
+Only page routes are screens: opening a dialog, a bottom sheet or a popup
+menu changes nothing, and neither does closing it, unless a page opened from
+it came and went: then the screen underneath is on top again and is
+recorded again. A screen without a name is not recorded, and no
 screen is on top while it shows. A `MaterialPageRoute` pushed without
 `settings: RouteSettings(name: ...)` has no name. Name the routes you want to
 see.
@@ -86,8 +88,13 @@ SupabaseCrashlyticsObserver(
 )
 ```
 
-One observer watches one navigator: give each navigator (and each go_router
-`ShellRoute`) its own.
+One observer watches one navigator. Observe the one navigator whose routes
+are your screens when you can. With nested navigators, such as a go_router
+`ShellRoute` inside a `GoRouter`, an observer on each records the screens of
+both, but each sees only its own navigator: when a route of the outer one
+closes, the screen recorded is the outer route that holds the inner
+navigator (the shell), not the screen shown inside it. Log that screen with
+`logScreenView` (below) where it matters.
 
 Route names are what reports group by, so keep ids out of them: `/items/:id`,
 not `/items/42`. go_router uses the route's `name`, or else its path pattern,
@@ -161,8 +168,11 @@ await SupabaseAnalytics.instance.setDefaultEventParameters({
 They go on the automatic events recorded after the call too, which leaves
 out those of the first session of a launch
 ([automatic events](#automatic-events)). A parameter of the same name passed
-to `logEvent` wins. Defaults count toward the 25 parameters of each event. They
-last for this run: set them again at every launch.
+to `logEvent` wins. Defaults count toward the 25 parameters of each event, and there
+can be at most 23 of them, so that the automatic events, which add up to 2
+parameters of their own, always fit: a 24th throws an `ArgumentError` in a
+debug build, and in a release build the call is dropped and the defaults
+stay as they were. They last for this run: set them again at every launch.
 
 ```dart
 // Remove one:
@@ -198,8 +208,17 @@ await SupabaseAnalytics.instance.resetAnalyticsData();
 It gives the install a new id, starts a new session, and drops the analytics
 items still queued. Crashes and traces already queued stay, and everything is
 sent under the new id from then on, so what comes next is not linked to what
-came before. Data already sent stays in the database: deleting it is a SQL query,
-see [privacy](privacy.md).
+came before through the install id. The user id is not reset: one set with
+`setUserId` stays on analytics and crashes alike until `setUserId(id: null)`,
+so call that too to unlink the user:
+
+```dart
+await SupabaseAnalytics.instance.setUserId(id: null);
+await SupabaseAnalytics.instance.resetAnalyticsData();
+```
+
+Data already sent stays in the database: deleting it is a SQL query, see
+[privacy](privacy.md).
 
 ## Sessions
 
@@ -212,9 +231,11 @@ minutes:
 const CrashlyticsOptions(sessionTimeout: Duration(minutes: 10))
 ```
 
-Each session logs a `session_start` event and sends a `session` row, which is
-refreshed at most once a minute while the app is in the foreground, so its
-last-seen time stays close to the truth. Every event, crash and trace
+Each session logs a `session_start` event and records a `session` item when
+it starts and again before every flush, so the item rides along with sends
+that happen anyway and never makes a call of its own. Its `last_seen_at` is
+the time of the last flush; going to the background flushes, so it ends as
+the time the user left the app. Every event, crash and trace
 carries the id of its session, so you can see in SQL what a user did before a
 crash:
 
