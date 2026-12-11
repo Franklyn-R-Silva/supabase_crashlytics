@@ -31,3 +31,6 @@ migrate_working_dir/
 .flutter-plugins-dependencies
 /build/
 /coverage/
+
+# Raw frames rendered by example/dashboard/tool/capture_media_test.dart
+screenshots/frames/

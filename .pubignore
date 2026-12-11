@@ -48,6 +48,13 @@ llms.txt
 # Context7's indexing config for this repo.
 context7.json
 
+# Media: the README references it via absolute raw GitHub URLs. Only the
+# files listed under `screenshots:` in pubspec.yaml ship with the package.
+screenshots/*
+!screenshots/banner.png
+!screenshots/overview.png
+!screenshots/issue.png
+
 # Tooling and tests for working on this repo. supabase/crashlytics.sql is NOT
 # listed: apps run it on their database.
 /tool/
