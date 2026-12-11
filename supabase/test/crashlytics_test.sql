@@ -1,0 +1,1465 @@
+-- Tests for supabase/crashlytics.sql on a plain Postgres. Run it with
+-- tool/test_sql.sh, which runs it twice, each time in a new database: with
+-- default_grants on, then off. The first part stands in for what a Supabase
+-- project already has; it is not part of what users install.
+
+set client_min_messages = warning;
+\echo '== default grants:' :default_grants
+
+-- =============================================================================
+-- Supabase stand-ins
+-- =============================================================================
+
+-- Roles belong to the cluster: the second pass finds them already there.
+select not exists (select from pg_roles where rolname = 'anon') as create_roles \gset
+\if :create_roles
+create role anon nologin;
+create role authenticated nologin;
+create role service_role nologin bypassrls;
+\endif
+
+create schema auth;
+grant usage on schema auth to anon, authenticated, service_role;
+-- As Supabase defines it, on the claims PostgREST sets from the JWT.
+create function auth.uid() returns uuid language sql stable as $$
+  select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''),
+                  (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid
+$$;
+create table auth.users (id uuid primary key);
+insert into auth.users (id) values (md5('alice')::uuid), (md5('bob')::uuid);
+
+-- What an older Supabase project grants on new objects in public, so the
+-- script's revokes are really exercised. New projects grant nothing, so the
+-- pass without them exercises the script's own grants.
+\if :default_grants
+alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
+alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+\endif
+
+-- =============================================================================
+-- The script, twice
+-- =============================================================================
+
+\echo '== install the script, then install it again'
+\ir ../crashlytics.sql
+\ir ../crashlytics.sql
+
+-- =============================================================================
+-- Helpers
+-- =============================================================================
+
+create schema test;
+grant usage on schema test to public;
+
+-- Acts as p_role (signed in as p_user, if given) until the transaction ends,
+-- like set local role and set local request.jwt.claims.
+create function test.act_as(p_role text, p_user uuid default null)
+returns void language plpgsql as $$
+begin
+  perform set_config('role', p_role, true);
+  perform set_config('request.jwt.claims', jsonb_build_object('role', p_role, 'sub', p_user)::text, true);
+end
+$$;
+
+-- Fails with what was expected and what was found.
+create function test.expect(p_found anycompatible, p_expected anycompatible, p_what text)
+returns void language plpgsql as $$
+begin
+  if p_found is distinct from p_expected then
+    raise exception '%: expected % but found %', p_what, coalesce(p_expected::text, 'null'), coalesce(p_found::text, 'null');
+  end if;
+end
+$$;
+
+create function test.expect_error(p_sql text, p_state text) returns void language plpgsql as $$
+declare
+  v_state text;
+begin
+  begin
+    execute p_sql;
+  exception when others then
+    v_state := sqlstate;
+  end;
+  if v_state is distinct from p_state then
+    raise exception 'expected % but got % from: %', p_state, coalesce(v_state, 'no error'), p_sql;
+  end if;
+end
+$$;
+
+-- As the app writes times: ISO 8601, UTC, microseconds.
+create function test.iso(p_at timestamptz) returns text language sql as $$
+  select to_char(p_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+$$;
+
+-- A valid item of p_type as the app sends it, with p_fields on top. A
+-- session's session_id is its id unless p_fields says otherwise.
+create function test.item(p_type text, p_fields jsonb default '{}') returns jsonb language plpgsql as $$
+declare
+  v_item jsonb;
+begin
+  v_item := jsonb_build_object('type', p_type, 'id', gen_random_uuid(), 'session_id', null,
+                               'at', test.iso(now()), 'user_id', null)
+    || case p_type
+         when 'session' then jsonb_build_object('last_seen_at', test.iso(now()))
+         when 'event' then '{"name": "purchase", "params": {"value": 9.9, "currency": "BRL", "first": true}}'
+         when 'user_property' then '{"name": "plan", "value": "pro"}'
+         when 'crash' then jsonb_build_object(
+           'fatal', false, 'kind', 'dart', 'exception_type', 'StateError', 'message', 'Bad state: No element',
+           'reason', 'while loading the cart', 'stack_trace', '#0 CartPage.build (package:shop/cart.dart:42:7)',
+           'frames', '[{"symbol": "CartPage.build", "file": "package:shop/cart.dart", "line": 42, "column": 7,
+                        "package": "shop", "module": null, "address": null, "offset": null, "in_app": true}]'::jsonb,
+           'fingerprint', repeat('a', 64), 'title', 'cart.dart - CartPage.build',
+           'subtitle', 'StateError: Bad state: No element', 'obfuscated', false, 'build_id', null,
+           'keys', '{"screen": "cart", "items": 3, "guest": false}'::jsonb,
+           'logs', jsonb_build_array(jsonb_build_object('at', test.iso(now()), 'message', 'tapped checkout')),
+           'app', null)
+         when 'trace' then '{"kind": "http", "name": "GET api.example.com/items/*", "duration_ms": 182.4,
+                             "attributes": {"method": "GET", "status": "200", "host": "api.example.com"},
+                             "metrics": {"request_bytes": 0, "response_bytes": 5120}}'
+         else '{}'
+       end
+    || p_fields;
+  if p_type = 'session' and not p_fields ? 'session_id' then
+    v_item := v_item || jsonb_build_object('session_id', v_item -> 'id');
+  end if;
+  return v_item;
+end
+$$;
+
+create function test.install() returns uuid language sql as $$ select md5('install-1')::uuid $$;
+
+-- A batch of p_items as the app sends it.
+create function test.batch(p_items jsonb, p_install uuid default test.install()) returns jsonb language sql as $$
+  select jsonb_build_object(
+    'v', 1, 'install_id', p_install,
+    'app', jsonb_build_object('version', '1.4.0', 'build', '37', 'package', 'com.example.app'),
+    'device', jsonb_build_object('platform', 'android', 'os_version', '15 (API 35)', 'model', 'Pixel 8',
+                                 'manufacturer', 'Google', 'locale', 'pt_BR'),
+    'items', p_items)
+$$;
+
+create function test.ingest(p_items jsonb, p_install uuid default test.install()) returns jsonb language sql as $$
+  select public.crashlytics_ingest(test.batch(p_items, p_install))
+$$;
+
+create function test.answer(p_accepted integer, p_duplicates integer, p_rejected jsonb default '[]') returns jsonb
+language sql as $$
+  select jsonb_build_object('accepted', p_accepted, 'duplicates', p_duplicates, 'rejected', p_rejected,
+                            'retry_after_s', null)
+$$;
+
+-- p_batch is refused as a whole, with 22023 and 'crashlytics: <p_reason>'.
+create function test.expect_refused(p_batch jsonb, p_reason text) returns void language plpgsql as $$
+declare
+  v_state text;
+  v_message text;
+begin
+  begin
+    perform public.crashlytics_ingest(p_batch);
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate, v_message = message_text;
+  end;
+  if v_state is distinct from '22023' or v_message is distinct from 'crashlytics: ' || p_reason then
+    raise exception 'expected 22023 "crashlytics: %" but got % "%"', p_reason, coalesce(v_state, 'no error'), v_message;
+  end if;
+end
+$$;
+
+-- Every row of the item tables with this id.
+create function test.rows_with_id(p_id text) returns bigint language sql as $$
+  select count(*) from (select id from public.crashlytics_sessions union all
+                        select id from public.crashlytics_events union all
+                        select id from public.crashlytics_crashes union all
+                        select id from public.crashlytics_traces) x
+   where x.id::text = p_id
+$$;
+
+-- Sent after a valid event, p_item alone is skipped, for p_reason, and is
+-- stored nowhere.
+create function test.expect_rejected(p_item jsonb, p_reason text) returns void language plpgsql as $$
+begin
+  perform test.expect(test.ingest(jsonb_build_array(test.item('event'), p_item)),
+                      test.answer(1, 0, jsonb_build_array(jsonb_build_object('index', 1, 'reason', p_reason))),
+                      format('the answer to %s', p_item));
+  if jsonb_typeof(p_item) = 'object' and jsonb_typeof(p_item -> 'id') = 'string' then
+    perform test.expect(test.rows_with_id(p_item ->> 'id'), 0::bigint, format('rows stored for %s', p_item));
+  end if;
+end
+$$;
+
+-- Empties every table but the settings and the admins, and lifts the rate
+-- limit: every do block below is one transaction, so now() does not move
+-- and all its calls fall in one window.
+create function test.reset() returns void language plpgsql as $$
+begin
+  truncate public.crashlytics_installs, public.crashlytics_sessions, public.crashlytics_events,
+           public.crashlytics_crashes, public.crashlytics_issues, public.crashlytics_traces;
+  update public.crashlytics_settings set retention_days = 90, max_calls_per_minute = 1000000;
+end
+$$;
+
+create function test.issue(p_fingerprint text) returns public.crashlytics_issues language sql as $$
+  select * from public.crashlytics_issues where fingerprint = p_fingerprint
+$$;
+
+-- Every issue counts exactly its crashes, and none has none.
+create function test.expect_counts_true() returns void language plpgsql as $$
+begin
+  perform test.expect((select string_agg(format('%s counts %s but has %s', i.id, i.crash_count, n.crashes), ', ')
+                         from public.crashlytics_issues i,
+                              lateral (select count(*) as crashes from public.crashlytics_crashes c where c.issue_id = i.id) n
+                        where i.crash_count <> n.crashes or n.crashes = 0),
+                      null, 'issues whose crash_count is wrong');
+end
+$$;
+
+-- =============================================================================
+-- What is installed
+-- =============================================================================
+
+\echo '== the tables are closed, the functions have the grants of the contract'
+do $$
+declare
+  v_tables regclass[] := array['public.crashlytics_settings', 'public.crashlytics_installs', 'public.crashlytics_sessions',
+                               'public.crashlytics_events', 'public.crashlytics_issues', 'public.crashlytics_crashes',
+                               'public.crashlytics_traces', 'public.crashlytics_admins']::regclass[];
+  v_all text := 'select, insert, update, delete, truncate, references, trigger';
+begin
+  perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
+                         and proname like 'crashlytics\_%'), 15::bigint, 'functions, no duplicates');
+  perform test.expect((select bool_and(relrowsecurity) from pg_class where oid = any (v_tables)), true, 'RLS on every table');
+  perform test.expect((select count(*) from pg_policies where tablename like 'crashlytics\_%'), 0::bigint, 'policies');
+  perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
+                        where pronamespace = 'public'::regnamespace and proname like 'crashlytics\_%'
+                          and not 'search_path=""' = any (coalesce(proconfig, '{}'))),
+                      null, 'functions without an empty search_path');
+  perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
+                        where pronamespace = 'public'::regnamespace and proname like 'crashlytics\_%' and prosecdef),
+                      'crashlytics_ingest crashlytics_is_admin crashlytics_prune crashlytics_symbolicate',
+                      'security definer functions');
+
+  -- Who may call what, the same in both passes.
+  perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
+                        where pronamespace = 'public'::regnamespace and proname like 'crashlytics\_%'
+                          and has_function_privilege('anon', oid, 'execute')),
+                      'crashlytics_ingest', 'what anon may call');
+  perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
+                        where pronamespace = 'public'::regnamespace and proname like 'crashlytics\_%'
+                          and has_function_privilege('authenticated', oid, 'execute')),
+                      'crashlytics_ingest crashlytics_is_admin', 'what authenticated may call');
+  perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
+                        where pronamespace = 'public'::regnamespace and proname like 'crashlytics\_%'
+                          and has_function_privilege('service_role', oid, 'execute')),
+                      'crashlytics_prune crashlytics_symbolicate crashlytics_unsymbolicated', 'what service_role may call');
+  perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc p, aclexplode(p.proacl) a
+                        where p.pronamespace = 'public'::regnamespace and p.proname like 'crashlytics\_%'
+                          and a.grantee = 0),
+                      null, 'functions anyone may call');
+
+  -- Tables: nothing for anon and authenticated, select for service_role.
+  perform test.expect((select string_agg(c.relname || ':' || r.rolname, ' ') from pg_class c, pg_roles r
+                        where c.oid = any (v_tables) and r.rolname in ('anon', 'authenticated')
+                          and has_table_privilege(r.rolname, c.oid, v_all)),
+                      null, 'table privileges of anon and authenticated');
+  perform test.expect((select string_agg(distinct a.privilege_type, ' ') from pg_class c, aclexplode(c.relacl) a
+                        where c.oid = any (v_tables) and a.grantee = 'service_role'::regrole),
+                      'SELECT', 'table privileges of service_role');
+  perform test.expect((select count(*) from pg_class c, aclexplode(c.relacl) a
+                        where c.oid = any (v_tables) and a.grantee = 'service_role'::regrole), 8::bigint,
+                      'service_role reads every table');
+  perform test.expect((select string_agg(r.rolname, ' ') from pg_roles r
+                        where r.rolname in ('anon', 'authenticated', 'service_role')
+                          and has_sequence_privilege(r.rolname, 'public.crashlytics_issues_id_seq', 'usage, select, update')),
+                      null, 'sequence privileges');
+
+  perform test.expect((select count(*) from pg_indexes where schemaname = 'public' and indexdef in (
+                         'CREATE INDEX crashlytics_events_name_occurred_at_idx ON public.crashlytics_events USING btree (name, occurred_at)',
+                         'CREATE INDEX crashlytics_events_occurred_at_idx ON public.crashlytics_events USING btree (occurred_at)',
+                         'CREATE INDEX crashlytics_crashes_issue_id_occurred_at_idx ON public.crashlytics_crashes USING btree (issue_id, occurred_at)',
+                         'CREATE INDEX crashlytics_sessions_started_at_idx ON public.crashlytics_sessions USING btree (started_at)',
+                         'CREATE INDEX crashlytics_traces_kind_name_occurred_at_idx ON public.crashlytics_traces USING btree (kind, name, occurred_at)',
+                         'CREATE INDEX crashlytics_installs_last_seen_at_idx ON public.crashlytics_installs USING btree (last_seen_at)')),
+                      6::bigint, 'the indexes the dashboard needs');
+  perform test.expect((select row(retention_days, max_calls_per_minute)::text from public.crashlytics_settings),
+                      '(90,60)', 'default settings');
+  perform test.expect((select count(*) from public.crashlytics_settings), 1::bigint, 'one settings row');
+end
+$$;
+
+\echo '== anon and authenticated cannot read or write any table, nor call the service_role functions'
+do $$
+declare
+  v_role text;
+  v_table text;
+  -- A column of each table, for the update.
+  v_columns jsonb := '{"settings": "retention_days", "installs": "user_id", "sessions": "user_id", "events": "name",
+                       "issues": "notes", "crashes": "title", "traces": "name", "admins": "user_id"}';
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(test.item('session'), test.item('event'), test.item('crash'), test.item('trace')));
+  foreach v_role in array array['anon', 'authenticated'] loop
+    perform test.act_as(v_role, case when v_role = 'authenticated' then md5('alice')::uuid end);
+    foreach v_table in array array['settings', 'installs', 'sessions', 'events', 'issues', 'crashes', 'traces', 'admins'] loop
+      perform test.expect_error(format('select * from public.crashlytics_%s', v_table), '42501');
+      perform test.expect_error(format('insert into public.crashlytics_%s default values', v_table), '42501');
+      perform test.expect_error(format('update public.crashlytics_%1$s set %2$I = %2$I', v_table, v_columns ->> v_table),
+                                '42501');
+      perform test.expect_error(format('delete from public.crashlytics_%s', v_table), '42501');
+      perform test.expect_error(format('truncate public.crashlytics_%s cascade', v_table), '42501');
+    end loop;
+    perform test.expect_error('select public.crashlytics_unsymbolicated()', '42501');
+    perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                     gen_random_uuid(), 'trace', '[]', repeat('b', 64), 'title'), '42501');
+    perform test.expect_error('select public.crashlytics_prune()', '42501');
+    perform test.expect_error('select public.crashlytics_item_error(''{}'')', '42501');
+    perform test.expect_error('select public.crashlytics_auth_uid()', '42501');
+    -- But they can send.
+    perform test.expect(test.ingest(jsonb_build_array(test.item('event'))), test.answer(1, 0), format('%s sends', v_role));
+    perform test.act_as('postgres');
+  end loop;
+
+  perform test.act_as('anon');
+  perform test.expect_error('select public.crashlytics_is_admin()', '42501');
+  perform test.act_as('postgres');
+
+  perform test.act_as('service_role');
+  foreach v_table in array array['settings', 'installs', 'sessions', 'events', 'issues', 'crashes', 'traces', 'admins'] loop
+    execute format('select count(*) from public.crashlytics_%s', v_table);
+    perform test.expect_error(format('delete from public.crashlytics_%s', v_table), '42501');
+  end loop;
+  perform test.expect_error('update public.crashlytics_issues set crash_count = 0', '42501');
+  perform test.expect_error('select public.crashlytics_ingest(''{}'')', '42501');
+  perform public.crashlytics_unsymbolicated();
+  perform public.crashlytics_prune();
+  perform test.act_as('postgres');
+
+  perform test.expect((select count(*) from public.crashlytics_events), 3::bigint, 'the events are untouched');
+  perform test.expect((select count(*) from public.crashlytics_crashes), 1::bigint, 'the crash is untouched');
+end
+$$;
+
+-- =============================================================================
+-- Ingest: the batch
+-- =============================================================================
+
+\echo '== a batch that is not one is refused with 22023, and stores nothing'
+do $$
+declare
+  v_ok jsonb;
+  v_base integer;
+begin
+  perform test.reset();
+  v_ok := test.batch(jsonb_build_array(test.item('event')));
+
+  perform test.expect_refused(null, 'batch is not an object');
+  perform test.expect_refused('[]', 'batch is not an object');
+  perform test.expect_refused('"batch"', 'batch is not an object');
+  perform test.expect_refused('null', 'batch is not an object');
+
+  -- 1 MiB of its text form exactly is fine; one byte more is not.
+  v_base := octet_length((v_ok || '{"padding": ""}')::text);
+  perform test.expect(public.crashlytics_ingest(v_ok || jsonb_build_object('padding', repeat('x', 1048576 - v_base))),
+                      test.answer(1, 0), '1 MiB');
+  perform test.expect_refused(v_ok || jsonb_build_object('padding', repeat('x', 1048577 - v_base)), 'batch larger than 1 MiB');
+  truncate public.crashlytics_installs, public.crashlytics_events;
+
+  perform test.expect_refused(v_ok - 'v', 'unknown v');
+  perform test.expect_refused(v_ok || '{"v": 2}', 'unknown v');
+  perform test.expect_refused(v_ok || '{"v": "1"}', 'unknown v');
+  perform test.expect_refused(v_ok || '{"v": null}', 'unknown v');
+
+  perform test.expect_refused(v_ok - 'install_id', 'no valid install_id');
+  perform test.expect_refused(v_ok || '{"install_id": "8f1c"}', 'no valid install_id');
+  perform test.expect_refused(v_ok || '{"install_id": 5}', 'no valid install_id');
+  perform test.expect_refused(v_ok || '{"install_id": null}', 'no valid install_id');
+
+  perform test.expect_refused(v_ok - 'items', 'no items');
+  perform test.expect_refused(v_ok || '{"items": []}', 'no items');
+  perform test.expect_refused(v_ok || '{"items": {}}', 'no items');
+  perform test.expect_refused(v_ok || '{"items": "event"}', 'no items');
+  perform test.expect_refused(v_ok || jsonb_build_object('items', (select jsonb_agg(test.item('event'))
+                                                                     from generate_series(1, 501))),
+                              'more than 500 items');
+
+  perform test.expect_refused(v_ok - 'app', 'invalid app');
+  perform test.expect_refused(v_ok || '{"app": "1.4.0"}', 'invalid app');
+  perform test.expect_refused(v_ok || '{"app": {"version": 140}}', 'invalid app');
+  perform test.expect_refused(v_ok || jsonb_build_object('app', jsonb_build_object('build', repeat('9', 257))), 'invalid app');
+
+  perform test.expect_refused(v_ok - 'device', 'invalid device');
+  perform test.expect_refused(v_ok || '{"device": "android"}', 'invalid device');
+  perform test.expect_refused(jsonb_set(v_ok, '{device,platform}', '"symbian"'), 'invalid device');
+  perform test.expect_refused(jsonb_set(v_ok, '{device,platform}', '"Android"'), 'invalid device');
+  perform test.expect_refused(v_ok #- '{device,platform}', 'invalid device');
+  perform test.expect_refused(jsonb_set(v_ok, '{device,model}', '8'), 'invalid device');
+  perform test.expect_refused(jsonb_set(v_ok, '{device,os_version}', to_jsonb(repeat('1', 257))), 'invalid device');
+  perform test.expect_refused(jsonb_set(v_ok, '{device,locale}', '["pt_BR"]'), 'invalid device');
+
+  perform test.expect((select count(*) from public.crashlytics_installs), 0::bigint, 'no install for a refused batch');
+  perform test.expect((select count(*) from public.crashlytics_events), 0::bigint, 'no event for a refused batch');
+
+  -- What may be missing or null.
+  perform test.expect(public.crashlytics_ingest(v_ok || '{"v": 1.0, "app": {}}'
+                                                     || jsonb_build_object('device', jsonb_build_object('platform', 'web',
+                                                          'model', null, 'manufacturer', null, 'os_version', repeat('1', 256)),
+                                                        'install_id', upper(test.install()::text))),
+                      test.answer(1, 0), 'a batch with only what it must have');
+end
+$$;
+
+\echo '== a refused batch does not count toward the rate limit'
+do $$
+begin
+  perform test.reset();
+  update public.crashlytics_settings set max_calls_per_minute = 1;
+  perform test.expect_refused(test.batch(jsonb_build_array(test.item('event'))) || '{"v": 2}', 'unknown v');
+  perform test.expect(test.ingest(jsonb_build_array(test.item('event'))), test.answer(1, 0), 'the first good call');
+end
+$$;
+
+-- =============================================================================
+-- Ingest: what is stored
+-- =============================================================================
+
+\echo '== a valid batch stores every item with what it says'
+do $$
+declare
+  v_session uuid := gen_random_uuid();
+  v_session_item jsonb := test.item('session', jsonb_build_object('id', v_session, 'user_id', 'u-42',
+                            'at', test.iso(now() - interval '10 minutes'), 'last_seen_at', test.iso(now() - interval '1 minute')));
+  v_event jsonb := test.item('event', jsonb_build_object('session_id', v_session, 'user_id', 'u-42'));
+  v_property jsonb := test.item('user_property', jsonb_build_object('session_id', v_session, 'user_id', 'u-42'));
+  v_crash jsonb := test.item('crash', jsonb_build_object('session_id', v_session, 'user_id', 'u-42', 'fatal', true,
+                                                         'at', test.iso(now() - interval '2 minutes')));
+  v_trace jsonb := test.item('trace', jsonb_build_object('session_id', v_session, 'user_id', 'u-42'));
+  v_issue public.crashlytics_issues;
+begin
+  perform test.reset();
+  perform test.expect(test.ingest(jsonb_build_array(v_session_item, v_event, v_property, v_crash, v_trace)),
+                      test.answer(5, 0), 'the answer');
+
+  perform test.expect((select to_jsonb(s) - 'received_at' from public.crashlytics_sessions s),
+                      jsonb_build_object('id', v_session, 'install_id', test.install(),
+                                         'started_at', now() - interval '10 minutes', 'last_seen_at', now() - interval '1 minute',
+                                         'app_version', '1.4.0', 'app_build', '37', 'platform', 'android', 'user_id', 'u-42',
+                                         'crashed', true),
+                      'the session');
+  perform test.expect((select to_jsonb(e) - 'received_at' from public.crashlytics_events e),
+                      jsonb_build_object('id', v_event -> 'id', 'install_id', test.install(), 'session_id', v_session,
+                                         'name', 'purchase', 'params', v_event -> 'params', 'user_id', 'u-42',
+                                         'app_version', '1.4.0', 'platform', 'android', 'occurred_at', now()),
+                      'the event');
+  perform test.expect((select to_jsonb(t) - 'received_at' from public.crashlytics_traces t),
+                      jsonb_build_object('id', v_trace -> 'id', 'install_id', test.install(), 'session_id', v_session,
+                                         'kind', 'http', 'name', 'GET api.example.com/items/*', 'duration_ms', 182.4,
+                                         'attributes', v_trace -> 'attributes', 'metrics', v_trace -> 'metrics',
+                                         'app_version', '1.4.0', 'platform', 'android', 'occurred_at', now()),
+                      'the trace');
+  v_issue := test.issue(repeat('a', 64));
+  perform test.expect((select to_jsonb(c) - 'received_at' from public.crashlytics_crashes c),
+                      jsonb_build_object('id', v_crash -> 'id', 'issue_id', v_issue.id, 'install_id', test.install(),
+                                         'session_id', v_session, 'user_id', 'u-42', 'fatal', true, 'kind', 'dart',
+                                         'exception_type', 'StateError', 'message', 'Bad state: No element',
+                                         'reason', 'while loading the cart', 'stack_trace', v_crash -> 'stack_trace',
+                                         'frames', v_crash -> 'frames', 'fingerprint', repeat('a', 64),
+                                         'title', 'cart.dart - CartPage.build', 'subtitle', 'StateError: Bad state: No element',
+                                         'obfuscated', false, 'build_id', null, 'keys', v_crash -> 'keys', 'logs', v_crash -> 'logs',
+                                         'symbolicated_stack_trace', null, 'app_version', '1.4.0', 'app_build', '37',
+                                         'platform', 'android', 'os_version', '15 (API 35)', 'model', 'Pixel 8',
+                                         'occurred_at', now() - interval '2 minutes'),
+                      'the crash');
+  perform test.expect(to_jsonb(v_issue) - 'id',
+                      jsonb_build_object('fingerprint', repeat('a', 64), 'title', 'cart.dart - CartPage.build',
+                                         'subtitle', 'StateError: Bad state: No element', 'kind', 'dart', 'fatal', true,
+                                         'status', 'open', 'first_seen_at', now() - interval '2 minutes',
+                                         'last_seen_at', now() - interval '2 minutes', 'first_version', '1.4.0',
+                                         'last_version', '1.4.0', 'crash_count', 1, 'closed_at', null, 'notes', null),
+                      'the issue');
+  perform test.expect((select to_jsonb(i) from public.crashlytics_installs i),
+                      jsonb_build_object('install_id', test.install(), 'first_seen_at', now(), 'last_seen_at', now(),
+                                         'user_id', 'u-42', 'auth_user_id', null, 'platform', 'android',
+                                         'os_version', '15 (API 35)', 'model', 'Pixel 8', 'manufacturer', 'Google',
+                                         'locale', 'pt_BR', 'app_version', '1.4.0', 'app_build', '37',
+                                         'properties', '{"plan": "pro"}'::jsonb, 'rate_window_started_at', now(),
+                                         'rate_window_calls', 1),
+                      'the install');
+  perform test.expect((select bool_and(received_at = now()) from (
+                         select received_at from public.crashlytics_sessions union all
+                         select received_at from public.crashlytics_events union all
+                         select received_at from public.crashlytics_crashes union all
+                         select received_at from public.crashlytics_traces) x), true, 'received_at is now()');
+end
+$$;
+
+\echo '== a batch sent again counts duplicates and stores nothing twice'
+do $$
+declare
+  v_session uuid := gen_random_uuid();
+  v_items jsonb := jsonb_build_array(
+    test.item('session', jsonb_build_object('id', v_session)),
+    test.item('event', jsonb_build_object('session_id', v_session)),
+    test.item('user_property'),
+    test.item('crash', jsonb_build_object('session_id', v_session, 'fatal', true)),
+    test.item('crash', jsonb_build_object('session_id', v_session)),
+    test.item('trace', jsonb_build_object('session_id', v_session)),
+    test.item('event', '{"name": "1bad"}'));
+  v_before jsonb;
+  v_rejected jsonb := '[{"index": 6, "reason": "event name"}]';
+begin
+  perform test.reset();
+  perform test.expect(test.ingest(v_items), test.answer(6, 0, v_rejected), 'the first time');
+  update public.crashlytics_issues set status = 'closed', closed_at = now();
+  v_before := (select jsonb_build_object(
+                 'sessions', (select jsonb_agg(to_jsonb(s)) from public.crashlytics_sessions s),
+                 'events', (select jsonb_agg(to_jsonb(e)) from public.crashlytics_events e),
+                 'crashes', (select jsonb_agg(to_jsonb(c) order by c.id) from public.crashlytics_crashes c),
+                 'issues', (select jsonb_agg(to_jsonb(i)) from public.crashlytics_issues i),
+                 'traces', (select jsonb_agg(to_jsonb(t)) from public.crashlytics_traces t),
+                 'properties', (select properties from public.crashlytics_installs)));
+  perform test.expect(test.ingest(v_items), test.answer(0, 6, v_rejected), 'the second time');
+  perform test.expect(test.ingest(v_items), test.answer(0, 6, v_rejected), 'the third time');
+  perform test.expect((select jsonb_build_object(
+                         'sessions', (select jsonb_agg(to_jsonb(s)) from public.crashlytics_sessions s),
+                         'events', (select jsonb_agg(to_jsonb(e)) from public.crashlytics_events e),
+                         'crashes', (select jsonb_agg(to_jsonb(c) order by c.id) from public.crashlytics_crashes c),
+                         'issues', (select jsonb_agg(to_jsonb(i)) from public.crashlytics_issues i),
+                         'traces', (select jsonb_agg(to_jsonb(t)) from public.crashlytics_traces t),
+                         'properties', (select properties from public.crashlytics_installs))),
+                      v_before, 'the rows, crash_count and the closed status after the duplicates');
+  perform test.expect((test.issue(repeat('a', 64))).crash_count, 2::bigint, 'crash_count');
+
+  -- One id twice in a batch: stored once.
+  perform test.expect(test.ingest(jsonb_build_array(v_items -> 1, v_items -> 1, v_items -> 3, v_items -> 3)),
+                      test.answer(0, 4), 'ids seen before, twice in a batch');
+  v_items := jsonb_build_array(test.item('event'), test.item('crash'), test.item('trace'));
+  perform test.expect(test.ingest(v_items || v_items), test.answer(3, 3), 'new ids, twice in a batch');
+  perform test.expect((test.issue(repeat('a', 64))).crash_count, 3::bigint, 'crash_count after a crash twice in a batch');
+  perform test.expect_counts_true();
+end
+$$;
+
+\echo '== two installs sending the same new batch at once: one waits, nothing is stored twice'
+create extension if not exists dblink schema test;
+do $$
+begin
+  perform test.reset();
+end
+$$;
+do $$
+declare
+  v_call text := format('select public.crashlytics_ingest(%L)::text',
+                        test.batch(jsonb_build_array(test.item('crash'), test.item('event')), md5('concurrent')::uuid));
+begin
+  perform test.dblink_connect('first', 'dbname=' || current_database());
+  perform test.dblink_connect('second', 'dbname=' || current_database());
+  perform test.dblink_exec('first', 'begin');
+  perform test.expect((select answer::jsonb from test.dblink('first', v_call) as t(answer text)), test.answer(2, 0),
+                      'the first call, not committed yet');
+  perform test.dblink_send_query('second', v_call);
+  perform pg_sleep(0.2);
+  perform test.expect(test.dblink_is_busy('second'), 1, 'the second call waits for the first');
+  perform test.dblink_exec('first', 'commit');
+  perform test.expect((select answer::jsonb from test.dblink_get_result('second') as t(answer text)), test.answer(0, 2),
+                      'the second call, after the first committed');
+  perform test.dblink_disconnect('first');
+  perform test.dblink_disconnect('second');
+  perform test.expect((select rate_window_calls from public.crashlytics_installs where install_id = md5('concurrent')::uuid),
+                      2, 'both calls counted');
+  perform test.expect((test.issue(repeat('a', 64))).crash_count, 1::bigint, 'crash_count');
+end
+$$;
+
+-- =============================================================================
+-- Ingest: items
+-- =============================================================================
+
+\echo '== an invalid item is skipped and reported, the others are stored'
+do $$
+declare
+  c record;
+  v_frame jsonb := '{"symbol": "a", "file": "b", "line": 1, "column": 2, "package": "p", "module": null,
+                     "address": null, "offset": null, "in_app": true}';
+begin
+  perform test.reset();
+  for c in select * from (values
+    -- Every item
+    ('5'::jsonb, 'not an object'),
+    ('"event"', 'not an object'),
+    ('null', 'not an object'),
+    ('[]', 'not an object'),
+    (test.item('event') - 'type', 'type'),
+    (test.item('event', '{"type": "log"}'), 'type'),
+    (test.item('event', '{"type": 5}'), 'type'),
+    (test.item('event') - 'id', 'id'),
+    (test.item('event', '{"id": "8f1c"}'), 'id'),
+    (test.item('event', '{"id": 5}'), 'id'),
+    (test.item('event', '{"session_id": "8f1c"}'), 'session_id'),
+    (test.item('event', '{"session_id": 5}'), 'session_id'),
+    (test.item('event') - 'at', 'at'),
+    (test.item('event', '{"at": null}'), 'at'),
+    (test.item('event', '{"at": 1765459200123}'), 'at'),
+    (test.item('event', '{"at": "yesterday"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-11T10:00:00"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-11 10:00:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-11"}'), 'at'),
+    (test.item('event', '{"at": "2026-02-29T10:00:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-04-31T10:00:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-13-01T10:00:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-00-01T10:00:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-00T10:00:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-11T24:00:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-11T10:60:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-11T10:00:60Z"}'), 'at'),
+    (test.item('event', '{"at": "0000-12-11T10:00:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-11T10:00:00+15:00"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-11T10:00:00.1234567890Z"}'), 'at'),
+    (test.item('event', '{"user_id": 42}'), 'user_id'),
+    (test.item('event', '{"user_id": {"id": 42}}'), 'user_id'),
+    (test.item('event', jsonb_build_object('user_id', repeat('u', 257))), 'user_id'),
+    (test.item('event', '{"app": "1.3.0"}'), 'app'),
+    (test.item('event', '{"app": {"version": 130}}'), 'app'),
+    (test.item('event', jsonb_build_object('app', jsonb_build_object('package', repeat('p', 257)))), 'app'),
+    -- session
+    (test.item('session', '{"session_id": null}'), 'session session_id'),
+    (test.item('session', jsonb_build_object('session_id', gen_random_uuid())), 'session session_id'),
+    (test.item('session') - 'last_seen_at', 'session last_seen_at'),
+    (test.item('session', '{"last_seen_at": "now"}'), 'session last_seen_at'),
+    -- event
+    (test.item('event') - 'name', 'event name'),
+    (test.item('event', '{"name": 5}'), 'event name'),
+    (test.item('event', '{"name": true}'), 'event name'),
+    (test.item('event', '{"name": "1purchase"}'), 'event name'),
+    (test.item('event', '{"name": "_purchase"}'), 'event name'),
+    (test.item('event', '{"name": "add-to-cart"}'), 'event name'),
+    (test.item('event', '{"name": ""}'), 'event name'),
+    (test.item('event', jsonb_build_object('name', 'e' || repeat('x', 40))), 'event name'),
+    (test.item('event', '{"params": "value=9"}'), 'event params'),
+    (test.item('event', '{"params": [9.9]}'), 'event params'),
+    (test.item('event', jsonb_build_object('params', (select jsonb_object_agg('p' || n, n) from generate_series(1, 26) n))),
+     'event params'),
+    (test.item('event', '{"params": {"bad-key": 1}}'), 'event params'),
+    (test.item('event', '{"params": {"1st": 1}}'), 'event params'),
+    (test.item('event', jsonb_build_object('params', jsonb_build_object('p' || repeat('x', 40), 1))), 'event params'),
+    (test.item('event', '{"params": {"item": {"id": 1}}}'), 'event params'),
+    (test.item('event', '{"params": {"items": [1, 2]}}'), 'event params'),
+    (test.item('event', '{"params": {"value": null}}'), 'event params'),
+    (test.item('event', jsonb_build_object('params', jsonb_build_object('s', repeat('x', 101)))), 'event params'),
+    (test.item('event', '{"params": {"value": 1e400}}'), 'event params'),
+    (test.item('event', '{"params": {"value": 1e-400}}'), 'event params'),
+    -- user_property
+    (test.item('user_property') - 'name', 'user_property name'),
+    (test.item('user_property', '{"name": 5}'), 'user_property name'),
+    (test.item('user_property', '{"name": "_plan"}'), 'user_property name'),
+    (test.item('user_property', jsonb_build_object('name', 'p' || repeat('x', 24))), 'user_property name'),
+    (test.item('user_property') - 'value', 'user_property value'),
+    (test.item('user_property', '{"value": 5}'), 'user_property value'),
+    (test.item('user_property', '{"value": true}'), 'user_property value'),
+    (test.item('user_property', jsonb_build_object('value', repeat('v', 37))), 'user_property value'),
+    -- crash
+    (test.item('crash') - 'fatal', 'crash fatal'),
+    (test.item('crash', '{"fatal": "true"}'), 'crash fatal'),
+    (test.item('crash', '{"fatal": null}'), 'crash fatal'),
+    (test.item('crash', '{"kind": "python"}'), 'crash kind'),
+    (test.item('crash') - 'kind', 'crash kind'),
+    (test.item('crash') - 'exception_type', 'crash exception_type'),
+    (test.item('crash', '{"exception_type": 5}'), 'crash exception_type'),
+    (test.item('crash', '{"message": 5}'), 'crash message'),
+    (test.item('crash', jsonb_build_object('message', repeat('é', 2048) || 'x')), 'crash message'),
+    (test.item('crash', '{"reason": ["a"]}'), 'crash reason'),
+    (test.item('crash', jsonb_build_object('reason', repeat('x', 4097))), 'crash reason'),
+    (test.item('crash', '{"stack_trace": 5}'), 'crash stack_trace'),
+    (test.item('crash', jsonb_build_object('stack_trace', repeat('x', 131073))), 'crash stack_trace'),
+    (test.item('crash', '{"frames": "#0"}'), 'crash frames'),
+    (test.item('crash', '{"frames": ["#0"]}'), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', (select jsonb_agg(v_frame) from generate_series(1, 257)))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"line": "42"}'))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"column": true}'))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"symbol": 5}'))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"offset": 7}'))), 'crash frames'),
+    (test.item('crash', jsonb_build_object('frames', jsonb_build_array(v_frame || '{"in_app": "yes"}'))), 'crash frames'),
+    (test.item('crash') - 'fingerprint', 'crash fingerprint'),
+    (test.item('crash', jsonb_build_object('fingerprint', repeat('A', 64))), 'crash fingerprint'),
+    (test.item('crash', jsonb_build_object('fingerprint', repeat('a', 63))), 'crash fingerprint'),
+    (test.item('crash', jsonb_build_object('fingerprint', repeat('g', 64))), 'crash fingerprint'),
+    (test.item('crash') - 'title', 'crash title'),
+    (test.item('crash', '{"title": null}'), 'crash title'),
+    (test.item('crash', '{"subtitle": 5}'), 'crash subtitle'),
+    (test.item('crash', jsonb_build_object('subtitle', repeat('s', 201))), 'crash subtitle'),
+    (test.item('crash', '{"obfuscated": "no"}'), 'crash obfuscated'),
+    (test.item('crash', '{"build_id": 5}'), 'crash build_id'),
+    (test.item('crash', '{"keys": ["screen"]}'), 'crash keys'),
+    (test.item('crash', jsonb_build_object('keys', (select jsonb_object_agg('k' || n, n) from generate_series(1, 65) n))),
+     'crash keys'),
+    (test.item('crash', jsonb_build_object('keys', jsonb_build_object(repeat('k', 65), 1))), 'crash keys'),
+    (test.item('crash', jsonb_build_object('keys', jsonb_build_object('k', repeat('v', 1025)))), 'crash keys'),
+    (test.item('crash', '{"keys": {"k": {"nested": 1}}}'), 'crash keys'),
+    (test.item('crash', '{"keys": {"k": null}}'), 'crash keys'),
+    (test.item('crash', '{"logs": "tapped"}'), 'crash logs'),
+    (test.item('crash', '{"logs": ["tapped"]}'), 'crash logs'),
+    (test.item('crash', jsonb_build_object('logs', (select jsonb_agg(jsonb_build_object('at', test.iso(now()), 'message', 'm'))
+                                                      from generate_series(1, 65)))), 'crash logs'),
+    (test.item('crash', jsonb_build_object('logs', jsonb_build_array(jsonb_build_object('at', test.iso(now()),
+                                                                                        'message', repeat('m', 1025))))),
+     'crash logs'),
+    (test.item('crash', jsonb_build_object('logs', jsonb_build_array(jsonb_build_object('at', test.iso(now()), 'message', 5)))),
+     'crash logs'),
+    (test.item('crash', '{"logs": [{"at": "yesterday", "message": "m"}]}'), 'crash logs'),
+    (test.item('crash', '{"logs": [{"message": "m"}]}'), 'crash logs'),
+    -- trace
+    (test.item('trace', '{"kind": "db"}'), 'trace kind'),
+    (test.item('trace') - 'kind', 'trace kind'),
+    (test.item('trace') - 'name', 'trace name'),
+    (test.item('trace', '{"name": 5}'), 'trace name'),
+    (test.item('trace', jsonb_build_object('name', repeat('n', 101))), 'trace name'),
+    (test.item('trace') - 'duration_ms', 'trace duration_ms'),
+    (test.item('trace', '{"duration_ms": "182"}'), 'trace duration_ms'),
+    (test.item('trace', '{"duration_ms": -0.1}'), 'trace duration_ms'),
+    (test.item('trace', '{"duration_ms": 1e400}'), 'trace duration_ms'),
+    (test.item('trace', '{"attributes": ["GET"]}'), 'trace attributes'),
+    (test.item('trace', jsonb_build_object('attributes', (select jsonb_object_agg('a' || n, 'v') from generate_series(1, 17) n))),
+     'trace attributes'),
+    (test.item('trace', '{"attributes": {"status": 200}}'), 'trace attributes'),
+    (test.item('trace', jsonb_build_object('attributes', jsonb_build_object('path', repeat('p', 101)))), 'trace attributes'),
+    (test.item('trace', '{"metrics": 5}'), 'trace metrics'),
+    (test.item('trace', jsonb_build_object('metrics', (select jsonb_object_agg('m' || n, n) from generate_series(1, 33) n))),
+     'trace metrics'),
+    (test.item('trace', '{"metrics": {"response_bytes": "5120"}}'), 'trace metrics'),
+    (test.item('trace', '{"metrics": {"frames_slow": null}}'), 'trace metrics')
+  ) t(item, reason) loop
+    perform test.expect_rejected(c.item, c.reason);
+  end loop;
+  perform test.expect((select count(*) from public.crashlytics_issues), 0::bigint, 'no issue from rejected crashes');
+  perform test.expect((select properties from public.crashlytics_installs), '{}'::jsonb,
+                      'no property from rejected user properties');
+end
+$$;
+
+\echo '== items at every limit are accepted'
+do $$
+declare
+  v_frame jsonb := '{"symbol": null, "file": null, "line": null, "column": null, "package": null, "module": "libapp.so",
+                     "address": "0x7a3c1e26d7", "offset": "0x1e26d7", "in_app": null}';
+  v_items jsonb := jsonb_build_array(
+    test.item('event', jsonb_build_object('session_id', upper(gen_random_uuid()::text), 'user_id', repeat('u', 256),
+                                          'name', 'e' || repeat('x', 39),
+                                          'params', (select jsonb_object_agg('p' || repeat('x', 37) || lpad(n::text, 2, '0'),
+                                                                             case n % 3 when 0 then to_jsonb(repeat('é', 100))
+                                                                                        when 1 then '-1.5e300'::jsonb
+                                                                                        else 'false'::jsonb end)
+                                                       from generate_series(1, 25) n))),
+    test.item('event', '{"id": "00000000-0000-4000-8000-000000000001", "params": null}'),
+    test.item('event', '{"id": "00000000-0000-4000-8000-000000000002", "params": {},
+                         "at": "2026-02-28T23:59:59.123456789+14:00"}'),
+    test.item('event', '{"id": "00000000-0000-4000-8000-000000000003", "at": "2024-02-29T00:00:00-0330"}'),
+    test.item('event', '{"id": "00000000-0000-4000-8000-000000000004", "at": "0001-01-01T00:00:00+05"}'),
+    test.item('event', '{"id": "00000000-0000-4000-8000-000000000005"}') - 'params' - 'session_id' - 'user_id',
+    test.item('session', jsonb_build_object('app', jsonb_build_object('version', repeat('9', 256), 'build', null))),
+    test.item('user_property', jsonb_build_object('name', 'p' || repeat('x', 23), 'value', repeat('é', 36))),
+    test.item('user_property', '{"name": "gone", "value": null}'),
+    test.item('crash', jsonb_build_object(
+      'message', repeat('é', 2048), 'reason', null, 'stack_trace', repeat('x', 131072),
+      'frames', (select jsonb_agg(v_frame) from generate_series(1, 256)), 'fingerprint', repeat('b', 64),
+      'subtitle', repeat('s', 200), 'obfuscated', true, 'build_id', 'c0ffee',
+      'keys', (select jsonb_object_agg(lpad(n::text, 64, 'k'), case when n = 1 then to_jsonb(repeat('v', 1024)) else to_jsonb(n) end)
+                 from generate_series(1, 64) n),
+      'logs', (select jsonb_agg(jsonb_build_object('at', test.iso(now()), 'message', repeat('m', 1024)))
+                 from generate_series(1, 64)),
+      'app', '{"version": "1.3.0", "build": "30", "package": "com.example.app"}'::jsonb)),
+    test.item('crash', '{"id": "00000000-0000-4000-8000-000000000006", "message": null, "stack_trace": null,
+                         "subtitle": null, "frames": null, "keys": null, "logs": null}')
+      - 'obfuscated' - 'build_id' - 'reason' - 'app',
+    test.item('trace', jsonb_build_object(
+      'kind', 'screen', 'name', repeat('n', 100), 'duration_ms', 0,
+      'attributes', (select jsonb_object_agg('a' || n, repeat('v', 100)) from generate_series(1, 16) n),
+      'metrics', (select jsonb_object_agg('m' || n, n * 1.5) from generate_series(1, 32) n))),
+    test.item('trace', '{"id": "00000000-0000-4000-8000-000000000007", "kind": "app_start", "name": "cold_start",
+                         "attributes": null, "metrics": {}}'),
+    test.item('trace', '{"id": "00000000-0000-4000-8000-000000000008", "kind": "custom"}') - 'attributes' - 'metrics');
+begin
+  perform test.reset();
+  perform test.expect(test.ingest(v_items), test.answer(jsonb_array_length(v_items) - 1, 1),
+                      'every item at its limit (removing a property that is not there is a duplicate)');
+  perform test.expect((select row(frames, keys, logs, obfuscated, build_id, reason, message, stack_trace, subtitle)::text
+                         from public.crashlytics_crashes where id = '00000000-0000-4000-8000-000000000006'),
+                      row('[]'::jsonb, '{}'::jsonb, '[]'::jsonb, false, null::text, null::text, null::text, null::text,
+                          null::text)::text,
+                      'a crash with only what it must have');
+  perform test.expect((select array_agg(params order by id) from public.crashlytics_events
+                        where id::text like '00000000-0000-4000-8000-00000000000%'),
+                      array['{}', '{}', v_items -> 3 -> 'params', v_items -> 4 -> 'params', '{}']::jsonb[],
+                      'missing params stored empty');
+  perform test.expect((select array_agg(row(attributes, metrics)::text order by id) from public.crashlytics_traces
+                        where id::text like '00000000-0000-4000-8000-00000000000%'),
+                      array['({},{})', '({},{})'], 'missing attributes and metrics stored empty');
+  perform test.expect((select array_agg(occurred_at order by id) from public.crashlytics_events
+                        where id::text like '00000000-0000-4000-8000-00000000000%' and id::text not like '%5'),
+                      array[now(), '2026-02-28T09:59:59.123457Z', '2024-02-29T03:30:00Z', '0001-01-01T00:00:00+05']::timestamptz[],
+                      'times with offsets, nanoseconds, a leap day, year 1');
+end
+$$;
+
+\echo '== times more than 24 hours ahead are stored as now()'
+do $$
+declare
+  v_session uuid := gen_random_uuid();
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(
+    test.item('event', jsonb_build_object('at', test.iso(now() + interval '24 hours 1 second'), 'params', '{"n": 1}'::jsonb)),
+    test.item('event', jsonb_build_object('at', test.iso(now() + interval '24 hours'), 'params', '{"n": 2}'::jsonb)),
+    test.item('event', jsonb_build_object('at', test.iso(now() + interval '23 hours'), 'params', '{"n": 3}'::jsonb)),
+    test.item('event', '{"at": "2026-01-01T12:00:00-03:00", "params": {"n": 4}}'),
+    test.item('event', '{"at": "9999-12-31T23:59:59Z", "params": {"n": 5}}'),
+    test.item('session', jsonb_build_object('id', v_session, 'at', test.iso(now() + interval '2 days'),
+                                            'last_seen_at', test.iso(now() + interval '3 days'))),
+    test.item('crash', jsonb_build_object('at', test.iso(now() + interval '1 year'))),
+    test.item('trace', jsonb_build_object('at', test.iso(now() + interval '25 hours')))));
+  perform test.expect((select array_agg(occurred_at order by (params ->> 'n')::int) from public.crashlytics_events),
+                      array[now(), now() + interval '24 hours', now() + interval '23 hours', '2026-01-01T15:00:00Z', now()],
+                      'events');
+  perform test.expect((select row(started_at, last_seen_at)::text from public.crashlytics_sessions),
+                      row(now(), now())::text, 'the session');
+  perform test.expect((select occurred_at from public.crashlytics_crashes), now(), 'the crash');
+  perform test.expect((select row(first_seen_at, last_seen_at)::text from public.crashlytics_issues), row(now(), now())::text,
+                      'the issue');
+  perform test.expect((select occurred_at from public.crashlytics_traces), now(), 'the trace');
+end
+$$;
+
+-- =============================================================================
+-- Ingest: the rate limit
+-- =============================================================================
+
+\echo '== past max_calls_per_minute a call stores nothing and says when to try again'
+do $$
+declare
+  v_install uuid := md5('limited')::uuid;
+  v_items jsonb;
+  v_limited jsonb := '{"accepted": 0, "duplicates": 0, "rejected": [], "retry_after_s": 60}';
+begin
+  perform test.reset();
+  update public.crashlytics_settings set max_calls_per_minute = 2;
+  perform test.expect(test.ingest(jsonb_build_array(test.item('event')), v_install), test.answer(1, 0), 'call 1');
+  perform test.expect(test.ingest(jsonb_build_array(test.item('event')), v_install), test.answer(1, 0), 'call 2');
+  update public.crashlytics_installs set last_seen_at = now() - interval '1 hour', model = 'Pixel 7';
+
+  v_items := jsonb_build_array(test.item('event'), test.item('session'), test.item('crash', '{"fatal": true}'),
+                               test.item('trace'), test.item('user_property'), test.item('event', '{"name": "1bad"}'));
+  perform test.expect(test.ingest(v_items, v_install), v_limited::jsonb, 'call 3, as the window started now()');
+  perform test.expect((select count(*) from public.crashlytics_events), 2::bigint, 'events');
+  perform test.expect((select count(*) from public.crashlytics_sessions), 0::bigint, 'sessions');
+  perform test.expect((select count(*) from public.crashlytics_crashes), 0::bigint, 'crashes');
+  perform test.expect((select count(*) from public.crashlytics_issues), 0::bigint, 'issues');
+  perform test.expect((select count(*) from public.crashlytics_traces), 0::bigint, 'traces');
+  perform test.expect((select row(properties, last_seen_at, model)::text from public.crashlytics_installs),
+                      row('{}'::jsonb, now() - interval '1 hour', 'Pixel 7')::text, 'the install');
+
+  update public.crashlytics_installs set rate_window_started_at = now() - interval '45.5 seconds';
+  perform test.expect(test.ingest(v_items, v_install) -> 'retry_after_s', '15'::jsonb, '14.5 seconds left, rounded up');
+  update public.crashlytics_installs set rate_window_started_at = now() - interval '59.9 seconds';
+  perform test.expect(test.ingest(v_items, v_install) -> 'retry_after_s', '1'::jsonb, 'a tenth of a second left');
+
+  perform test.expect(test.ingest(jsonb_build_array(test.item('event')), md5('other')::uuid), test.answer(1, 0),
+                      'another install has its own count');
+
+  update public.crashlytics_installs set rate_window_started_at = now() - interval '60 seconds' where install_id = v_install;
+  perform test.expect(test.ingest(v_items, v_install), test.answer(5, 0, '[{"index": 5, "reason": "event name"}]'),
+                      'a minute later');
+  perform test.expect((select row(rate_window_calls, rate_window_started_at)::text from public.crashlytics_installs
+                        where install_id = v_install), row(1, now())::text, 'a new window');
+
+  update public.crashlytics_settings set max_calls_per_minute = 3;
+  perform test.expect(test.ingest(jsonb_build_array(test.item('event')), v_install), test.answer(1, 0),
+                      'a higher limit applies at once');
+end
+$$;
+
+-- =============================================================================
+-- Ingest: the install
+-- =============================================================================
+
+\echo '== the install keeps its first sighting, the latest device, app and user_id, and the signed-in user'
+do $$
+declare
+  v_other jsonb;
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(test.item('event', '{"user_id": "u-1"}')));
+  update public.crashlytics_installs set first_seen_at = now() - interval '30 days', last_seen_at = now() - interval '1 day';
+
+  -- Another device and version for the same install: an app update, an OS update.
+  v_other := test.batch(jsonb_build_array(
+    test.item('event', jsonb_build_object('user_id', 'u-2', 'at', test.iso(now() - interval '1 minute'))),
+    test.item('crash', jsonb_build_object('user_id', 'u-old', 'at', test.iso(now() - interval '2 days'),
+                                          'app', '{"version": "1.3.0", "build": "30", "package": null}'::jsonb)),
+    test.item('event', jsonb_build_object('user_id', 'u-later', 'at', test.iso(now()), 'name', '1bad'))))
+    || '{"app": {"version": "1.5.0", "build": "40", "package": "com.example.app"},
+         "device": {"platform": "ios", "os_version": "18.2", "model": "iPhone15,2", "manufacturer": "Apple", "locale": "en_US"}}';
+  perform public.crashlytics_ingest(v_other);
+  perform test.expect((select to_jsonb(i) - 'properties' - 'rate_window_started_at' - 'rate_window_calls'
+                         from public.crashlytics_installs i),
+                      jsonb_build_object('install_id', test.install(), 'first_seen_at', now() - interval '30 days',
+                                         'last_seen_at', now(), 'user_id', 'u-2', 'auth_user_id', null, 'platform', 'ios',
+                                         'os_version', '18.2', 'model', 'iPhone15,2', 'manufacturer', 'Apple',
+                                         'locale', 'en_US', 'app_version', '1.5.0', 'app_build', '40'),
+                      'the install: the user of the latest valid item, the batch''s app');
+  perform test.expect((select row(app_version, app_build, user_id)::text from public.crashlytics_crashes),
+                      '(1.3.0,30,u-old)', 'the crash keeps its own app and user');
+  perform test.expect((select row(first_version, last_version)::text from public.crashlytics_issues),
+                      '(1.3.0,1.3.0)', 'so does its issue');
+  perform test.expect((select string_agg(user_id || ':' || app_version, ' ' order by occurred_at) from public.crashlytics_events),
+                      'u-2:1.5.0 u-1:1.4.0', 'each event its own user and the batch''s app');
+
+  -- Signed out: the latest item says so.
+  perform test.ingest(jsonb_build_array(test.item('event', '{"user_id": "u-3"}'),
+                                        test.item('event', jsonb_build_object('at', test.iso(now() + interval '1 second')))));
+  perform test.expect((select user_id from public.crashlytics_installs), null, 'user_id after signing out');
+  perform test.ingest(jsonb_build_array(test.item('event', '{"user_id": "u-4", "name": "1bad"}')));
+  perform test.expect((select user_id from public.crashlytics_installs), null, 'no valid item, no change');
+
+  -- auth.uid(), when there is one.
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  perform test.ingest(jsonb_build_array(test.item('event')));
+  perform test.act_as('postgres');
+  perform test.expect((select auth_user_id from public.crashlytics_installs), md5('alice')::uuid, 'signed in as alice');
+  perform test.act_as('anon');
+  perform test.ingest(jsonb_build_array(test.item('event')));
+  perform test.act_as('postgres');
+  perform test.expect((select auth_user_id from public.crashlytics_installs), md5('alice')::uuid, 'then with the anon key');
+  perform set_config('request.jwt.claims', '', true);
+  perform test.ingest(jsonb_build_array(test.item('event')));
+  perform test.expect((select auth_user_id from public.crashlytics_installs), md5('alice')::uuid, 'then with no JWT');
+  perform set_config('request.jwt.claims', '{"sub": "user_2abc"}', true);
+  perform test.expect(test.ingest(jsonb_build_array(test.item('event'))), test.answer(1, 0), 'a sub that is not a uuid');
+  perform set_config('request.jwt.claims', 'not json', true);
+  perform test.expect(test.ingest(jsonb_build_array(test.item('event'))), test.answer(1, 0), 'claims that are not JSON');
+  perform test.expect((select auth_user_id from public.crashlytics_installs), md5('alice')::uuid, 'then with those');
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  perform test.ingest(jsonb_build_array(test.item('event')));
+  perform test.act_as('postgres');
+  perform test.expect((select auth_user_id from public.crashlytics_installs), md5('bob')::uuid, 'then as bob');
+end
+$$;
+
+-- =============================================================================
+-- Ingest: sessions
+-- =============================================================================
+
+\echo '== a session is upserted: last_seen_at only moves forward, never another install''s'
+do $$
+declare
+  v_id uuid := gen_random_uuid();
+  v_item jsonb := test.item('session', jsonb_build_object('id', v_id, 'at', test.iso(now() - interval '1 hour'),
+                                                          'last_seen_at', test.iso(now() - interval '30 minutes')));
+begin
+  perform test.reset();
+  perform test.expect(test.ingest(jsonb_build_array(v_item)), test.answer(1, 0), 'new');
+  perform test.expect(test.ingest(jsonb_build_array(v_item)), test.answer(0, 1), 'again');
+  perform test.expect(test.ingest(jsonb_build_array(v_item || jsonb_build_object('last_seen_at', test.iso(now() - interval '10 minutes'),
+                                                                                 'user_id', 'u-1'))),
+                      test.answer(1, 0), 'seen later, signed in');
+  perform test.expect(test.ingest(jsonb_build_array(v_item || jsonb_build_object('last_seen_at', test.iso(now() - interval '20 minutes'),
+                                                                                 'user_id', 'u-2'))),
+                      test.answer(0, 1), 'an older copy');
+  perform test.expect((select row(started_at, last_seen_at, user_id)::text from public.crashlytics_sessions),
+                      row(now() - interval '1 hour', now() - interval '10 minutes', 'u-1')::text, 'the session');
+
+  -- Three copies in one batch: the latest wins.
+  perform test.expect(test.ingest(jsonb_build_array(
+                        v_item || jsonb_build_object('last_seen_at', test.iso(now() - interval '2 minutes'), 'user_id', 'u-3'),
+                        v_item || jsonb_build_object('last_seen_at', test.iso(now() - interval '1 minute'), 'user_id', 'u-4'),
+                        v_item || jsonb_build_object('last_seen_at', test.iso(now() - interval '3 minutes'), 'user_id', 'u-5'))),
+                      test.answer(1, 2), 'three copies in a batch');
+  perform test.expect((select row(last_seen_at, user_id)::text from public.crashlytics_sessions),
+                      row(now() - interval '1 minute', 'u-4')::text, 'the latest copy');
+
+  perform test.expect(test.ingest(jsonb_build_array(v_item || jsonb_build_object('last_seen_at', test.iso(now()))),
+                                  md5('intruder')::uuid),
+                      test.answer(0, 1), 'another install with the same session id');
+  perform test.expect((select row(install_id, last_seen_at)::text from public.crashlytics_sessions),
+                      row(test.install(), now() - interval '1 minute')::text, 'untouched by the other install');
+
+  perform test.ingest(jsonb_build_array(test.item('session', jsonb_build_object('at', test.iso(now()),
+                                                                                'last_seen_at', test.iso(now() - interval '1 hour')))));
+  perform test.expect((select count(*) from public.crashlytics_sessions where last_seen_at = started_at and started_at = now()),
+                      1::bigint, 'a last_seen_at before at is at');
+end
+$$;
+
+\echo '== a fatal crash marks its session crashed, whichever arrives first'
+do $$
+declare
+  s uuid[] := array(select gen_random_uuid() from generate_series(1, 8));
+begin
+  perform test.reset();
+  -- 1: the session, then the crash in a later batch.
+  perform test.ingest(jsonb_build_array(test.item('session', jsonb_build_object('id', s[1]))));
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('session_id', s[1], 'fatal', true))));
+  -- 2: the crash, then the session, in one batch.
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('session_id', s[2], 'fatal', true)),
+                                        test.item('session', jsonb_build_object('id', s[2]))));
+  -- 3: the session, then the crash, in one batch.
+  perform test.ingest(jsonb_build_array(test.item('session', jsonb_build_object('id', s[3])),
+                                        test.item('crash', jsonb_build_object('session_id', s[3], 'fatal', true))));
+  -- 4: the crash, then the session in a later batch (a native crash read at the next launch).
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('session_id', s[4], 'fatal', true))));
+  perform test.ingest(jsonb_build_array(test.item('session', jsonb_build_object('id', s[4]))));
+  -- 5: a non-fatal crash.
+  perform test.ingest(jsonb_build_array(test.item('session', jsonb_build_object('id', s[5])),
+                                        test.item('crash', jsonb_build_object('session_id', s[5], 'fatal', false))));
+  -- 6: a fatal crash of another install with the same session id, before and after.
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('session_id', s[6], 'fatal', true))),
+                      md5('intruder')::uuid);
+  perform test.ingest(jsonb_build_array(test.item('session', jsonb_build_object('id', s[6]))));
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('session_id', s[6], 'fatal', true))),
+                      md5('intruder')::uuid);
+  -- 7: crashed, then seen again.
+  perform test.ingest(jsonb_build_array(test.item('session', jsonb_build_object('id', s[7])),
+                                        test.item('crash', jsonb_build_object('session_id', s[7], 'fatal', true))));
+  perform test.ingest(jsonb_build_array(test.item('session', jsonb_build_object('id', s[7], 'last_seen_at',
+                                                                                test.iso(now() + interval '1 minute')))));
+  -- 8: a fatal crash with no session.
+  perform test.ingest(jsonb_build_array(test.item('crash', '{"fatal": true, "session_id": null}'),
+                                        test.item('session', jsonb_build_object('id', s[8]))));
+
+  perform test.expect((select string_agg(array_position(s, id) || ':' || crashed, ' ' order by array_position(s, id))
+                         from public.crashlytics_sessions),
+                      '1:true 2:true 3:true 4:true 5:false 6:false 7:true 8:false', 'crashed, per session');
+end
+$$;
+
+-- =============================================================================
+-- Ingest: issues
+-- =============================================================================
+
+\echo '== crashes group into issues by fingerprint'
+do $$
+declare
+  v_a text := repeat('a', 64);
+  v_b text := repeat('b', 64);
+  v_issue public.crashlytics_issues;
+begin
+  perform test.reset();
+  perform test.expect(test.ingest(jsonb_build_array(
+    test.item('crash', jsonb_build_object('fingerprint', v_a, 'at', test.iso(now() - interval '1 day'))),
+    test.item('crash', jsonb_build_object('fingerprint', v_b, 'kind', 'signal', 'title', 'libapp.so - 0x1e26d7',
+                                          'subtitle', 'SIGSEGV: SEGV_MAPERR', 'exception_type', 'SIGSEGV', 'fatal', true)),
+    test.item('crash', jsonb_build_object('fingerprint', v_a, 'at', test.iso(now() - interval '2 days'),
+                                          'title', 'first title', 'subtitle', null, 'kind', 'flutter',
+                                          'app', '{"version": "1.3.0", "build": "30"}'::jsonb)))),
+    test.answer(3, 0), 'three crashes');
+  perform test.expect((select count(*) from public.crashlytics_issues), 2::bigint, 'two issues');
+
+  v_issue := test.issue(v_a);
+  perform test.expect(to_jsonb(v_issue) - 'id' - 'fingerprint' - 'closed_at' - 'notes',
+                      jsonb_build_object('title', 'first title', 'subtitle', null, 'kind', 'flutter', 'fatal', false,
+                                         'status', 'open', 'crash_count', 2,
+                                         'first_seen_at', now() - interval '2 days', 'first_version', '1.3.0',
+                                         'last_seen_at', now() - interval '1 day', 'last_version', '1.4.0'),
+                      'the issue of a: named after its first crash');
+  perform test.expect((select count(*) from public.crashlytics_crashes where issue_id = v_issue.id), 2::bigint, 'its crashes');
+  perform test.expect(to_jsonb(test.issue(v_b)) - 'id' - 'fingerprint' - 'closed_at' - 'notes'
+                        - 'first_seen_at' - 'last_seen_at',
+                      jsonb_build_object('title', 'libapp.so - 0x1e26d7', 'subtitle', 'SIGSEGV: SEGV_MAPERR', 'kind', 'signal',
+                                         'fatal', true, 'status', 'open', 'crash_count', 1,
+                                         'first_version', '1.4.0', 'last_version', '1.4.0'),
+                      'the issue of b');
+
+  -- Later: an older crash from an older version (a native report read late), a newer one, a fatal one.
+  perform test.ingest(jsonb_build_array(
+    test.item('crash', jsonb_build_object('fingerprint', v_a, 'at', test.iso(now() - interval '3 days'),
+                                          'app', '{"version": "1.2.0", "build": "20"}'::jsonb)),
+    test.item('crash', jsonb_build_object('fingerprint', v_a, 'at', test.iso(now() - interval '1 hour'), 'fatal', true,
+                                          'title', 'other title'))));
+  perform test.expect(to_jsonb(test.issue(v_a)) - 'id' - 'fingerprint' - 'closed_at' - 'notes',
+                      jsonb_build_object('title', 'first title', 'subtitle', null, 'kind', 'flutter', 'fatal', true,
+                                         'status', 'open', 'crash_count', 4,
+                                         'first_seen_at', now() - interval '3 days', 'first_version', '1.2.0',
+                                         'last_seen_at', now() - interval '1 hour', 'last_version', '1.4.0'),
+                      'the issue of a, later');
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('fingerprint', v_a, 'fatal', false,
+                                                                              'at', test.iso(now() - interval '2 hours')))));
+  perform test.expect(row((test.issue(v_a)).fatal, (test.issue(v_a)).last_seen_at, (test.issue(v_a)).crash_count)::text,
+                      row(true, now() - interval '1 hour', 5)::text, 'fatal stays, last_seen_at does not go back');
+  perform test.expect_counts_true();
+end
+$$;
+
+\echo '== a closed issue regresses on a new crash, a muted one stays muted, a duplicate changes neither'
+do $$
+declare
+  v_crash jsonb := test.item('crash');
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(v_crash));
+  update public.crashlytics_issues set status = 'closed', closed_at = now() - interval '1 day';
+  perform test.ingest(jsonb_build_array(v_crash));
+  perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count)::text,
+                      '(closed,1)', 'a duplicate');
+  perform test.ingest(jsonb_build_array(test.item('crash')));
+  perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count,
+                          (test.issue(repeat('a', 64))).closed_at)::text,
+                      row('regressed', 2, now() - interval '1 day')::text, 'a new crash');
+  perform test.ingest(jsonb_build_array(test.item('crash')));
+  perform test.expect((test.issue(repeat('a', 64))).status, 'regressed', 'regressed stays regressed');
+
+  update public.crashlytics_issues set status = 'muted';
+  perform test.ingest(jsonb_build_array(test.item('crash', '{"fatal": true}')));
+  perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count)::text,
+                      '(muted,4)', 'muted, counted');
+end
+$$;
+
+-- =============================================================================
+-- Ingest: user properties
+-- =============================================================================
+
+\echo '== user properties merge, null removes, at most 25 per install'
+do $$
+begin
+  perform test.reset();
+  perform test.expect(test.ingest(jsonb_build_array(test.item('user_property'))), test.answer(1, 0), 'set');
+  perform test.expect(test.ingest(jsonb_build_array(test.item('user_property'))), test.answer(0, 1), 'set to the same');
+  perform test.expect(test.ingest(jsonb_build_array(test.item('user_property', '{"name": "plan", "value": "free"}'),
+                                                    test.item('user_property', '{"name": "level", "value": "3"}'))),
+                      test.answer(2, 0), 'changed and added');
+  perform test.expect((select properties from public.crashlytics_installs), '{"plan": "free", "level": "3"}'::jsonb, 'merged');
+  perform test.expect(test.ingest(jsonb_build_array(test.item('user_property', '{"name": "plan", "value": null}'),
+                                                    test.item('user_property', '{"name": "plan", "value": null}'))),
+                      test.answer(1, 1), 'removed, then removed again');
+  perform test.expect((select properties from public.crashlytics_installs), '{"level": "3"}'::jsonb, 'removed');
+  perform test.expect(test.ingest(jsonb_build_array(test.item('user_property', '{"name": "plan", "value": "pro"}'),
+                                                    test.item('user_property', '{"name": "plan", "value": "max"}'))),
+                      test.answer(2, 0), 'set twice in a batch');
+  perform test.expect((select properties ->> 'plan' from public.crashlytics_installs), 'max', 'the later wins');
+
+  -- Up to 25.
+  perform test.ingest((select jsonb_agg(test.item('user_property', jsonb_build_object('name', 'p' || n, 'value', 'v')))
+                         from generate_series(1, 23) n));
+  perform test.expect((select count(*) from public.crashlytics_installs, jsonb_object_keys(properties)), 25::bigint, '25');
+  perform test.expect(test.ingest(jsonb_build_array(
+                        test.item('user_property', '{"name": "p24", "value": "v"}'),
+                        test.item('event', '{"name": "1bad"}'),
+                        test.item('user_property', '{"name": "p1", "value": "changed"}'),
+                        test.item('user_property', '{"name": "p2", "value": null}'),
+                        test.item('user_property', '{"name": "p25", "value": "v"}'),
+                        test.item('user_property', '{"name": "p26", "value": "v"}'))),
+                      test.answer(3, 0, '[{"index": 0, "reason": "user_property limit"}, {"index": 1, "reason": "event name"},
+                                         {"index": 5, "reason": "user_property limit"}]'),
+                      'the 26th is refused, a change is not, a removal makes room');
+  perform test.expect((select properties - array(select 'p' || n from generate_series(3, 23) n)
+                         from public.crashlytics_installs),
+                      '{"plan": "max", "level": "3", "p1": "changed", "p25": "v"}'::jsonb, 'the properties');
+  perform test.expect((select count(*) from public.crashlytics_installs, jsonb_object_keys(properties)), 25::bigint,
+                      'still 25');
+
+  perform test.ingest(jsonb_build_array(test.item('user_property', '{"name": "plan", "value": "x"}')), md5('other')::uuid);
+  perform test.expect((select properties from public.crashlytics_installs where install_id = md5('other')::uuid),
+                      '{"plan": "x"}'::jsonb, 'per install');
+end
+$$;
+
+\echo '== 500 items in one batch'
+do $$
+declare
+  v_items jsonb;
+  v_started timestamptz;
+begin
+  perform test.reset();
+  v_items := (select jsonb_agg(case n % 5
+                                 when 0 then test.item('event', jsonb_build_object('session_id', md5('s' || n % 50)::uuid))
+                                 when 1 then test.item('crash', jsonb_build_object('fingerprint', md5('f' || (n / 5) % 20) || md5('f'),
+                                                                                   'fatal', n % 2 = 0,
+                                                                                   'session_id', md5('s' || n % 50)::uuid))
+                                 when 2 then test.item('trace')
+                                 when 3 then test.item('session', jsonb_build_object('id', md5('session' || n)::uuid))
+                                 else test.item('user_property', jsonb_build_object('name', 'p' || n % 25, 'value', 'v' || n))
+                               end)
+                from generate_series(0, 499) n);
+  v_started := clock_timestamp();
+  perform test.expect(test.ingest(v_items), test.answer(500, 0), 'the first time');
+  -- Each of the 5 properties is set 20 times in the batch, so sending it
+  -- again changes each of them 20 times again; the rest are duplicates.
+  perform test.expect(test.ingest(v_items), test.answer(100, 400), 'again');
+  perform test.expect(clock_timestamp() - v_started < interval '10 seconds', true, 'both calls take under 10 seconds');
+  perform test.expect((select count(*) from public.crashlytics_issues), 20::bigint, 'issues');
+  perform test.expect((select sum(crash_count) from public.crashlytics_issues), 100::numeric, 'crash_count');
+  perform test.expect_counts_true();
+end
+$$;
+
+-- =============================================================================
+-- Admins
+-- =============================================================================
+
+\echo '== crashlytics_is_admin is true for the users in crashlytics_admins'
+do $$
+begin
+  insert into public.crashlytics_admins (user_id) values (md5('alice')::uuid);
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  perform test.expect(public.crashlytics_is_admin(), true, 'alice');
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  perform test.expect(public.crashlytics_is_admin(), false, 'bob');
+  perform test.act_as('authenticated');
+  perform test.expect(public.crashlytics_is_admin(), false, 'no sub');
+  perform set_config('request.jwt.claims', '{"sub": "user_2abc"}', true);
+  perform test.expect(public.crashlytics_is_admin(), false, 'a sub that is not a uuid');
+  perform test.act_as('postgres');
+
+  delete from auth.users where id = md5('alice')::uuid;
+  perform test.expect((select count(*) from public.crashlytics_admins), 0::bigint, 'deleting the user deletes the admin');
+  insert into auth.users (id) values (md5('alice')::uuid);
+end
+$$;
+
+-- =============================================================================
+-- Symbolication
+-- =============================================================================
+
+\echo '== crashlytics_symbolicate moves a crash to the issue of its new fingerprint and deletes an emptied issue'
+do $$
+declare
+  v_old text := repeat('c', 64);
+  v_new text := repeat('d', 64);
+  v_one jsonb := test.item('crash', jsonb_build_object('fingerprint', v_old, 'obfuscated', true, 'build_id', 'b1',
+                                                       'kind', 'signal', 'fatal', true, 'at', test.iso(now() - interval '2 days'),
+                                                       'app', '{"version": "1.3.0", "build": "30"}'::jsonb));
+  v_two jsonb := test.item('crash', jsonb_build_object('fingerprint', v_old, 'obfuscated', true, 'build_id', 'b1',
+                                                       'kind', 'signal', 'at', test.iso(now() - interval '1 day')));
+  v_three jsonb := test.item('crash', jsonb_build_object('fingerprint', v_old, 'obfuscated', true, 'build_id', 'b2',
+                                                         'kind', 'signal'));
+  v_frames jsonb := '[{"symbol": "Cart::checkout()", "file": "cart.cc", "line": 12, "module": "libapp.so", "in_app": true}]';
+  v_issue bigint;
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(v_one, v_two, v_three, test.item('crash', '{"obfuscated": true, "build_id": "b1"}')));
+  -- The last one already has its readable trace.
+  update public.crashlytics_crashes set symbolicated_stack_trace = 'done' where fingerprint = repeat('a', 64);
+
+  perform test.act_as('service_role');
+  perform test.expect((select array_agg(id::text order by occurred_at) from public.crashlytics_unsymbolicated()),
+                      array[v_one ->> 'id', v_two ->> 'id', v_three ->> 'id'], 'unsymbolicated, oldest first');
+  perform test.expect((select array_agg(id::text order by occurred_at) from public.crashlytics_unsymbolicated('b1')),
+                      array[v_one ->> 'id', v_two ->> 'id'], 'of one build');
+  perform test.expect((select array_agg(id::text) from public.crashlytics_unsymbolicated(null, 1)),
+                      array[v_one ->> 'id'], 'at most p_limit');
+  perform test.expect((select array_agg(id::text) from public.crashlytics_unsymbolicated('nope')), null, 'an unknown build');
+  perform test.expect((select to_jsonb(c) ? 'stack_trace' and to_jsonb(c) ? 'frames' and to_jsonb(c) ? 'build_id'
+                         from public.crashlytics_unsymbolicated() c limit 1), true, 'whole rows');
+
+  v_issue := public.crashlytics_symbolicate((v_one ->> 'id')::uuid, 'readable trace', v_frames, v_new,
+                                            'cart.cc - Cart::checkout()', 'SIGSEGV: SEGV_MAPERR');
+  perform test.act_as('postgres');
+  perform test.expect((select to_jsonb(c) - 'received_at' - 'id' - 'install_id' - 'occurred_at' - 'keys' - 'logs' - 'message'
+                         - 'reason' - 'session_id' - 'user_id' - 'exception_type' - 'platform' - 'os_version' - 'model'
+                         from public.crashlytics_crashes c where c.id = (v_one ->> 'id')::uuid),
+                      jsonb_build_object('issue_id', v_issue, 'fatal', true, 'kind', 'signal',
+                                         'stack_trace', v_one -> 'stack_trace', 'symbolicated_stack_trace', 'readable trace',
+                                         'frames', v_frames, 'fingerprint', v_new, 'title', 'cart.cc - Cart::checkout()',
+                                         'subtitle', 'SIGSEGV: SEGV_MAPERR', 'obfuscated', true, 'build_id', 'b1',
+                                         'app_version', '1.3.0', 'app_build', '30'),
+                      'the symbolicated crash');
+  perform test.expect(to_jsonb(test.issue(v_new)) - 'closed_at' - 'notes',
+                      jsonb_build_object('id', v_issue, 'fingerprint', v_new, 'title', 'cart.cc - Cart::checkout()',
+                                         'subtitle', 'SIGSEGV: SEGV_MAPERR', 'kind', 'signal', 'fatal', true, 'status', 'open',
+                                         'crash_count', 1, 'first_seen_at', now() - interval '2 days', 'first_version', '1.3.0',
+                                         'last_seen_at', now() - interval '2 days', 'last_version', '1.3.0'),
+                      'the new issue');
+  perform test.expect((test.issue(v_old)).crash_count, 2::bigint, 'the old issue counts one less');
+  perform test.expect_counts_true();
+
+  perform test.act_as('service_role');
+  perform test.expect((select array_agg(id::text order by occurred_at) from public.crashlytics_unsymbolicated()),
+                      array[v_two ->> 'id', v_three ->> 'id'], 'unsymbolicated after one');
+  perform test.expect(public.crashlytics_symbolicate((v_two ->> 'id')::uuid, 'readable 2', v_frames, v_new, 'other', null),
+                      v_issue, 'the second one, into the same issue');
+  perform test.expect(public.crashlytics_symbolicate((v_three ->> 'id')::uuid, 'readable 3', v_frames, v_new, 'other', null),
+                      v_issue, 'the third one');
+  perform test.expect((select count(*) from public.crashlytics_unsymbolicated()), 0::bigint, 'none left');
+  perform test.act_as('postgres');
+  perform test.expect((select count(*) from public.crashlytics_issues where fingerprint = v_old), 0::bigint,
+                      'the emptied issue is deleted');
+  perform test.expect(to_jsonb(test.issue(v_new)) - 'id' - 'fingerprint' - 'closed_at' - 'notes' - 'subtitle',
+                      jsonb_build_object('title', 'cart.cc - Cart::checkout()', 'kind', 'signal', 'fatal', true,
+                                         'status', 'open', 'crash_count', 3,
+                                         'first_seen_at', now() - interval '2 days', 'first_version', '1.3.0',
+                                         'last_seen_at', now(), 'last_version', '1.4.0'),
+                      'the new issue keeps its title and counts three');
+
+  -- Again with the same arguments: nothing changes.
+  perform test.act_as('service_role');
+  perform public.crashlytics_symbolicate((v_three ->> 'id')::uuid, 'readable 3', v_frames, v_new, 'other', null);
+  perform test.act_as('postgres');
+  perform test.expect((test.issue(v_new)).crash_count, 3::bigint, 'symbolicated twice');
+
+  -- Into an issue that exists, out of one that keeps crashes.
+  perform test.act_as('service_role');
+  perform test.expect(public.crashlytics_symbolicate((v_three ->> 'id')::uuid, 'readable 3', v_frames, repeat('a', 64),
+                                                     'other', null),
+                      (test.issue(repeat('a', 64))).id, 'into an issue that exists');
+  perform test.act_as('postgres');
+  perform test.expect(row((test.issue(v_new)).crash_count, (test.issue(repeat('a', 64))).crash_count)::text, '(2,2)',
+                      'both issues counted');
+  perform test.expect_counts_true();
+
+  -- The app sends the batch again (its answer was lost): the crashes are
+  -- duplicates, and no issue comes back for the old fingerprint.
+  perform test.expect(test.ingest(jsonb_build_array(v_one, v_two, v_three)), test.answer(0, 3), 'the batch again');
+  perform test.expect((select count(*) from public.crashlytics_issues where fingerprint = v_old), 0::bigint,
+                      'no issue for the old fingerprint');
+  perform test.expect_counts_true();
+
+  perform test.act_as('service_role');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                   gen_random_uuid(), 'trace', '[]', v_new, 'title'), 'P0002');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, null, %L, %L, %L, null)',
+                                   v_one ->> 'id', '[]', v_new, 'title'), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                   v_one ->> 'id', 'trace', '{}', v_new, 'title'), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, null, %L, %L, null)',
+                                   v_one ->> 'id', 'trace', v_new, 'title'), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                   v_one ->> 'id', 'trace', '[{"line": "12"}]', v_new, 'title'), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                   v_one ->> 'id', 'trace', '[]', 'D' || repeat('d', 63), 'title'), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, null, %L, null)',
+                                   v_one ->> 'id', 'trace', '[]', 'title'), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, null, null)',
+                                   v_one ->> 'id', 'trace', '[]', v_new), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, %L)',
+                                   v_one ->> 'id', 'trace', '[]', v_new, 'title', repeat('s', 201)), '22023');
+  perform test.act_as('postgres');
+  perform test.expect((select symbolicated_stack_trace from public.crashlytics_crashes where id = (v_one ->> 'id')::uuid),
+                      'readable trace', 'a refused call changes nothing');
+end
+$$;
+
+-- =============================================================================
+-- Retention
+-- =============================================================================
+
+\echo '== crashlytics_prune deletes what is older than retention_days, then the issues left with no crash'
+do $$
+declare
+  v_old text := test.iso(now() - interval '30 days 1 second');
+  v_kept text := test.iso(now() - interval '30 days');
+  v_a text := repeat('a', 64);
+  v_b text := repeat('b', 64);
+begin
+  perform test.reset();
+  update public.crashlytics_settings set retention_days = 30;
+  perform test.ingest(jsonb_build_array(
+    test.item('event', jsonb_build_object('at', v_old)),
+    test.item('event', jsonb_build_object('at', v_kept)),
+    test.item('trace', jsonb_build_object('at', v_old)),
+    test.item('trace', jsonb_build_object('at', v_kept)),
+    -- By when it started: still seen today, but started too long ago.
+    test.item('session', jsonb_build_object('at', v_old, 'last_seen_at', test.iso(now()))),
+    test.item('session', jsonb_build_object('at', v_kept)),
+    test.item('crash', jsonb_build_object('fingerprint', v_a, 'at', v_old, 'fatal', true)),
+    test.item('crash', jsonb_build_object('fingerprint', v_a, 'at', v_kept)),
+    test.item('crash', jsonb_build_object('fingerprint', v_a, 'at', v_kept)),
+    test.item('crash', jsonb_build_object('fingerprint', v_b, 'at', v_old)),
+    test.item('crash', jsonb_build_object('fingerprint', v_b, 'at', v_old))));
+
+  perform test.act_as('service_role');
+  perform public.crashlytics_prune();
+  perform test.act_as('postgres');
+  perform test.expect((select string_agg(x, ' ' order by x) from (
+                         select 'event:' || occurred_at from public.crashlytics_events union all
+                         select 'trace:' || occurred_at from public.crashlytics_traces union all
+                         select 'session:' || started_at from public.crashlytics_sessions union all
+                         select 'crash:' || occurred_at from public.crashlytics_crashes) t(x)),
+                      (select string_agg(x || (now() - interval '30 days'), ' ' order by x)
+                         from unnest(array['crash:', 'crash:', 'event:', 'session:', 'trace:']) x),
+                      'what is left: what is 30 days old');
+  perform test.expect(to_jsonb(test.issue(v_a)) - 'id' - 'fingerprint' - 'title' - 'subtitle' - 'kind' - 'closed_at' - 'notes',
+                      jsonb_build_object('fatal', true, 'status', 'open', 'crash_count', 2,
+                                         'first_seen_at', now() - interval '30 days 1 second', 'first_version', '1.4.0',
+                                         'last_seen_at', now() - interval '30 days', 'last_version', '1.4.0'),
+                      'the issue that keeps crashes counts two, and keeps when it was seen');
+  perform test.expect((select count(*) from public.crashlytics_issues where fingerprint = v_b), 0::bigint,
+                      'the issue left with none is deleted');
+  perform test.expect_counts_true();
+
+  update public.crashlytics_settings set retention_days = 31;
+  perform public.crashlytics_prune();
+  perform test.expect((select count(*) from public.crashlytics_crashes), 2::bigint, 'a longer retention deletes nothing more');
+  update public.crashlytics_settings set retention_days = 29;
+  perform public.crashlytics_prune();
+  perform test.expect((select (select count(*) from public.crashlytics_events) + (select count(*) from public.crashlytics_traces)
+                            + (select count(*) from public.crashlytics_sessions) + (select count(*) from public.crashlytics_crashes)
+                            + (select count(*) from public.crashlytics_issues)), 0::bigint, 'a shorter one deletes the rest');
+end
+$$;
+
+-- =============================================================================
+-- Running the script again
+-- =============================================================================
+
+\echo '== running the script again keeps the data and the settings'
+do $$
+begin
+  perform test.reset();
+  update public.crashlytics_settings set retention_days = 45, max_calls_per_minute = 77;
+  perform test.ingest(jsonb_build_array(test.item('session'), test.item('event'), test.item('crash'), test.item('trace'),
+                                        test.item('user_property')));
+  insert into public.crashlytics_admins (user_id) values (md5('bob')::uuid);
+  perform set_config('test.before', (select jsonb_build_object(
+    'settings', (select jsonb_agg(to_jsonb(s)) from public.crashlytics_settings s),
+    'installs', (select jsonb_agg(to_jsonb(i)) from public.crashlytics_installs i),
+    'sessions', (select jsonb_agg(to_jsonb(s)) from public.crashlytics_sessions s),
+    'events', (select jsonb_agg(to_jsonb(e)) from public.crashlytics_events e),
+    'issues', (select jsonb_agg(to_jsonb(i)) from public.crashlytics_issues i),
+    'crashes', (select jsonb_agg(to_jsonb(c)) from public.crashlytics_crashes c),
+    'traces', (select jsonb_agg(to_jsonb(t)) from public.crashlytics_traces t),
+    'admins', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_admins a)))::text, false);
+end
+$$;
+\ir ../crashlytics.sql
+do $$
+begin
+  perform test.expect((select jsonb_build_object(
+    'settings', (select jsonb_agg(to_jsonb(s)) from public.crashlytics_settings s),
+    'installs', (select jsonb_agg(to_jsonb(i)) from public.crashlytics_installs i),
+    'sessions', (select jsonb_agg(to_jsonb(s)) from public.crashlytics_sessions s),
+    'events', (select jsonb_agg(to_jsonb(e)) from public.crashlytics_events e),
+    'issues', (select jsonb_agg(to_jsonb(i)) from public.crashlytics_issues i),
+    'crashes', (select jsonb_agg(to_jsonb(c)) from public.crashlytics_crashes c),
+    'traces', (select jsonb_agg(to_jsonb(t)) from public.crashlytics_traces t),
+    'admins', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_admins a))),
+    current_setting('test.before')::jsonb, 'every row after running the script again');
+end
+$$;
+
+\echo '== where pg_cron exists, the script schedules crashlytics_prune daily, once however often it runs'
+-- pg_cron's schema, cut down to what the script touches: its jobs, and
+-- schedule and unschedule. schedule only inserts, so a script that ran twice
+-- without replacing its job would leave two.
+create schema cron;
+create table cron.job (
+  jobid    bigint generated always as identity primary key,
+  schedule text not null,
+  command  text not null,
+  jobname  text
+);
+create function cron.schedule(job_name text, schedule text, command text) returns bigint language sql as $$
+  insert into cron.job (jobname, schedule, command) values (job_name, schedule, command) returning jobid
+$$;
+create function cron.unschedule(job_id bigint) returns boolean language sql as $$
+  delete from cron.job where jobid = job_id returning true
+$$;
+\ir ../crashlytics.sql
+\ir ../crashlytics.sql
+do $$
+begin
+  perform test.expect((select string_agg(jobname || ' ' || schedule || ' ' || command, E'\n') from cron.job),
+                      'crashlytics_prune 17 3 * * * select public.crashlytics_prune()', 'the jobs');
+  -- As pg_cron runs it: as the owner of the job.
+  execute (select command from cron.job);
+end
+$$;
+drop schema cron cascade;
+
+\echo 'All SQL tests passed.'

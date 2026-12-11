@@ -48,8 +48,13 @@ public.crashlytics_ingest(p_batch jsonb) returns jsonb
 }
 ```
 
-- `platform` is one of `android`, `ios`, `web`, `macos`, `windows`, `linux`.
+- `platform` is one of `android`, `ios`, `web`, `macos`, `windows`, `linux`,
+  and is required.
 - `model` and `manufacturer` are `null` where the platform does not give them.
+- Every other `app` and `device` field is a string of at most 256 characters
+  or `null`. A batch that breaks this is refused (`invalid app` /
+  `invalid device`), so the client cuts these strings to 256 characters before
+  sending.
 - `app` and `device` describe the process that sends the batch. An item that
   was recorded by an earlier version (a native crash read at the next launch)
   carries its own `app` object, which wins for that item.
@@ -66,7 +71,8 @@ Every item has `type`, `id` (UUID), `session_id` (UUID or `null`), `at`
   "at": "<started_at>", "last_seen_at": "…", "user_id": null }
 ```
 
-Upserted on `id`; `last_seen_at` only moves forward.
+Upserted on `id`, which must equal `session_id`; `last_seen_at` only moves
+forward.
 
 **`event`** – analytics:
 
@@ -179,6 +185,13 @@ not create duplicates.
   "rejected": [ { "index": 3, "reason": "event name" } ],
   "retry_after_s": null }
 ```
+
+`index` is 0-based. `reason` is `<type> <field>` (`event name`, `crash
+stack_trace`, `trace duration_ms`, `user_property limit` for the 26th
+property), or a bare field name for fields every item has (`type`, `id`,
+`session_id`, `at`, `user_id`, `app`, `not an object`). Missing or `null`
+`params`, `attributes`, `metrics`, `keys`, `frames` and `logs` are stored as
+empty; unknown keys in an item are ignored; numbers must fit a double.
 
 Rate limit: at most `max_calls_per_minute` (setting, default 60) calls per
 `install_id` per minute, counted in the install row with a single `update …
