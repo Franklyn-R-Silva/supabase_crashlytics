@@ -612,6 +612,10 @@ class CrashlyticsCore {
         sanitizeJson(_batch([for (final entry in entries) entry.item]))!
             as Map<String, Object?>,
       ).timeout(callTimeout);
+    } on TimeoutException catch (error) {
+      // A call too big for a slow link times out on every retry; smaller
+      // ones can fit.
+      return _sendHalves(entries, error);
     } on PostgrestException catch (error) {
       // A statement timeout: the same batch would time out again.
       if (error.code == '57014') return _sendHalves(entries, error);
@@ -647,12 +651,16 @@ class CrashlyticsCore {
   static const _refusedForGood = {'22023', '22P02', '22P05'};
 
   /// Sends [entries] again in two halves, each split again on another
-  /// timeout. One item that still times out alone is dropped.
-  Future<bool> _sendHalves(
-    List<QueuedItem> entries,
-    PostgrestException error,
-  ) async {
+  /// timeout. One item that still times out alone is dropped after a
+  /// statement timeout, and kept and backed off after a client timeout,
+  /// which a slow or dead link causes, not the item.
+  ///
+  /// shortcut: an item that alone never fits the link within [callTimeout]
+  /// holds back the items after it in its half; give the timeout room to
+  /// grow with the call's size if that shows up on 2G links.
+  Future<bool> _sendHalves(List<QueuedItem> entries, Object error) async {
     if (entries.length == 1) {
+      if (error is! PostgrestException) return _backOff(error);
       _print('dropped an item the database timed out on: ${error.message}');
       await _sent(entries);
       return true;

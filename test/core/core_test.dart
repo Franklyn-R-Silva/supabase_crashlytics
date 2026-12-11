@@ -1059,6 +1059,103 @@ void main() {
       });
     });
 
+    test('a 576 kbit/s uplink drains a full call in halves', () {
+      fakeAsync((async) {
+        // The server answers once the body is uploaded at 72,000 bytes/s, and
+        // stores the items then, even for a call the client gave up on.
+        final stored = <Object?, int>{};
+        final ingest = FakeIngest()
+          ..answer = (batch) {
+            final bytes = utf8.encode(jsonEncode(batch)).length;
+            final upload = Duration(microseconds: bytes * 1000000 ~/ 72000);
+            return Future.delayed(upload, () {
+              for (final item in batch['items']! as List) {
+                stored.update(
+                  (item as Map)['id'],
+                  (n) => n + 1,
+                  ifAbsent: () => 1,
+                );
+              }
+              return FakeIngest.accept(batch);
+            });
+          };
+        final core = startedCore(async, ingest);
+        for (var i = 0; i < 450; i++) {
+          record(async, core, 'event', {'name': 'e', 'pad': 'x' * 2000});
+        }
+        async.elapse(const Duration(hours: 1));
+
+        expect(core.queuedItems, isEmpty);
+        expect(stored, hasLength(450));
+        expect(stored.values.every((copies) => copies <= 2), isTrue);
+        expect(
+          ingest.batches.map((batch) => (batch['items']! as List).length),
+          [50, 400, 200, 200],
+        );
+        finish(async, core);
+      });
+    });
+
+    test('one item that times out alone is kept and backs off', () {
+      fakeAsync((async) {
+        final slowCalls = <int>[];
+        final accepted = <Object?>[];
+        final ingest = FakeIngest()
+          ..answer = (batch) {
+            final items = batch['items']! as List;
+            if (items.any((item) => (item as Map)['id'] == 'slow')) {
+              if (items.length == 1) slowCalls.add(async.elapsed.inSeconds);
+              return Completer<Object?>().future;
+            }
+            accepted.addAll(items.map((item) => (item as Map)['id']));
+            return FakeIngest.accept(batch);
+          };
+        final core = startedCore(async, ingest);
+        record(async, core, 'event', {'id': 'e0'});
+        record(async, core, 'crash', {'id': 'slow'});
+        unawaited(core.flush());
+        async.elapse(const Duration(minutes: 2));
+
+        expect(accepted, ['e0']);
+        expect(queuedIds(core), ['slow']);
+        // 10 s for each timeout, then 5, 10, 20 s of backoff.
+        expect(slowCalls, [10, 25, 45, 75]);
+        expect(printed, isNot(contains(contains('dropped'))));
+        finish(async, core);
+      });
+    });
+
+    test('with every call timing out, the items are kept and backed off', () {
+      fakeAsync((async) {
+        final fullCalls = <int>[];
+        final ingest = FakeIngest()
+          ..answer = (batch) {
+            if ((batch['items']! as List).length == 4) {
+              fullCalls.add(async.elapsed.inSeconds);
+            }
+            return Completer<Object?>().future;
+          };
+        final core = startedCore(async, ingest);
+        for (var i = 0; i < 4; i++) {
+          record(async, core, 'event', {'id': 'e$i'});
+        }
+        unawaited(core.flush());
+        async.elapse(const Duration(hours: 1));
+
+        expect(queuedIds(core), ['e0', 'e1', 'e2', 'e3']);
+        // Each round: calls of 4, 2 and 1 item time out (30 s), then the
+        // backoff: 5 s doubling to 10 minutes.
+        expect(
+          [
+            for (var i = 1; i < fullCalls.length; i++)
+              fullCalls[i] - fullCalls[i - 1],
+          ].take(9),
+          [35, 40, 50, 70, 110, 190, 350, 630, 630],
+        );
+        finish(async, core);
+      });
+    });
+
     test('retry_after_s keeps the items and waits that long', () {
       fakeAsync((async) {
         final times = <Duration>[];
