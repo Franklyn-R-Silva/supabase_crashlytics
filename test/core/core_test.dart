@@ -444,6 +444,10 @@ void main() {
           throwsArgumentError,
         );
         expect(
+          () => settle(async, core.record('event', {'id': 7})),
+          throwsArgumentError,
+        );
+        expect(
           () => settle(async, core.record('crash', {'pad': 'x' * 921600})),
           throwsArgumentError,
         );

@@ -272,9 +272,10 @@ class CrashlyticsCore {
   /// triggers then apply: [flushAtCount] sendable items start a flush, and
   /// otherwise the first unsent item starts the `flushInterval` timer.
   ///
-  /// Throws an [ArgumentError] for an unknown [type], a `session` whose
-  /// `id` and `session_id` differ, [fields] that are not JSON, or an item
-  /// too large to fit in one ingest call, and a [StateError] before [start].
+  /// Throws an [ArgumentError] for an unknown [type], an `id` that is not a
+  /// string, a `session` whose `id` and `session_id` differ, [fields] that
+  /// are not JSON, or an item too large to fit in one ingest call, and a
+  /// [StateError] before [start].
   Future<Map<String, Object?>?> record(
     String type,
     Map<String, Object?> fields,
@@ -302,6 +303,9 @@ class CrashlyticsCore {
     for (final MapEntry(:key, :value) in fields.entries) {
       if (key == 'type' || (value == null && item.containsKey(key))) continue;
       item[key] = value;
+    }
+    if (item['id'] is! String) {
+      throw ArgumentError.value(item['id'], 'fields', 'id is not a string');
     }
     final String json;
     try {
