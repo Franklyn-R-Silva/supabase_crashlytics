@@ -367,7 +367,7 @@ void main() {
           fail('connected');
         }
 
-        const noProject = 'No Supabase project answered';
+        const noProject = 'Could not reach a Supabase project';
         expect(
           await failure((_) async => throw http.ClientException('fetch')),
           startsWith(noProject),
