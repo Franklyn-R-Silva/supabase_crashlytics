@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs supabase/test/crashlytics_test.sql on a throwaway Postgres 17 in
-# Docker. The container is always removed, pass or fail.
+# Runs supabase/test/crashlytics_test.sql, then crashlytics_dashboard_test.sql
+# in the same database (it uses the first one's helpers), on a throwaway
+# Postgres 17 in Docker. The container is always removed, pass or fail.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,6 +26,8 @@ done
 # projects, then without, like new projects.
 for grants in on off; do
   docker exec "$name" createdb -h 127.0.0.1 -U postgres "grants_$grants"
-  docker exec "$name" psql -X -q -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
-    -v default_grants="$grants" -d "grants_$grants" -f /work/test/crashlytics_test.sql
+  for test in crashlytics_test crashlytics_dashboard_test; do
+    docker exec "$name" psql -X -q -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
+      -v default_grants="$grants" -d "grants_$grants" -f "/work/test/$test.sql"
+  done
 done

@@ -225,9 +225,12 @@ declare
                                'public.crashlytics_events', 'public.crashlytics_issues', 'public.crashlytics_crashes',
                                'public.crashlytics_traces', 'public.crashlytics_admins']::regclass[];
   v_all text := 'select, insert, update, delete, truncate, references, trigger';
+  v_dash text := 'crashlytics_dash_event crashlytics_dash_events crashlytics_dash_issue crashlytics_dash_issue_crashes '
+                 'crashlytics_dash_issues crashlytics_dash_overview crashlytics_dash_performance crashlytics_dash_set_issue '
+                 'crashlytics_dash_trace crashlytics_dash_user_properties';
 begin
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
-                         and proname like 'crashlytics\_%'), 15::bigint, 'functions, no duplicates');
+                         and proname like 'crashlytics\_%'), 30::bigint, 'functions, no duplicates');
   perform test.expect((select bool_and(relrowsecurity) from pg_class where oid = any (v_tables)), true, 'RLS on every table');
   perform test.expect((select count(*) from pg_policies where tablename like 'crashlytics\_%'), 0::bigint, 'policies');
   perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
@@ -236,7 +239,7 @@ begin
                       null, 'functions without an empty search_path');
   perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
                         where pronamespace = 'public'::regnamespace and proname like 'crashlytics\_%' and prosecdef),
-                      'crashlytics_ingest crashlytics_is_admin crashlytics_prune crashlytics_symbolicate',
+                      v_dash || ' crashlytics_ingest crashlytics_is_admin crashlytics_prune crashlytics_symbolicate',
                       'security definer functions');
 
   -- Who may call what, the same in both passes.
@@ -247,7 +250,7 @@ begin
   perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
                         where pronamespace = 'public'::regnamespace and proname like 'crashlytics\_%'
                           and has_function_privilege('authenticated', oid, 'execute')),
-                      'crashlytics_ingest crashlytics_is_admin', 'what authenticated may call');
+                      v_dash || ' crashlytics_ingest crashlytics_is_admin', 'what authenticated may call');
   perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
                         where pronamespace = 'public'::regnamespace and proname like 'crashlytics\_%'
                           and has_function_privilege('service_role', oid, 'execute')),

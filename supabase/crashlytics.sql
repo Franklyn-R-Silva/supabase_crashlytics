@@ -919,8 +919,818 @@ $install$;
 -- Dashboard
 -- =============================================================================
 
--- The crashlytics_dash_* functions and views the dashboard reads through
--- (docs/contract.md, section 9) go here: for authenticated, admins only,
--- others get 42501.
+-- What example/dashboard reads, for the signed-in users in crashlytics_admins;
+-- anyone else gets 42501. Each crashlytics_dash_* function but
+-- crashlytics_dash_set_issue takes a range [p_from, p_to) of at most 400 days
+-- (22023 otherwise) and the optional filters p_platform and p_app_version,
+-- which every row matches by its own platform and app version. Users are
+-- installs. Days are UTC days, and a daily series has an entry for every day
+-- the range touches. Lists take p_limit (capped at 200) and p_offset, and
+-- "total" is their length before paging. Each comment names the index its
+-- queries read through; the platform and version filters are checked on the
+-- rows found.
+
+-- 42501 unless the caller is in crashlytics_admins.
+create or replace function public.crashlytics_require_admin()
+returns void
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  if not public.crashlytics_is_admin() then
+    raise exception 'crashlytics: not an admin' using errcode = '42501';
+  end if;
+end;
+$$;
+
+-- 22023 unless p_from is before p_to, by at most 400 days.
+create or replace function public.crashlytics_check_range(p_from timestamptz, p_to timestamptz)
+returns void
+language plpgsql
+immutable
+set search_path = ''
+as $$
+begin
+  if p_from is null or p_to is null or p_from >= p_to then
+    raise exception 'crashlytics: invalid range' using errcode = '22023';
+  elsif p_to - p_from > interval '400 days' then
+    raise exception 'crashlytics: range longer than 400 days' using errcode = '22023';
+  end if;
+end;
+$$;
+
+-- p_limit, at most 200; 22023 for a limit under 1 or an offset under 0.
+create or replace function public.crashlytics_page_limit(p_limit integer, p_offset integer)
+returns integer
+language plpgsql
+immutable
+set search_path = ''
+as $$
+begin
+  if p_limit is null or p_limit < 1 or p_offset is null or p_offset < 0 then
+    raise exception 'crashlytics: invalid page' using errcode = '22023';
+  end if;
+  return least(p_limit, 200);
+end;
+$$;
+
+-- Every UTC day [p_from, p_to) touches.
+create or replace function public.crashlytics_days(p_from timestamptz, p_to timestamptz)
+returns setof date
+language sql
+stable
+set search_path = ''
+as $$
+  select d::date
+    from generate_series(date_trunc('day', p_from at time zone 'UTC'),
+                         date_trunc('day', (p_to - interval '1 microsecond') at time zone 'UTC'), interval '1 day') d
+$$;
+
+-- {"p50", "p90", "p95"} from percentile_cont(array[0.5, 0.9, 0.95]), to three
+-- decimals, so that the numbers are the same wherever they are read.
+create or replace function public.crashlytics_percentiles(p double precision[])
+returns jsonb
+language sql
+immutable
+set search_path = ''
+as $$
+  select jsonb_build_object('p50', round(p[1]::numeric, 3), 'p90', round(p[2]::numeric, 3), 'p95', round(p[3]::numeric, 3))
+$$;
+
+-- The Overview page.
+--   crash_free_users: of the installs with a session that started in the
+--     range, those with no fatal crash in the range.
+--   crash_free_sessions: of the sessions that started in the range, those
+--     not crashed.
+--   rate: crash_free / total to six decimals, null when total is 0.
+--   dau, wau, mau: installs with a session that started, or an event, in the
+--     24 hours, 7 days or 30 days before p_to, whatever p_from is.
+--   crashes, fatal_crashes: crashes in the range.
+--   new_issues: issues first seen in the range; regressed_issues: issues
+--     regressed now. Both count only issues with a crash in the range.
+--   daily: per day, active_users (as dau), users and crash_free_users,
+--     sessions and crash_free_sessions, crashes, counted within the day.
+-- {"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
+--  "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
+--  "dau": 2, "wau": 3, "mau": 5, "crashes": 8, "fatal_crashes": 2, "new_issues": 2, "regressed_issues": 1,
+--  "daily": [{"day": "2026-03-01", "active_users": 2, "users": 2, "crash_free_users": 1,
+--             "sessions": 2, "crash_free_sessions": 1, "crashes": 2}, ...]}
+create or replace function public.crashlytics_dash_overview(p_from timestamptz, p_to timestamptz,
+                                                            p_platform text default null, p_app_version text default null)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+begin
+  perform public.crashlytics_require_admin();
+  perform public.crashlytics_check_range(p_from, p_to);
+  return (
+    with sessions as (
+      -- crashlytics_sessions_started_at_idx
+      select s.install_id, s.crashed, (s.started_at at time zone 'UTC')::date as day
+        from public.crashlytics_sessions s
+       where s.started_at >= p_from and s.started_at < p_to
+         and (p_platform is null or s.platform = p_platform)
+         and (p_app_version is null or s.app_version = p_app_version)
+    ), crashes as (
+      -- crashlytics_crashes_occurred_at_idx
+      select c.install_id, c.issue_id, c.fatal, (c.occurred_at at time zone 'UTC')::date as day
+        from public.crashlytics_crashes c
+       where c.occurred_at >= p_from and c.occurred_at < p_to
+         and (p_platform is null or c.platform = p_platform)
+         and (p_app_version is null or c.app_version = p_app_version)
+    ), active as (
+      -- From 30 days before p_to for mau, or from p_from when that is earlier.
+      -- crashlytics_sessions_started_at_idx, crashlytics_events_occurred_at_idx
+      select s.install_id, s.started_at as at
+        from public.crashlytics_sessions s
+       where s.started_at >= least(p_from, p_to - interval '30 days') and s.started_at < p_to
+         and (p_platform is null or s.platform = p_platform)
+         and (p_app_version is null or s.app_version = p_app_version)
+      union all
+      select e.install_id, e.occurred_at
+        from public.crashlytics_events e
+       where e.occurred_at >= least(p_from, p_to - interval '30 days') and e.occurred_at < p_to
+         and (p_platform is null or e.platform = p_platform)
+         and (p_app_version is null or e.app_version = p_app_version)
+    ), users as (
+      select count(*) as total, count(*) filter (where f.install_id is null) as crash_free
+        from (select distinct s.install_id from sessions s) u
+        left join (select distinct c.install_id from crashes c where c.fatal) f using (install_id)
+    ), daily_users as (
+      select u.day, count(*) as users, count(*) filter (where f.install_id is null) as crash_free
+        from (select distinct s.day, s.install_id from sessions s) u
+        left join (select distinct c.day, c.install_id from crashes c where c.fatal) f using (day, install_id)
+       group by u.day
+    )
+    select jsonb_build_object(
+             'crash_free_users', (select jsonb_build_object('total', u.total, 'crash_free', u.crash_free,
+                                                            'rate', round(u.crash_free::numeric / nullif(u.total, 0), 6))
+                                    from users u),
+             'crash_free_sessions', (select jsonb_build_object('total', s.total, 'crash_free', s.crash_free,
+                                                               'rate', round(s.crash_free::numeric / nullif(s.total, 0), 6))
+                                       from (select count(*) as total, count(*) filter (where not s.crashed) as crash_free
+                                               from sessions s) s),
+             'dau', a.dau, 'wau', a.wau, 'mau', a.mau,
+             'crashes', (select count(*) from crashes),
+             'fatal_crashes', (select count(*) from crashes c where c.fatal),
+             -- By their key.
+             'new_issues', (select count(*) from public.crashlytics_issues i
+                             where i.id in (select c.issue_id from crashes c)
+                               and i.first_seen_at >= p_from and i.first_seen_at < p_to),
+             'regressed_issues', (select count(*) from public.crashlytics_issues i
+                                   where i.id in (select c.issue_id from crashes c) and i.status = 'regressed'),
+             'daily', (select jsonb_agg(jsonb_build_object('day', d.day, 'active_users', coalesce(da.users, 0),
+                                                           'users', coalesce(du.users, 0),
+                                                           'crash_free_users', coalesce(du.crash_free, 0),
+                                                           'sessions', coalesce(ds.sessions, 0),
+                                                           'crash_free_sessions', coalesce(ds.crash_free, 0),
+                                                           'crashes', coalesce(dc.crashes, 0))
+                                        order by d.day)
+                         from public.crashlytics_days(p_from, p_to) d(day)
+                         left join (select (x.at at time zone 'UTC')::date as day, count(distinct x.install_id) as users
+                                      from active x where x.at >= p_from group by 1) da using (day)
+                         left join daily_users du using (day)
+                         left join (select s.day, count(*) as sessions, count(*) filter (where not s.crashed) as crash_free
+                                      from sessions s group by s.day) ds using (day)
+                         left join (select c.day, count(*) as crashes from crashes c group by c.day) dc using (day)))
+      from (select count(distinct x.install_id) filter (where x.at >= p_to - interval '24 hours') as dau,
+                   count(distinct x.install_id) filter (where x.at >= p_to - interval '7 days') as wau,
+                   count(distinct x.install_id) filter (where x.at >= p_to - interval '30 days') as mau
+              from active x) a
+  );
+end;
+$$;
+
+-- The Crashes page: the issues with a crash in the range, p_status (open,
+-- closed, regressed, muted) or all, sorted by p_sort: 'crashes' (most crashes
+-- in the range first, then most users) or 'users' (the other way round),
+-- then the latest seen. Each is the issue's row with crashes and users in the
+-- range; crash_count is of all time.
+-- {"total": 3, "issues": [{"id": 2, "fingerprint": "…", "title": "…", "subtitle": "…", "kind": "dart", "fatal": false,
+--   "status": "open", "first_seen_at": "…", "last_seen_at": "…", "first_version": "1.5.0", "last_version": "1.5.0",
+--   "crash_count": 4, "closed_at": null, "notes": null, "crashes": 4, "users": 1}, ...]}
+create or replace function public.crashlytics_dash_issues(p_from timestamptz, p_to timestamptz,
+                                                          p_platform text default null, p_app_version text default null,
+                                                          p_status text default null, p_sort text default 'crashes',
+                                                          p_limit integer default 50, p_offset integer default 0)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+declare
+  v_limit integer;
+begin
+  perform public.crashlytics_require_admin();
+  perform public.crashlytics_check_range(p_from, p_to);
+  v_limit := public.crashlytics_page_limit(p_limit, p_offset);
+  if p_status is not null and p_status not in ('open', 'closed', 'regressed', 'muted') then
+    raise exception 'crashlytics: invalid status' using errcode = '22023';
+  elsif p_sort is null or p_sort not in ('crashes', 'users') then
+    raise exception 'crashlytics: invalid sort' using errcode = '22023';
+  end if;
+  return (
+    with counted as (
+      -- crashlytics_crashes_occurred_at_idx, then the issues by their key.
+      select c.issue_id, count(*) as crashes, count(distinct c.install_id) as users
+        from public.crashlytics_crashes c
+       where c.occurred_at >= p_from and c.occurred_at < p_to
+         and (p_platform is null or c.platform = p_platform)
+         and (p_app_version is null or c.app_version = p_app_version)
+       group by c.issue_id
+    ), listed as (
+      select to_jsonb(i) || jsonb_build_object('crashes', c.crashes, 'users', c.users) as issue,
+             row_number() over (order by case when p_sort = 'users' then c.users else c.crashes end desc,
+                                         case when p_sort = 'users' then c.crashes else c.users end desc,
+                                         i.last_seen_at desc, i.id desc) as n
+        from counted c
+        join public.crashlytics_issues i on i.id = c.issue_id
+       where p_status is null or i.status = p_status
+    )
+    select jsonb_build_object('total', count(*),
+                              'issues', coalesce(jsonb_agg(l.issue order by l.n)
+                                                   filter (where l.n > p_offset and l.n - p_offset <= v_limit), '[]'))
+      from listed l
+  );
+end;
+$$;
+
+-- An issue's page. Its crashes in the range: how many, of how many users,
+-- per day, and the ten most frequent app versions, device models, OS versions
+-- and platforms. crash is the crash p_crash_id (of this issue, at any time)
+-- or else the latest in the range, null when there is none: every column,
+-- with its keys, logs and symbolicated_stack_trace (null until symbolicated).
+-- P0002 for an issue that does not exist, or a crash not of it.
+-- {"issue": {…the issue's row…}, "crashes": 3, "users": 2, "daily": [{"day": "2026-03-01", "crashes": 1}, ...],
+--  "versions": [{"value": "1.4.0", "crashes": 3}], "devices": [{"value": "Pixel 8", "crashes": 2}, ...],
+--  "os_versions": [...], "platforms": [...], "crash": {…the crash's row…}}
+create or replace function public.crashlytics_dash_issue(p_issue_id bigint, p_from timestamptz, p_to timestamptz,
+                                                         p_platform text default null, p_app_version text default null,
+                                                         p_crash_id uuid default null)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+declare
+  v_issue jsonb;
+  v_crash jsonb;
+begin
+  perform public.crashlytics_require_admin();
+  perform public.crashlytics_check_range(p_from, p_to);
+  select to_jsonb(i) into v_issue from public.crashlytics_issues i where i.id = p_issue_id;
+  if v_issue is null then
+    raise exception 'crashlytics: no issue %', p_issue_id using errcode = 'P0002';
+  end if;
+  if p_crash_id is not null then
+    select to_jsonb(c) into v_crash from public.crashlytics_crashes c where c.id = p_crash_id and c.issue_id = p_issue_id;
+    if v_crash is null then
+      raise exception 'crashlytics: no crash % in issue %', p_crash_id, p_issue_id using errcode = 'P0002';
+    end if;
+  else
+    -- crashlytics_crashes_issue_id_occurred_at_idx, backwards.
+    select to_jsonb(c) into v_crash
+      from public.crashlytics_crashes c
+     where c.issue_id = p_issue_id and c.occurred_at >= p_from and c.occurred_at < p_to
+       and (p_platform is null or c.platform = p_platform)
+       and (p_app_version is null or c.app_version = p_app_version)
+     order by c.occurred_at desc, c.id desc
+     limit 1;
+  end if;
+  return (
+    with crashes as (
+      -- crashlytics_crashes_issue_id_occurred_at_idx
+      select c.install_id, c.app_version, c.model, c.os_version, c.platform, (c.occurred_at at time zone 'UTC')::date as day
+        from public.crashlytics_crashes c
+       where c.issue_id = p_issue_id and c.occurred_at >= p_from and c.occurred_at < p_to
+         and (p_platform is null or c.platform = p_platform)
+         and (p_app_version is null or c.app_version = p_app_version)
+    )
+    select jsonb_build_object(
+             'issue', v_issue,
+             'crashes', (select count(*) from crashes),
+             'users', (select count(distinct c.install_id) from crashes c),
+             'daily', (select jsonb_agg(jsonb_build_object('day', d.day, 'crashes', coalesce(n.crashes, 0)) order by d.day)
+                         from public.crashlytics_days(p_from, p_to) d(day)
+                         left join (select c.day, count(*) as crashes from crashes c group by c.day) n using (day)),
+             'crash', v_crash)
+        || '{"versions": [], "devices": [], "os_versions": [], "platforms": []}'
+        || coalesce((select jsonb_object_agg(b.key, b.items)
+                       from (select b.key, jsonb_agg(jsonb_build_object('value', b.value, 'crashes', b.crashes) order by b.n) as items
+                               from (select b.key, b.value, count(*) as crashes,
+                                            row_number() over (partition by b.key order by count(*) desc, b.value) as n
+                                       from crashes c,
+                                            unnest(array['versions', 'devices', 'os_versions', 'platforms'],
+                                                   array[c.app_version, c.model, c.os_version, c.platform]) as b(key, value)
+                                      group by b.key, b.value) b
+                              where b.n <= 10
+                              group by b.key) b), '{}')
+  );
+end;
+$$;
+
+-- An issue's crashes in the range, newest first, without their traces (the
+-- issue's page shows one whole with p_crash_id). P0002 for an issue that does
+-- not exist.
+-- {"total": 3, "crashes": [{"id": "…", "occurred_at": "…", "fatal": true, "kind": "dart", "exception_type": "StateError",
+--   "message": "…", "app_version": "1.4.0", "app_build": "37", "platform": "android", "os_version": "…", "model": "…",
+--   "install_id": "…", "session_id": "…", "user_id": null, "symbolicated": true}, ...]}
+create or replace function public.crashlytics_dash_issue_crashes(p_issue_id bigint, p_from timestamptz, p_to timestamptz,
+                                                                 p_platform text default null, p_app_version text default null,
+                                                                 p_limit integer default 50, p_offset integer default 0)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+declare
+  v_limit integer;
+begin
+  perform public.crashlytics_require_admin();
+  perform public.crashlytics_check_range(p_from, p_to);
+  v_limit := public.crashlytics_page_limit(p_limit, p_offset);
+  if not exists (select from public.crashlytics_issues i where i.id = p_issue_id) then
+    raise exception 'crashlytics: no issue %', p_issue_id using errcode = 'P0002';
+  end if;
+  return (
+    with listed as (
+      -- crashlytics_crashes_issue_id_occurred_at_idx. Only these columns: the
+      -- traces are too big to sort.
+      select jsonb_build_object('id', c.id, 'occurred_at', c.occurred_at, 'fatal', c.fatal, 'kind', c.kind,
+                                'exception_type', c.exception_type, 'message', c.message, 'app_version', c.app_version,
+                                'app_build', c.app_build, 'platform', c.platform, 'os_version', c.os_version,
+                                'model', c.model, 'install_id', c.install_id, 'session_id', c.session_id,
+                                'user_id', c.user_id, 'symbolicated', c.symbolicated_stack_trace is not null) as crash,
+             row_number() over (order by c.occurred_at desc, c.id desc) as n
+        from public.crashlytics_crashes c
+       where c.issue_id = p_issue_id and c.occurred_at >= p_from and c.occurred_at < p_to
+         and (p_platform is null or c.platform = p_platform)
+         and (p_app_version is null or c.app_version = p_app_version)
+    )
+    select jsonb_build_object('total', count(*),
+                              'crashes', coalesce(jsonb_agg(l.crash order by l.n)
+                                                    filter (where l.n > p_offset and l.n - p_offset <= v_limit), '[]'))
+      from listed l
+  );
+end;
+$$;
+
+-- Sets an issue's status (open, closed or muted; regressed is only ever set
+-- by a new crash) and notes; null leaves either as it is, notes '' clears
+-- them. closed_at is now() when the issue becomes closed and null when it
+-- becomes open or muted. Nothing else changes: crash_count is
+-- crashlytics_ingest's. Returns the issue's row; P0002 for one that does not
+-- exist.
+create or replace function public.crashlytics_dash_set_issue(p_issue_id bigint, p_status text default null,
+                                                             p_notes text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+declare
+  v_issue jsonb;
+begin
+  perform public.crashlytics_require_admin();
+  if p_status is not null and p_status not in ('open', 'closed', 'muted') then
+    raise exception 'crashlytics: invalid status' using errcode = '22023';
+  elsif char_length(p_notes) > 10000 then
+    raise exception 'crashlytics: notes longer than 10000 characters' using errcode = '22023';
+  end if;
+  update public.crashlytics_issues i
+     set status = coalesce(p_status, i.status),
+         closed_at = case when p_status is null or p_status = i.status then i.closed_at
+                          when p_status = 'closed' then now()
+                     end,
+         notes = case when p_notes is null then i.notes else nullif(p_notes, '') end
+   where i.id = p_issue_id
+  returning to_jsonb(i) into v_issue;
+  if v_issue is null then
+    raise exception 'crashlytics: no issue %', p_issue_id using errcode = 'P0002';
+  end if;
+  return v_issue;
+end;
+$$;
+
+-- The Analytics page: the events in the range, how many, of how many users,
+-- per day, and per name, the most frequent first.
+-- {"events": 7, "users": 3, "daily": [{"day": "2026-03-01", "events": 2, "users": 2}, ...],
+--  "total": 2, "names": [{"name": "purchase", "events": 4, "users": 3}, ...]}
+create or replace function public.crashlytics_dash_events(p_from timestamptz, p_to timestamptz,
+                                                          p_platform text default null, p_app_version text default null,
+                                                          p_limit integer default 50, p_offset integer default 0)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+declare
+  v_limit integer;
+begin
+  perform public.crashlytics_require_admin();
+  perform public.crashlytics_check_range(p_from, p_to);
+  v_limit := public.crashlytics_page_limit(p_limit, p_offset);
+  return (
+    with events as (
+      -- crashlytics_events_occurred_at_idx
+      select e.name, e.install_id, (e.occurred_at at time zone 'UTC')::date as day
+        from public.crashlytics_events e
+       where e.occurred_at >= p_from and e.occurred_at < p_to
+         and (p_platform is null or e.platform = p_platform)
+         and (p_app_version is null or e.app_version = p_app_version)
+    ), names as (
+      select e.name, count(*) as events, count(distinct e.install_id) as users,
+             row_number() over (order by count(*) desc, e.name) as n
+        from events e
+       group by e.name
+    )
+    select jsonb_build_object(
+             'events', (select count(*) from events),
+             'users', (select count(distinct e.install_id) from events e),
+             'daily', (select jsonb_agg(jsonb_build_object('day', d.day, 'events', coalesce(x.events, 0),
+                                                           'users', coalesce(x.users, 0)) order by d.day)
+                         from public.crashlytics_days(p_from, p_to) d(day)
+                         left join (select e.day, count(*) as events, count(distinct e.install_id) as users
+                                      from events e group by e.day) x using (day)),
+             'total', (select count(*) from names),
+             'names', coalesce((select jsonb_agg(jsonb_build_object('name', n.name, 'events', n.events, 'users', n.users)
+                                                 order by n.n)
+                                  from names n where n.n > p_offset and n.n - p_offset <= v_limit), '[]'))
+  );
+end;
+$$;
+
+-- One event name in the range: how many, of how many users, per day, and its
+-- 25 most frequent parameters, each with its 10 most frequent values (as
+-- sent: strings, numbers, booleans).
+-- {"name": "purchase", "events": 4, "users": 3, "daily": [{"day": "2026-03-01", "events": 2, "users": 2}, ...],
+--  "params": [{"key": "currency", "events": 4, "values": [{"value": "BRL", "events": 3}, ...]}, ...]}
+create or replace function public.crashlytics_dash_event(p_name text, p_from timestamptz, p_to timestamptz,
+                                                         p_platform text default null, p_app_version text default null)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+begin
+  perform public.crashlytics_require_admin();
+  perform public.crashlytics_check_range(p_from, p_to);
+  return (
+    with events as (
+      -- crashlytics_events_name_occurred_at_idx
+      select e.install_id, e.params, (e.occurred_at at time zone 'UTC')::date as day
+        from public.crashlytics_events e
+       where e.name = p_name and e.occurred_at >= p_from and e.occurred_at < p_to
+         and (p_platform is null or e.platform = p_platform)
+         and (p_app_version is null or e.app_version = p_app_version)
+    ), params as (
+      select p.key, p.value from events e cross join lateral jsonb_each(e.params) p
+    ), param_keys as (
+      select p.key, count(*) as events, row_number() over (order by count(*) desc, p.key) as n
+        from params p group by p.key
+    ), vals as (
+      select p.key, p.value, count(*) as events, row_number() over (partition by p.key order by count(*) desc, p.value) as n
+        from params p group by p.key, p.value
+    )
+    select jsonb_build_object(
+             'name', p_name,
+             'events', (select count(*) from events),
+             'users', (select count(distinct e.install_id) from events e),
+             'daily', (select jsonb_agg(jsonb_build_object('day', d.day, 'events', coalesce(x.events, 0),
+                                                           'users', coalesce(x.users, 0)) order by d.day)
+                         from public.crashlytics_days(p_from, p_to) d(day)
+                         left join (select e.day, count(*) as events, count(distinct e.install_id) as users
+                                      from events e group by e.day) x using (day)),
+             'params', coalesce((select jsonb_agg(jsonb_build_object(
+                                          'key', k.key, 'events', k.events,
+                                          'values', (select jsonb_agg(jsonb_build_object('value', v.value, 'events', v.events)
+                                                                      order by v.n)
+                                                       from vals v where v.key = k.key and v.n <= 10))
+                                        order by k.n)
+                                   from param_keys k where k.n <= 25), '[]'))
+  );
+end;
+$$;
+
+-- The installs active in the range (a session that started in it, or an
+-- event), and their 25 most common user properties as they are now, each with
+-- its 10 most common values.
+-- {"users": 3, "properties": [{"name": "plan", "users": 3, "values": [{"value": "pro", "users": 2}, ...]}, ...]}
+create or replace function public.crashlytics_dash_user_properties(p_from timestamptz, p_to timestamptz,
+                                                                   p_platform text default null,
+                                                                   p_app_version text default null)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+begin
+  perform public.crashlytics_require_admin();
+  perform public.crashlytics_check_range(p_from, p_to);
+  return (
+    with active as (
+      -- crashlytics_sessions_started_at_idx, crashlytics_events_occurred_at_idx
+      select s.install_id
+        from public.crashlytics_sessions s
+       where s.started_at >= p_from and s.started_at < p_to
+         and (p_platform is null or s.platform = p_platform)
+         and (p_app_version is null or s.app_version = p_app_version)
+      union
+      select e.install_id
+        from public.crashlytics_events e
+       where e.occurred_at >= p_from and e.occurred_at < p_to
+         and (p_platform is null or e.platform = p_platform)
+         and (p_app_version is null or e.app_version = p_app_version)
+    ), props as (
+      -- The installs by their key.
+      select p.key, p.value
+        from active a
+        join public.crashlytics_installs i on i.install_id = a.install_id
+       cross join lateral jsonb_each(i.properties) p
+    ), names as (
+      select p.key, count(*) as users, row_number() over (order by count(*) desc, p.key) as n
+        from props p group by p.key
+    ), vals as (
+      select p.key, p.value, count(*) as users, row_number() over (partition by p.key order by count(*) desc, p.value) as n
+        from props p group by p.key, p.value
+    )
+    select jsonb_build_object(
+             'users', (select count(*) from active),
+             'properties', coalesce((select jsonb_agg(jsonb_build_object(
+                                              'name', k.key, 'users', k.users,
+                                              'values', (select jsonb_agg(jsonb_build_object('value', v.value, 'users', v.users)
+                                                                          order by v.n)
+                                                           from vals v where v.key = k.key and v.n <= 10))
+                                            order by k.n)
+                                       from names k where k.n <= 25), '[]'))
+  );
+end;
+$$;
+
+-- The Performance page: per trace (kind and name) in the range, of p_kind
+-- (custom, http, screen, app_start) or all, the most frequent first: count and
+-- percentiles of duration_ms; errors (http only: no response, 4xx or 5xx);
+-- the sums of the screen metrics frames_total, frames_slow and frames_frozen
+-- (null for traces without them).
+-- {"total": 4, "traces": [{"kind": "http", "name": "GET api.example.com/items/*", "count": 5,
+--   "p50": 300, "p90": 460, "p95": 480, "errors": 2, "frames_total": null, "frames_slow": null, "frames_frozen": null}, ...]}
+create or replace function public.crashlytics_dash_performance(p_from timestamptz, p_to timestamptz,
+                                                               p_platform text default null, p_app_version text default null,
+                                                               p_kind text default null,
+                                                               p_limit integer default 50, p_offset integer default 0)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+declare
+  v_limit integer;
+begin
+  perform public.crashlytics_require_admin();
+  perform public.crashlytics_check_range(p_from, p_to);
+  v_limit := public.crashlytics_page_limit(p_limit, p_offset);
+  if p_kind is not null and p_kind not in ('custom', 'http', 'screen', 'app_start') then
+    raise exception 'crashlytics: invalid kind' using errcode = '22023';
+  end if;
+  return (
+    with traces as (
+      -- crashlytics_traces_occurred_at_idx, or crashlytics_traces_kind_name_occurred_at_idx with p_kind.
+      select t.kind, t.name, count(*) as count,
+             percentile_cont(array[0.5, 0.9, 0.95]) within group (order by t.duration_ms) as p,
+             case when t.kind = 'http' then count(*) filter (where t.attributes ->> 'status' ~ '^(0|[45][0-9][0-9])$') end
+               as errors,
+             sum((t.metrics ->> 'frames_total')::double precision) as frames_total,
+             sum((t.metrics ->> 'frames_slow')::double precision) as frames_slow,
+             sum((t.metrics ->> 'frames_frozen')::double precision) as frames_frozen,
+             row_number() over (order by count(*) desc, t.kind, t.name) as n
+        from public.crashlytics_traces t
+       where t.occurred_at >= p_from and t.occurred_at < p_to
+         and (p_kind is null or t.kind = p_kind)
+         and (p_platform is null or t.platform = p_platform)
+         and (p_app_version is null or t.app_version = p_app_version)
+       group by t.kind, t.name
+    )
+    select jsonb_build_object(
+             'total', count(*),
+             'traces', coalesce(jsonb_agg(jsonb_build_object('kind', t.kind, 'name', t.name, 'count', t.count,
+                                                             'errors', t.errors, 'frames_total', t.frames_total,
+                                                             'frames_slow', t.frames_slow, 'frames_frozen', t.frames_frozen)
+                                            || public.crashlytics_percentiles(t.p)
+                                          order by t.n) filter (where t.n > p_offset and t.n - p_offset <= v_limit), '[]'))
+      from traces t
+  );
+end;
+$$;
+
+-- One trace in the range: count and percentiles of duration_ms, overall, per
+-- day and for its 10 most frequent app versions; its 16 most frequent
+-- attributes with their 10 most frequent values; its 32 most frequent
+-- metrics, each with count, sum and percentiles.
+-- {"kind": "http", "name": "…", "count": 5, "p50": 300, "p90": 460, "p95": 480,
+--  "daily": [{"day": "2026-03-01", "count": 2, "p50": 200, "p90": 280, "p95": 290}, ...],
+--  "versions": [{"value": "1.4.0", "count": 4, "p50": …, "p90": …, "p95": …}, ...],
+--  "attributes": [{"key": "status", "count": 5, "values": [{"value": "200", "count": 3}, ...]}, ...],
+--  "metrics": [{"key": "response_bytes", "count": 4, "sum": 11000, "p50": …, "p90": …, "p95": …}, ...]}
+create or replace function public.crashlytics_dash_trace(p_kind text, p_name text, p_from timestamptz, p_to timestamptz,
+                                                         p_platform text default null, p_app_version text default null)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+begin
+  perform public.crashlytics_require_admin();
+  perform public.crashlytics_check_range(p_from, p_to);
+  return (
+    with traces as (
+      -- crashlytics_traces_kind_name_occurred_at_idx
+      select t.duration_ms, t.app_version, t.attributes, t.metrics, (t.occurred_at at time zone 'UTC')::date as day
+        from public.crashlytics_traces t
+       where t.kind = p_kind and t.name = p_name and t.occurred_at >= p_from and t.occurred_at < p_to
+         and (p_platform is null or t.platform = p_platform)
+         and (p_app_version is null or t.app_version = p_app_version)
+    ), attributes as (
+      select a.key, a.value from traces t cross join lateral jsonb_each(t.attributes) a
+    ), attribute_keys as (
+      select a.key, count(*) as count, row_number() over (order by count(*) desc, a.key) as n
+        from attributes a group by a.key
+    ), attribute_values as (
+      select a.key, a.value, count(*) as count, row_number() over (partition by a.key order by count(*) desc, a.value) as n
+        from attributes a group by a.key, a.value
+    )
+    select jsonb_build_object('kind', p_kind, 'name', p_name, 'count', count(*))
+        || public.crashlytics_percentiles(percentile_cont(array[0.5, 0.9, 0.95]) within group (order by t.duration_ms))
+        || jsonb_build_object(
+             'daily', (select jsonb_agg(jsonb_build_object('day', d.day, 'count', coalesce(x.count, 0))
+                                          || public.crashlytics_percentiles(x.p) order by d.day)
+                         from public.crashlytics_days(p_from, p_to) d(day)
+                         left join (select t.day, count(*) as count,
+                                           percentile_cont(array[0.5, 0.9, 0.95]) within group (order by t.duration_ms) as p
+                                      from traces t group by t.day) x using (day)),
+             'versions', coalesce((select jsonb_agg(jsonb_build_object('value', v.app_version, 'count', v.count)
+                                                      || public.crashlytics_percentiles(v.p) order by v.n)
+                                     from (select t.app_version, count(*) as count,
+                                                  percentile_cont(array[0.5, 0.9, 0.95]) within group (order by t.duration_ms) as p,
+                                                  row_number() over (order by count(*) desc, t.app_version) as n
+                                             from traces t group by t.app_version) v
+                                    where v.n <= 10), '[]'),
+             'attributes', coalesce((select jsonb_agg(jsonb_build_object(
+                                              'key', k.key, 'count', k.count,
+                                              'values', (select jsonb_agg(jsonb_build_object('value', v.value, 'count', v.count)
+                                                                          order by v.n)
+                                                           from attribute_values v where v.key = k.key and v.n <= 10))
+                                            order by k.n)
+                                       from attribute_keys k where k.n <= 16), '[]'),
+             'metrics', coalesce((select jsonb_agg(jsonb_build_object('key', m.key, 'count', m.count, 'sum', m.sum)
+                                                     || public.crashlytics_percentiles(m.p) order by m.n)
+                                    from (select m.key, count(*) as count, sum(m.value::double precision) as sum,
+                                                 percentile_cont(array[0.5, 0.9, 0.95])
+                                                   within group (order by m.value::double precision) as p,
+                                                 row_number() over (order by count(*) desc, m.key) as n
+                                            from traces t cross join lateral jsonb_each_text(t.metrics) m
+                                           group by m.key) m
+                                   where m.n <= 32), '[]'))
+      from traces t
+  );
+end;
+$$;
+
+-- Views for Supabase Studio, per UTC day, platform and app version (a row's
+-- own): each has the numbers crashlytics_dash_* give for a one-day range with
+-- those filters. They read every row of their tables: filter on day in your
+-- query, and keep retention_days modest. security_invoker, and only
+-- service_role (and postgres, their owner) may read them.
+
+-- Users had a session that started that day; crash-free ones had no fatal
+-- crash that day.
+create or replace view public.crashlytics_crash_free_daily
+with (security_invoker = true)
+as
+select x.day, x.platform, x.app_version,
+       count(*) as users,
+       count(*) filter (where not x.fatal) as crash_free_users,
+       round((count(*) filter (where not x.fatal))::numeric / count(*), 6) as crash_free_users_rate,
+       sum(x.sessions) as sessions,
+       sum(x.crash_free_sessions) as crash_free_sessions,
+       round(sum(x.crash_free_sessions) / sum(x.sessions), 6) as crash_free_sessions_rate
+  from (select r.day, r.platform, r.app_version, r.install_id,
+               count(*) filter (where r.session) as sessions,
+               count(*) filter (where r.session and not r.crashed) as crash_free_sessions,
+               bool_or(not r.session) as fatal
+          from (select (s.started_at at time zone 'UTC')::date as day, s.platform, s.app_version, s.install_id,
+                       true as session, s.crashed
+                  from public.crashlytics_sessions s
+                union all
+                select (c.occurred_at at time zone 'UTC')::date, c.platform, c.app_version, c.install_id, false, true
+                  from public.crashlytics_crashes c
+                 where c.fatal) r
+         group by r.day, r.platform, r.app_version, r.install_id) x
+ where x.sessions > 0
+ group by x.day, x.platform, x.app_version;
+
+-- Every issue, as crashlytics_dash_issues sorts them by crashes over a range
+-- that holds all of them.
+create or replace view public.crashlytics_top_issues
+with (security_invoker = true)
+as
+select i.id, i.title, i.subtitle, i.kind, i.fatal, i.status, i.crash_count as crashes,
+       (select count(distinct c.install_id) from public.crashlytics_crashes c where c.issue_id = i.id) as users,
+       i.first_seen_at, i.last_seen_at, i.first_version, i.last_version
+  from public.crashlytics_issues i
+ order by crashes desc, users desc, i.last_seen_at desc, i.id desc;
+
+-- Installs with a session that started that day, or an event.
+create or replace view public.crashlytics_dau
+with (security_invoker = true)
+as
+select a.day, a.platform, a.app_version, count(distinct a.install_id) as active_users
+  from (select (s.started_at at time zone 'UTC')::date as day, s.platform, s.app_version, s.install_id
+          from public.crashlytics_sessions s
+        union all
+        select (e.occurred_at at time zone 'UTC')::date, e.platform, e.app_version, e.install_id
+          from public.crashlytics_events e) a
+ group by a.day, a.platform, a.app_version;
+
+create or replace view public.crashlytics_event_counts_daily
+with (security_invoker = true)
+as
+select (e.occurred_at at time zone 'UTC')::date as day, e.name, e.platform, e.app_version,
+       count(*) as events, count(distinct e.install_id) as users
+  from public.crashlytics_events e
+ group by 1, 2, 3, 4;
+
+create or replace view public.crashlytics_trace_percentiles_daily
+with (security_invoker = true)
+as
+select x.day, x.kind, x.name, x.platform, x.app_version, x.count,
+       round(x.p[1]::numeric, 3) as p50, round(x.p[2]::numeric, 3) as p90, round(x.p[3]::numeric, 3) as p95
+  from (select (t.occurred_at at time zone 'UTC')::date as day, t.kind, t.name, t.platform, t.app_version, count(*) as count,
+               percentile_cont(array[0.5, 0.9, 0.95]) within group (order by t.duration_ms) as p
+          from public.crashlytics_traces t
+         group by 1, 2, 3, 4, 5) x;
+
+-- As above: revoked from everyone first, then given back. The helpers run
+-- inside the dash functions, as their owner.
+revoke all on function
+  public.crashlytics_require_admin(),
+  public.crashlytics_check_range(timestamptz, timestamptz),
+  public.crashlytics_page_limit(integer, integer),
+  public.crashlytics_days(timestamptz, timestamptz),
+  public.crashlytics_percentiles(double precision[]),
+  public.crashlytics_dash_overview(timestamptz, timestamptz, text, text),
+  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer),
+  public.crashlytics_dash_issue(bigint, timestamptz, timestamptz, text, text, uuid),
+  public.crashlytics_dash_issue_crashes(bigint, timestamptz, timestamptz, text, text, integer, integer),
+  public.crashlytics_dash_set_issue(bigint, text, text),
+  public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer),
+  public.crashlytics_dash_event(text, timestamptz, timestamptz, text, text),
+  public.crashlytics_dash_user_properties(timestamptz, timestamptz, text, text),
+  public.crashlytics_dash_performance(timestamptz, timestamptz, text, text, text, integer, integer),
+  public.crashlytics_dash_trace(text, text, timestamptz, timestamptz, text, text)
+  from public, anon, authenticated, service_role;
+grant execute on function
+  public.crashlytics_dash_overview(timestamptz, timestamptz, text, text),
+  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer),
+  public.crashlytics_dash_issue(bigint, timestamptz, timestamptz, text, text, uuid),
+  public.crashlytics_dash_issue_crashes(bigint, timestamptz, timestamptz, text, text, integer, integer),
+  public.crashlytics_dash_set_issue(bigint, text, text),
+  public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer),
+  public.crashlytics_dash_event(text, timestamptz, timestamptz, text, text),
+  public.crashlytics_dash_user_properties(timestamptz, timestamptz, text, text),
+  public.crashlytics_dash_performance(timestamptz, timestamptz, text, text, text, integer, integer),
+  public.crashlytics_dash_trace(text, text, timestamptz, timestamptz, text, text)
+  to authenticated;
+
+-- A view in public is in the API unless revoked.
+revoke all on table
+  public.crashlytics_crash_free_daily, public.crashlytics_top_issues, public.crashlytics_dau,
+  public.crashlytics_event_counts_daily, public.crashlytics_trace_percentiles_daily
+  from public, anon, authenticated, service_role;
+grant select on table
+  public.crashlytics_crash_free_daily, public.crashlytics_top_issues, public.crashlytics_dau,
+  public.crashlytics_event_counts_daily, public.crashlytics_trace_percentiles_daily
+  to service_role;
 
 commit;
