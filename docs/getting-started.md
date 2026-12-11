@@ -1,0 +1,278 @@
+# Getting started
+
+## Install
+
+```bash
+flutter pub add supabase_crashlytics
+```
+
+```dart
+import 'package:supabase_crashlytics/supabase_crashlytics.dart';
+```
+
+Requires Flutter 3.35 or newer. To measure the app's network requests, also
+add `http` (step 3 below):
+
+```bash
+flutter pub add http
+```
+
+## Database setup
+
+The database side is one SQL file,
+[`supabase/crashlytics.sql`](https://github.com/Franklyn-R-Silva/supabase_crashlytics/blob/main/supabase/crashlytics.sql).
+Run it once per Supabase project, either way below. It is re-runnable:
+running it again changes nothing that is already right and keeps your rows.
+
+Take the file from the release you installed: in the link and the command
+below, replace `main` with its tag, such as `v0.1.0`.
+
+**In the SQL editor.** Open the SQL editor in Supabase Studio, paste the whole
+file and run it.
+
+**As a Supabase CLI migration.** `supabase migration new` writes what it reads
+on stdin into the new migration file:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/supabase/crashlytics.sql \
+  | supabase migration new crashlytics
+supabase db push           # the linked project
+supabase migration up      # or the local database
+```
+
+Check it worked in the SQL editor. The settings table has one row:
+
+```sql
+select * from crashlytics_settings;
+-- id | retention_days | max_calls_per_minute
+-- t  | 90             | 60
+```
+
+What each table and function is for, and who can read what, is in
+[the database](database.md) and [security](security.md). In short: apps can
+only call `crashlytics_ingest`, and nobody but the admins you name can read
+the data.
+
+### Add yourself as a dashboard admin
+
+The dashboard shows data only to the Supabase Auth users listed in
+`crashlytics_admins`. Create a user for yourself in Studio
+(Authentication, Users, Add user) if you have none, then:
+
+```sql
+insert into crashlytics_admins (user_id)
+select id from auth.users where email = 'you@example.com';
+```
+
+To remove an admin, delete their row. Deleting the user removes it too.
+
+## Set up the app
+
+**1. Mark the start of `main()`.** `SupabaseCrashlytics.markAppStart()` is the
+first line, before any `await`, so the app start trace begins there
+([performance](performance.md#app-start)).
+
+**2. Start Supabase.** With supabase_flutter, as usual. Passing
+`CrashlyticsHttpClient` as `httpClient` is optional: it records a trace for
+every request the Supabase client makes ([HTTP
+metrics](performance.md#http-metrics)).
+
+**3. Start supabase_crashlytics** with the same client, and await it before
+`runApp`. It installs the error handlers, starts a session and sends what an
+earlier run left on the device.
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:supabase_crashlytics/supabase_crashlytics.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+Future<void> main() async {
+  SupabaseCrashlytics.markAppStart();
+  WidgetsFlutterBinding.ensureInitialized();
+
+  await Supabase.initialize(
+    url: 'https://<project-ref>.supabase.co',
+    publishableKey: '<publishable-key>',
+    httpClient: CrashlyticsHttpClient(http.Client()), // optional
+  );
+
+  await SupabaseCrashlytics.initialize(
+    Supabase.instance.client,
+    options: const CrashlyticsOptions(debugPrintReports: kDebugMode),
+  );
+
+  runApp(const MyApp());
+}
+```
+
+Use the anon or publishable key, never the service role key: the app only
+needs to call `crashlytics_ingest`.
+
+`initialize` does not wait for the network. Everything is written to the
+device first and sent in batches: within 30 seconds, at once after a fatal
+crash, and when the app goes to the background. Offline, items wait on the
+device and are sent later.
+
+### The options
+
+```dart
+await SupabaseCrashlytics.initialize(
+  Supabase.instance.client,
+  options: const CrashlyticsOptions(
+    crashCollectionEnabled: true,
+    analyticsCollectionEnabled: true,
+    performanceCollectionEnabled: true,
+    sessionTimeout: Duration(minutes: 30),
+    flushInterval: Duration(seconds: 30),
+    inAppPackages: ['shop', 'shop_core'],
+    performanceSampleRate: 1.0,
+    catchErrors: true,
+    debugPrintReports: false,
+  ),
+);
+```
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `crashCollectionEnabled` | `true` | Whether crashes are sent. When false they are still recorded and kept on the device until the app sends or deletes them ([consent](crash-reporting.md#consent-and-unsent-reports)). |
+| `analyticsCollectionEnabled` | `true` | Whether events, user properties and sessions are recorded ([consent](analytics.md#consent)). |
+| `performanceCollectionEnabled` | `true` | Whether performance traces are recorded ([consent](performance.md#consent)). |
+| `sessionTimeout` | 30 minutes | How long the app can stay in the background before coming back starts a new session ([sessions](analytics.md#sessions)). |
+| `flushInterval` | 30 seconds | How long the first unsent item waits before the queue is sent. |
+| `inAppPackages` | `null` | The Dart packages (and Android class packages) that are your own code, which is what groups crashes. `null`: the package of the first frame that is not `dart:` or Flutter ([grouping](crash-reporting.md#how-crashes-are-grouped-into-issues)). |
+| `performanceSampleRate` | `1.0` | The fraction of sessions, from 0 to 1, whose traces are recorded ([sampling](performance.md#sampling)). |
+| `catchErrors` | `true` | Whether uncaught Dart and Flutter errors are recorded as crashes ([what is caught](crash-reporting.md#what-is-caught-automatically)). |
+| `debugPrintReports` | `false` | Prints every queued item and every answer of the server with `debugPrint`. |
+
+The three `...CollectionEnabled` options are defaults. Once the app turns a
+kind on or off at runtime, that choice is kept on the device and wins over
+the option at the next launch.
+
+A second call to `initialize`, or one while the first runs, does nothing,
+whatever its options.
+
+### Screen views
+
+Add the observer to your navigator. It logs a `screen_view` event and records
+a screen rendering trace for each named route:
+
+```dart
+final observer = SupabaseCrashlyticsObserver();
+
+class MyApp extends StatelessWidget {
+  const MyApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      navigatorObservers: [observer],
+      routes: {
+        '/': (context) => const HomePage(),
+        '/cart': (context) => const CartPage(),
+      },
+    );
+  }
+}
+```
+
+With go_router, pass it to `GoRouter`:
+
+```dart
+final router = GoRouter(
+  observers: [SupabaseCrashlyticsObserver()],
+  routes: [
+    GoRoute(path: '/', builder: (context, state) => const HomePage()),
+    GoRoute(
+      path: '/items/:id',
+      builder: (context, state) => ItemPage(id: state.pathParameters['id']!),
+    ),
+  ],
+);
+```
+
+go_router names each page after its route's `name`, or else its `path`
+pattern (`/items/:id`), so screens do not split by id. A `ShellRoute` has a
+navigator of its own: give it its own `observers: [SupabaseCrashlyticsObserver()]`.
+
+A route without a name is not recorded. `Navigator.push(MaterialPageRoute(...))`
+has none unless you give it `settings: const RouteSettings(name: '/cart')`.
+More in [analytics](analytics.md#screen-views).
+
+## Send a test crash
+
+Add a button somewhere in a debug build:
+
+```dart
+ElevatedButton(
+  onPressed: () => SupabaseCrashlytics.instance.crash(),
+  child: const Text('Test crash'),
+)
+```
+
+`crash()` throws a `StateError` that nothing catches, which is recorded like
+any uncaught error. With `debugPrintReports: true` the console shows the
+queued item and then the server's answer:
+
+```text
+supabase_crashlytics: sent 4 items: {accepted: 4, duplicates: 0, rejected: [], retry_after_s: null}
+```
+
+A native crash (a JVM exception, a signal, an NSException) kills the
+process, so its report is sent at the **next** launch: crash, open the app
+again, wait a few seconds. The [example app](https://github.com/Franklyn-R-Silva/supabase_crashlytics/tree/main/example)
+has a button for each kind. See [native crashes](native-crashes.md).
+
+## Where to see it
+
+**The dashboard.** Open
+[franklyn-r-silva.github.io/supabase_crashlytics](https://franklyn-r-silva.github.io/supabase_crashlytics/),
+enter your project URL and anon key (kept in your browser only) and sign in
+with the admin user from the step above. It works with any project that ran
+the SQL file; its source is
+[`example/dashboard/`](https://github.com/Franklyn-R-Silva/supabase_crashlytics/tree/main/example/dashboard)
+if you prefer to host it yourself.
+
+**Supabase Studio.** The Table Editor shows the raw rows:
+`crashlytics_issues`, `crashlytics_crashes`, `crashlytics_events`,
+`crashlytics_traces`, `crashlytics_sessions`. Five views add daily numbers:
+`crashlytics_crash_free_daily`, `crashlytics_top_issues`, `crashlytics_dau`,
+`crashlytics_event_counts_daily` and `crashlytics_trace_percentiles_daily`
+([dashboard SQL](dashboard-sql.md)). In the SQL editor:
+
+```sql
+select title, subtitle, status, crash_count, last_seen_at
+from crashlytics_issues
+order by last_seen_at desc;
+```
+
+## Platforms
+
+| | Android | iOS | Web | macOS, Windows, Linux |
+| --- | --- | --- | --- | --- |
+| Dart and Flutter errors | Yes | Yes | Yes | Yes |
+| Native crashes | JVM exceptions, signals, ANRs (Android 11+) | NSExceptions, signals | No | No |
+| Analytics | Yes | Yes | Yes | Yes |
+| Performance | Yes | Yes | Yes | Yes |
+
+Native capture runs on Android 5.0 (API 21) and iOS 13 or newer. On the web
+and the desktop there is no native side: errors are caught from Dart only, so
+a crash of the browser tab or of the desktop process is not reported. iOS
+hangs are not reported in this version.
+
+## What can go wrong
+
+- **`StateError` from `.instance`.** `SupabaseCrashlytics.instance`,
+  `SupabaseAnalytics.instance` and `SupabasePerformance.instance` throw until
+  `initialize` has completed. Await it before `runApp`.
+- **Nothing arrives, and debug prints `ingest failed`.** With `PGRST202`
+  (function not found), the SQL file was not run on this project; with a
+  network error, the device is offline. Items stay queued and are retried
+  with a growing delay, up to 10 minutes apart.
+- **`ingest refused`.** The batch broke the contract, which a matching
+  version of the package and the SQL file never do: run the SQL file of the
+  release you installed. Refused items are dropped, not retried.
+- **The dashboard is empty.** The signed-in user is not in
+  `crashlytics_admins`, or the date range is before your first data.
+- **`MissingPluginException` right after adding the package.** Stop the app
+  and build it again: a hot restart does not load new native code.
