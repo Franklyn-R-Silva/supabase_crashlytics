@@ -287,7 +287,8 @@ functions below. `service_role` can read every table.
 | `crashlytics_traces` | `id uuid` | install, session, kind, name, duration, attributes, metrics, app version, platform, occurred/received |
 | `crashlytics_admins` | `user_id uuid references auth.users on delete cascade` | who may use the dashboard |
 
-Issue rules, applied by `crashlytics_ingest` for each crash:
+Issue rules, applied by `crashlytics_ingest` for each crash, and by
+`crashlytics_symbolicate` for a crash it moves to another issue:
 
 - Find the issue by `fingerprint`, or create it with the crash's title,
   subtitle and kind.
@@ -305,7 +306,7 @@ Other functions (all `set search_path = ''`):
 | `crashlytics_is_admin()` | authenticated | true when `auth.uid()` is in `crashlytics_admins` |
 | `crashlytics_dash_*(…)` | authenticated, admins only (others get `42501`) | the dashboard's reads and issue status changes (defined in the dashboard section of the SQL file, section 9) |
 | `crashlytics_unsymbolicated(p_build_id text default null, p_limit int default 100, p_after_occurred_at timestamptz default null, p_after_id uuid default null)` | service_role | whole rows (so `app_package` too) of the crashes with `obfuscated = true` and no `symbolicated_stack_trace`, of build `p_build_id` or all, ordered by `(occurred_at, id)`, at most `p_limit`. For the next page pass the `occurred_at` and `id` of the last row, so crashes that cannot be symbolicated do not come back; `p_after_occurred_at` alone starts after every crash at that time |
-| `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text, p_exception_type text default null)` | service_role | stores the readable trace (at most 128 KiB) as `symbolicated_stack_trace`, replaces frames, fingerprint, title and subtitle (at most 200 characters each), and `exception_type` (at most 1024) when given; moves the crash to the issue of the new fingerprint (created if needed), the old issue's count drops and an issue left with no crashes is deleted. Returns the crash's issue id. `22023` for an argument out of these limits, `P0002` for an unknown crash, `40001` (call again) when another call moved it meanwhile |
+| `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text, p_exception_type text default null)` | service_role | stores the readable trace (at most 128 KiB) as `symbolicated_stack_trace`, replaces frames, fingerprint, title and subtitle (at most 200 characters each), and `exception_type` (at most 1024) when given; moves the crash to the issue of the new fingerprint (created if needed), which counts it and regresses by the issue rules above as for a new crash, the old issue's count drops and an issue left with no crashes is deleted. Returns the crash's issue id. `22023` for an argument out of these limits, `P0002` for an unknown crash, `40001` (call again) when another call moved it meanwhile |
 | `crashlytics_prune()` | service_role (and pg_cron) | deletes the installs not seen for `retention_days` (with their user properties; one that calls again starts over as new), events, traces, sessions (by `started_at`) and crashes older than that, then issues with no crashes left |
 
 `crashlytics_ingest`, `crashlytics_symbolicate` and `crashlytics_prune` lock

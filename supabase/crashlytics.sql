@@ -896,14 +896,17 @@ begin
    where c.id = p_crash_id;
 
   if v_issue <> v_crash.issue_id then
-    -- As crashlytics_ingest counts a new crash, but a move reopens nothing.
+    -- As crashlytics_ingest counts a new crash: a crash of an obfuscated build
+    -- reaches its readable issue only here, so this is where it regresses.
     update public.crashlytics_issues s
        set crash_count = s.crash_count + 1,
            fatal = s.fatal or v_crash.fatal,
            first_seen_at = least(s.first_seen_at, v_crash.occurred_at),
            first_version = case when v_crash.occurred_at < s.first_seen_at then v_crash.app_version else s.first_version end,
            last_seen_at = greatest(s.last_seen_at, v_crash.occurred_at),
-           last_version = case when v_crash.occurred_at >= s.last_seen_at then v_crash.app_version else s.last_version end
+           last_version = case when v_crash.occurred_at >= s.last_seen_at then v_crash.app_version else s.last_version end,
+           status = case when s.status = 'closed' and coalesce(v_crash.occurred_at >= s.closed_at, true) then 'regressed'
+                         else s.status end
      where s.id = v_issue;
     update public.crashlytics_issues s set crash_count = s.crash_count - 1 where s.id = v_crash.issue_id;
     delete from public.crashlytics_issues s where s.id = v_crash.issue_id and s.crash_count <= 0;
