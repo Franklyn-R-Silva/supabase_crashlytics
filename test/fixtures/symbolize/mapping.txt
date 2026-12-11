@@ -1,0 +1,16 @@
+# compiler: R8
+# compiler_version: 8.5.35
+# min_api: 24
+# pg_map_id: 5b7a1c2
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+com.example.shop.CartRepository -> a.a:
+# {"id":"sourceFile","fileName":"CartRepository.kt"}
+    1:1:void check(java.util.List):30:30 -> a
+    1:1:void load(java.lang.String):13 -> a
+    2:4:void load(java.lang.String):14:16 -> a
+    void save() -> b
+    void delete() -> b
+com.example.shop.CheckoutException -> a.b:
+# {"id":"sourceFile","fileName":"CheckoutException.kt"}
+    1:1:void <init>(java.lang.String):5:5 -> <init>

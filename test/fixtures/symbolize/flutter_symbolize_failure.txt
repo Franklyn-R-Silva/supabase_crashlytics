@@ -1,0 +1,2 @@
+Failed to symbolize stack trace:
+ Cannot locate isolate instructions section in snapshot
