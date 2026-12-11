@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:supabase/supabase.dart';
 import 'package:supabase_crashlytics/supabase_crashlytics.dart';
 
@@ -19,6 +20,9 @@ const supabaseKey = String.fromEnvironment(
   defaultValue: 'your-anon-key',
 );
 
+/// Records an `http` trace for each request it sends, Supabase's included.
+final httpClient = CrashlyticsHttpClient(http.Client());
+
 /// Crashes the app natively with [kind] (`jvm`, `signal`, `nsexception` or
 /// `anr`) through the plugin's test helper (docs/contract.md section 5).
 Future<void> crashNatively(String kind) => const MethodChannel(
@@ -30,7 +34,7 @@ Future<void> main(List<String> args) => SupabaseCrashlytics.runGuarded(
     SupabaseCrashlytics.markAppStart();
     WidgetsFlutterBinding.ensureInitialized();
     await SupabaseCrashlytics.initialize(
-      SupabaseClient(supabaseUrl, supabaseKey),
+      SupabaseClient(supabaseUrl, supabaseKey, httpClient: httpClient),
       options: const CrashlyticsOptions(debugPrintReports: true),
     );
     // tool/e2e_android.sh passes a crash kind through FlutterActivity's
@@ -122,6 +126,33 @@ class HomeScreen extends StatelessWidget {
               ),
               onTap: () => crashNatively('anr'),
             ),
+          const ListTile(dense: true, title: Text('Performance')),
+          ListTile(
+            title: const Text('Custom trace'),
+            onTap: () async {
+              final trace = SupabasePerformance.instance.newTrace(
+                'example_work',
+              );
+              await trace.start();
+              await Future<void>.delayed(const Duration(milliseconds: 300));
+              trace.setMetric('items', 3);
+              await trace.stop();
+            },
+          ),
+          ListTile(
+            title: const Text('HTTP request'),
+            onTap: () async {
+              try {
+                await httpClient.get(
+                  Uri.parse('$supabaseUrl/auth/v1/health'),
+                  headers: {'apikey': supabaseKey},
+                );
+              } on Exception catch (error) {
+                // Recorded all the same, as status 0 with the error's type.
+                debugPrint('supabase_crashlytics_example: $error');
+              }
+            },
+          ),
           const ListTile(dense: true, title: Text('Navigation')),
           ListTile(
             title: const Text('Open the second screen'),
