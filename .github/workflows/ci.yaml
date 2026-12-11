@@ -153,10 +153,19 @@ jobs:
       # dependency constraints still resolve and analyze, and platform support.
       # Unpinned on purpose: pub.dev always scores with the latest pana.
       # Threshold 0 = fail on any point below the maximum (160/160 today).
+      # pana says so with exit code 127, which reads as "command not found":
+      # turn it into an error that names the score.
       - name: Score the package as pub.dev will
         run: |
+          set -o pipefail
           dart pub global activate pana
-          dart pub global run pana --exit-code-threshold 0
+          status=0
+          dart pub global run pana --exit-code-threshold 0 | tee "$RUNNER_TEMP/pana.txt" || status=$?
+          if [ "$status" -eq 127 ]; then
+            echo "::error::pana scored $(sed -n 's|^Points: \([0-9]*/[0-9]*\).*|\1|p' "$RUNNER_TEMP/pana.txt"), below the maximum; the lost points are listed above"
+            exit 1
+          fi
+          exit "$status"
 
   dependency-review:
     name: dependency review
