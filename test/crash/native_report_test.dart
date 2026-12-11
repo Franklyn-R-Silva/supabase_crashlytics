@@ -335,6 +335,27 @@ void main() {
       );
     });
 
+    test('an unknown app package marks like no package', () {
+      final json = report('native_signal.json');
+      final item = convert({
+        ...json,
+        'frames': [
+          {
+            'module':
+                '/data/app/~~x==/com.google.android.webview-y==/lib/'
+                'arm64/libwebviewchromium.so',
+            'offset': '0x10',
+          },
+        ],
+        'metadata': {
+          ...json['metadata']! as Map<String, Object?>,
+          'app': {'version': '1', 'build': '1', 'package': 'unknown'},
+        },
+      });
+      // The broad rule: any module under /data/ is in-app.
+      expect(((item['frames']! as List).single as Map)['in_app'], isTrue);
+    });
+
     test("the report's app package wins over the reader's", () {
       final item = convertNativeReport(
         fixture('native_jvm.json'),

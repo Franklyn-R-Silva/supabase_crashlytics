@@ -171,7 +171,8 @@ String? rootPackage(List<CrashFrame> frames) {
 ///   Apple platforms that is inside a `.app/` bundle. On Android, with
 ///   [appPackage] known, a path that contains `/<appPackage>-` or starts
 ///   with `/data/data/<appPackage>/` or `/data/user/<n>/<appPackage>/`;
-///   without it, any path under `/data/` or `/mnt/expand/`;
+///   without it (null, empty or `unknown`), any path under `/data/` or
+///   `/mnt/expand/`;
 /// - any other frame, which is how JVM and ANR frames come, when its symbol
 ///   (`com.example.app.Foo.bar`) starts with [appPackage] or an
 ///   [inAppPackages] entry followed by a dot.
@@ -180,11 +181,15 @@ List<CrashFrame> markInAppFrames(
   Set<String> inAppPackages = const {},
   String? appPackage,
 }) {
+  // `unknown` is what the client reports when package_info fails.
+  final package =
+      appPackage == null || appPackage.isEmpty || appPackage == 'unknown'
+      ? null
+      : appPackage;
   final classPrefixes = [
-    for (final package in {?appPackage, ...inAppPackages})
-      if (package.isNotEmpty) '$package.',
+    for (final prefix in {?package, ...inAppPackages})
+      if (prefix.isNotEmpty) '$prefix.',
   ];
-  final package = appPackage == null || appPackage.isEmpty ? null : appPackage;
   final userData = package == null
       ? null
       : RegExp('^/data/user/[0-9]+/${RegExp.escape(package)}/');

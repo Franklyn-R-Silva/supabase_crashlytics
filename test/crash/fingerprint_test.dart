@@ -329,8 +329,10 @@ void main() {
         for (final _ in others) false,
         for (final _ in own) true,
       ]);
-      // Without the package, anything under /data/ counts.
+      // Without the package, anything under /data/ counts; `unknown`, what
+      // the client reports when package_info fails, is no package.
       expect(marked(null), everyElement(isTrue));
+      expect(marked('unknown'), everyElement(isTrue));
     });
 
     test('with a symbol are keyed module#symbol', () {
@@ -456,6 +458,13 @@ void main() {
 
     test('are not in-app without either', () {
       expect(marked(symbols), [false, false, false, false]);
+      expect(marked(['unknown.Foo.bar', ...symbols], appPackage: 'unknown'), [
+        false,
+        false,
+        false,
+        false,
+        false,
+      ]);
     });
 
     test('the app package does not mark Dart frames', () {
