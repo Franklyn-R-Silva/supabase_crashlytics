@@ -25,6 +25,11 @@ class ParsedStackTrace {
   final bool obfuscated;
 }
 
+/// The longest line [parseStackTrace] reads as a frame; a longer one is
+/// kept whole as a frame with only `symbol`, so that no pattern runs over
+/// it.
+const maxLineLength = 4096;
+
 /// Reads the text of [stackTrace] (a [StackTrace], including the `Trace` and
 /// `Chain` of package:stack_trace, or a string) into frames, top first.
 ///
@@ -39,7 +44,9 @@ ParsedStackTrace parseStackTrace(Object stackTrace) {
     for (final line in LineSplitter.split('$stackTrace')) line.trim(),
   ];
   // A JavaScript error's trace starts with its message, which is not a frame.
-  final javaScript = lines.any(_chromeFrame.hasMatch);
+  final javaScript = lines.any(
+    (line) => line.length <= maxLineLength && _chromeFrame.hasMatch(line),
+  );
   final frames = <CrashFrame>[];
   String? os;
   String? buildId;
@@ -50,7 +57,9 @@ ParsedStackTrace parseStackTrace(Object stackTrace) {
       continue;
     }
     RegExpMatch? match;
-    if ((match = _osLine.firstMatch(line)) != null) {
+    if (line.length > maxLineLength) {
+      frames.add(CrashFrame(symbol: line));
+    } else if ((match = _osLine.firstMatch(line)) != null) {
       os = match![1];
     } else if ((match = _buildIdLine.firstMatch(line)) != null) {
       buildId = match![1];
@@ -122,7 +131,7 @@ final _chromeFrame = RegExp(r'^at (?:(.+?) \((\S+)\)|(\S+))$');
 final _jsLocation = RegExp(r'^(.+?):(\d+)(?::(\d+))?$');
 
 // `Foo.bar@https://host/main.dart.js:12:3` (Firefox, Safari).
-final _firefoxFrame = RegExp(r'^(.*?)@(\S+):(\d+):(\d+)$');
+final _firefoxFrame = RegExp(r'^([^@]*)@(\S+):(\d+):(\d+)$');
 
 // `package:app/foo.dart 12:3   Foo.bar`, `dart:core   List.first`.
 final _traceFrame = RegExp(r'^(\S+)(?: (\d+)(?::(\d+))?)?\s+(\S.*)$');

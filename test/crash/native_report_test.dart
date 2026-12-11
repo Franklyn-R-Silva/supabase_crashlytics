@@ -185,7 +185,8 @@ void main() {
   });
 
   group('obfuscated and build_id', () {
-    const libapp = '/data/app/~~x==/com.example-y==/lib/arm64/libapp.so';
+    // The fixture's metadata names com.example.shop.
+    const libapp = '/data/app/~~x==/com.example.shop-y==/lib/arm64/libapp.so';
 
     test('the example of the contract', () {
       final item = convert({
@@ -234,6 +235,49 @@ void main() {
       }
     });
 
+    test('a module of another package under /data/ is not in-app', () {
+      final item = convert({
+        ...report('native_signal.json'),
+        'frames': [
+          {
+            'module':
+                '/data/app/~~x==/com.google.android.webview-y==/lib/'
+                'arm64/libwebviewchromium.so',
+            'offset': '0x10',
+          },
+          {'module': libapp, 'offset': '0x20'},
+        ],
+        'images': [
+          {'name': libapp, 'base': '0x0', 'build_id': 'beef'},
+        ],
+      });
+      final frames = item['frames']! as List;
+      expect(
+        [for (final frame in frames) (frame as Map)['in_app']],
+        [false, true],
+      );
+      expect(item['title'], 'libapp.so - 0x20');
+      expect(item['build_id'], 'beef');
+    });
+
+    test('a type, title or build ID over the server limits is cut or '
+        'dropped', () {
+      final item = convert({
+        ...report('native_signal.json'),
+        'exception_type': 'S' * 1025,
+        'frames': [
+          {'module': libapp, 'offset': '0x10', 'symbol': 'f' * 201},
+        ],
+        'images': [
+          {'name': libapp, 'base': '0x0', 'build_id': 'b' * 129},
+        ],
+      });
+      expect(item['exception_type'], 'S' * 1024);
+      expect(item['title'], 'libapp.so - ${'f' * 188}');
+      expect((item['title']! as String).length, 200);
+      expect(item['build_id'], isNull);
+    });
+
     test('jvm and anr reports are obfuscated when read by a release build', () {
       for (final name in ['native_jvm.json', 'native_anr.json']) {
         expect(
@@ -273,10 +317,10 @@ void main() {
   });
 
   group('metadata', () {
-    test('an ANR whose metadata was read at the next launch has no session, '
-        'user nor app', () {
+    test('an ANR with empty metadata has no session, user nor app, and '
+        "groups by the reader's app package", () {
       final item = convertNativeReport(
-        fixture('native_anr_metadata_at_read.json'),
+        fixture('native_anr_no_metadata.json'),
         appPackage: 'com.example.shop',
       ).item!;
       expect(item['session_id'], isNull);
@@ -284,27 +328,32 @@ void main() {
       expect(item['app'], isNull);
       expect(item['keys'], isEmpty);
       expect(item['logs'], isEmpty);
-      // The package of the app reading it marks the frames, so it groups
-      // with the same ANR reported with its metadata.
+      // So it groups with the same ANR reported with its metadata.
       expect(
         item['fingerprint'],
         convertNativeReport(fixture('native_anr.json')).item!['fingerprint'],
       );
     });
 
-    test('metadata read at the next launch is left out even when present', () {
-      final jvm = report('native_jvm.json');
-      final item = convert({...jvm, 'metadata_at_read': true});
-      expect(item['session_id'], isNull);
-      expect(item['user_id'], isNull);
-      expect(item['app'], isNull);
-      expect(item['keys'], isEmpty);
-      expect(item['logs'], isEmpty);
-      expect(
-        [for (final frame in item['frames']! as List) (frame as Map)['in_app']],
-        everyElement(false),
-        reason: 'no app package to mark the frames',
-      );
+    test('an unknown app package marks like no package', () {
+      final json = report('native_signal.json');
+      final item = convert({
+        ...json,
+        'frames': [
+          {
+            'module':
+                '/data/app/~~x==/com.google.android.webview-y==/lib/'
+                'arm64/libwebviewchromium.so',
+            'offset': '0x10',
+          },
+        ],
+        'metadata': {
+          ...json['metadata']! as Map<String, Object?>,
+          'app': {'version': '1', 'build': '1', 'package': 'unknown'},
+        },
+      });
+      // The broad rule: any module under /data/ is in-app.
+      expect(((item['frames']! as List).single as Map)['in_app'], isTrue);
     });
 
     test("the report's app package wins over the reader's", () {

@@ -127,27 +127,34 @@ class Fingerprint {
   final String hash;
 
   /// The top significant frame: `cart.dart - CartPage.build`, or
-  /// `libapp.so - 0x1e26d7` for a native frame without a symbol.
+  /// `libapp.so - 0x1e26d7` for a native frame without a symbol; at most
+  /// [maxLength] characters.
   final String title;
 
-  /// `<exception type>: <message>`, at most [maxSubtitleLength] characters.
+  /// `<exception type>: <message>`, at most [maxLength] characters.
   final String subtitle;
 
-  /// The longest [subtitle], in Unicode characters (code points), as the
-  /// database counts them.
-  static const maxSubtitleLength = 200;
+  /// The longest [title] and [subtitle], in Unicode characters (code
+  /// points), as the database counts them.
+  static const maxLength = 200;
 
   /// How many frames are significant.
   static const significantFrames = 5;
 }
 
-/// The root package of a crash when the app did not name its packages: the
-/// package of the first Dart frame that has one and is not Flutter's.
-/// `dart:` frames have no package; null when no frame has one.
+/// The app's root package, the default of `inAppPackages` (section 6.1):
+/// the package of the first frame that has one and is neither `flutter` nor
+/// `supabase_crashlytics`. [frames] are those of `StackTrace.current` taken
+/// when the app calls `SupabaseCrashlytics.initialize`, so that frame is the
+/// app's own code. `dart:` frames have no package; null when no frame has
+/// one.
 String? rootPackage(List<CrashFrame> frames) {
   for (final frame in frames) {
     final package = frame.package;
-    if (!frame.isNative && package != null && package != 'flutter') {
+    if (!frame.isNative &&
+        package != null &&
+        package != 'flutter' &&
+        package != 'supabase_crashlytics') {
       return package;
     }
   }
@@ -157,12 +164,15 @@ String? rootPackage(List<CrashFrame> frames) {
 /// [frames] with `inApp` set by section 6.1:
 ///
 /// - a Dart frame (one with a `package`) when its package is in
-///   [inAppPackages], or, when that is empty, is the [rootPackage] of
-///   [frames];
-/// - a native frame when its module path is inside the app (Android: under
-///   `/data/` or `/mnt/expand/`; Apple: inside a `.app/` bundle) and is not
-///   the Flutter engine (`libflutter.so`, `Flutter`), or when its module is
-///   exactly `libapp.so` or `App`, as in an obfuscated Dart trace;
+///   [inAppPackages];
+/// - a native frame when its module is exactly `libapp.so` or `App` (the
+///   frames of an obfuscated Dart trace), or when its path is inside the app
+///   and it is not the Flutter engine (`libflutter.so`, `Flutter`). On
+///   Apple platforms that is inside a `.app/` bundle. On Android, with
+///   [appPackage] known, a path that contains `/<appPackage>-` or starts
+///   with `/data/data/<appPackage>/` or `/data/user/<n>/<appPackage>/`;
+///   without it (null, empty or `unknown`), any path under `/data/` or
+///   `/mnt/expand/`;
 /// - any other frame, which is how JVM and ANR frames come, when its symbol
 ///   (`com.example.app.Foo.bar`) starts with [appPackage] or an
 ///   [inAppPackages] entry followed by a dot.
@@ -171,16 +181,21 @@ List<CrashFrame> markInAppFrames(
   Set<String> inAppPackages = const {},
   String? appPackage,
 }) {
-  final packages = inAppPackages.isNotEmpty
-      ? inAppPackages
-      : {?rootPackage(frames)};
+  // `unknown` is what the client reports when package_info fails.
+  final package =
+      appPackage == null || appPackage.isEmpty || appPackage == 'unknown'
+      ? null
+      : appPackage;
   final classPrefixes = [
-    for (final package in {?appPackage, ...inAppPackages})
-      if (package.isNotEmpty) '$package.',
+    for (final prefix in {?package, ...inAppPackages})
+      if (prefix.isNotEmpty) '$prefix.',
   ];
+  final userData = package == null
+      ? null
+      : RegExp('^/data/user/[0-9]+/${RegExp.escape(package)}/');
   bool inApp(CrashFrame frame) {
-    if (frame.isNative) return _isAppModule(frame.module);
-    if (frame.package != null) return packages.contains(frame.package);
+    if (frame.isNative) return _isAppModule(frame.module, package, userData);
+    if (frame.package != null) return inAppPackages.contains(frame.package);
     final symbol = frame.symbol;
     return symbol != null && classPrefixes.any(symbol.startsWith);
   }
@@ -188,15 +203,20 @@ List<CrashFrame> markInAppFrames(
   return [for (final frame in frames) frame.withInApp(inApp(frame))];
 }
 
-bool _isAppModule(String? module) {
+bool _isAppModule(String? module, String? appPackage, RegExp? userData) {
   if (module == null) return false;
   // The non-symbolic Dart format names the app's AOT snapshot without a path.
   if (module == 'libapp.so' || module == 'App') return true;
   final name = _baseName(module);
   if (name == 'libflutter.so' || name == 'Flutter') return false;
-  return module.startsWith('/data/') ||
-      module.startsWith('/mnt/expand/') ||
-      module.contains('.app/');
+  if (!module.startsWith('/data/') && !module.startsWith('/mnt/expand/')) {
+    return module.contains('.app/');
+  }
+  // Play services modules, an updated WebView and ART live under /data/ too.
+  if (appPackage == null) return true;
+  return module.contains('/$appPackage-') ||
+      module.startsWith('/data/data/$appPackage/') ||
+      userData!.hasMatch(module);
 }
 
 /// Computes the [Fingerprint] of a crash, exactly as docs/contract.md
@@ -232,8 +252,11 @@ Fingerprint computeFingerprint({
       : '$exceptionType: $message';
   return Fingerprint(
     hash: sha256.convert(utf8.encode(key)).toString(),
-    title: significant.isEmpty ? exceptionType : _title(significant.first),
-    subtitle: cutCharacters(subtitle, Fingerprint.maxSubtitleLength),
+    title: cutCharacters(
+      significant.isEmpty ? exceptionType : _title(significant.first),
+      Fingerprint.maxLength,
+    ),
+    subtitle: cutCharacters(subtitle, Fingerprint.maxLength),
   );
 }
 

@@ -30,6 +30,13 @@ abstract final class CrashLimits {
 
   /// `user_id` and each string of `app`, in characters.
   static const shortText = 256;
+
+  /// `exception_type`, in characters.
+  static const exceptionTypeLength = 1024;
+
+  /// `build_id`, in characters: a longer one is not a build ID and is left
+  /// out.
+  static const buildIdLength = 128;
 }
 
 /// The fields of a `crash` item that are about the crash (everything but
@@ -38,10 +45,9 @@ abstract final class CrashLimits {
 /// subtitle of docs/contract.md section 6. [appPackage] is the app's
 /// package name, which marks JVM frames in-app.
 ///
-/// [keys] entries and [logs] entries that the contract does not allow (a
-/// key over 64 characters, a value that is not a string, a finite number or
-/// a boolean, a log without a string `message` and a valid `at`) are
-/// dropped.
+/// [keys] are read by [crashKeys] and [logs] by [crashLogs]. The
+/// exception type is cut before the fingerprint is computed, so that the
+/// symbolize command, which reads it back, computes the same one.
 Map<String, Object?> crashFields({
   required String kind,
   required bool fatal,
@@ -58,6 +64,7 @@ Map<String, Object?> crashFields({
   List<Object?> logs = const [],
   Map<String, Object?>? app,
 }) {
+  final type = cutCharacters(exceptionType, CrashLimits.exceptionTypeLength);
   final kept = markInAppFrames(
     frames.take(CrashLimits.frames).toList(),
     inAppPackages: inAppPackages,
@@ -65,7 +72,7 @@ Map<String, Object?> crashFields({
   );
   final fingerprint = computeFingerprint(
     kind: kind,
-    exceptionType: exceptionType,
+    exceptionType: type,
     message: message,
     frames: kept,
     inAppPackages: inAppPackages,
@@ -74,7 +81,7 @@ Map<String, Object?> crashFields({
   return {
     'fatal': fatal,
     'kind': kind,
-    'exception_type': exceptionType,
+    'exception_type': type,
     'message': message == null
         ? null
         : cutUtf8(message, CrashLimits.messageBytes),
@@ -87,7 +94,9 @@ Map<String, Object?> crashFields({
     'title': fingerprint.title,
     'subtitle': fingerprint.subtitle,
     'obfuscated': obfuscated,
-    'build_id': buildId,
+    'build_id': buildId != null && buildId.length <= CrashLimits.buildIdLength
+        ? buildId
+        : null,
     'keys': crashKeys(keys),
     'logs': crashLogs(logs),
     'app': app == null
@@ -105,23 +114,34 @@ Map<String, Object?> crashFields({
   };
 }
 
-/// The custom keys the contract allows, at most [CrashLimits.keys], string
-/// values cut to [CrashLimits.keyValueLength] characters.
+/// The custom keys the contract allows, at most [CrashLimits.keys]: keys of
+/// at most [CrashLimits.keyLength] characters whose [crashKeyValue] is not
+/// null.
 Map<String, Object> crashKeys(Map<String, Object?> keys) {
   final result = <String, Object>{};
   for (final MapEntry(:key, :value) in keys.entries) {
     if (result.length == CrashLimits.keys) break;
     if (key.runes.length > CrashLimits.keyLength) continue;
-    final allowed = switch (value) {
-      final String text => cutCharacters(text, CrashLimits.keyValueLength),
-      final bool flag => flag,
-      final num number when number.isFinite => number,
-      _ => null,
-    };
-    if (allowed != null) result[key] = allowed;
+    if (crashKeyValue(value) case final allowed?) result[key] = allowed;
   }
   return result;
 }
+
+/// [value] as a custom key's value may be: a string cut to
+/// [CrashLimits.keyValueLength] characters, a boolean, or a number the
+/// database stores as a double (0, or a magnitude from 1e-307 to 1e308). A
+/// number outside that range (NaN and the infinities included) becomes its
+/// text, so that it cannot make the server refuse the whole crash. Null for
+/// any other type.
+Object? crashKeyValue(Object? value) => switch (value) {
+  final String text => cutCharacters(text, CrashLimits.keyValueLength),
+  final bool flag => flag,
+  final num number
+      when number == 0 || (number.abs() >= 1e-307 && number.abs() <= 1e308) =>
+    number,
+  final num number => '$number',
+  _ => null,
+};
 
 /// The last [CrashLimits.logs] valid entries of [logs], each `{"at",
 /// "message"}` with the message cut to [CrashLimits.logLength] characters.
