@@ -242,9 +242,14 @@ row also gets `received_at = now()`.
 - Flush triggers: 30 seconds after the first unsent item (`flushInterval`),
   50 unsent items, the app going to `paused`/`hidden`, a fatal Dart crash, and
   `initialize` when the queue is not empty.
-- Network errors, timeouts (10 s), HTTP 5xx and an answer that is not the
-  object above: keep the items, retry with exponential backoff from 5 s
-  doubling to 10 minutes, with ±20% jitter.
+- Network errors, HTTP 5xx and an answer that is not the object above: keep
+  the items, retry with exponential backoff from 5 s doubling to 10 minutes,
+  with ±20% jitter.
+- A call is given 10 s, upload included. One that takes longer is sent again
+  in two halves, halved again on another timeout, so calls shrink until they
+  fit a slow link; one item that still times out alone is kept and backs off
+  as above. The server may have stored a call the client gave up on: the
+  item ids make the copy sent again a duplicate.
 - Every string of a call, keys included, has U+0000 and unpaired surrogates
   replaced with U+FFFD right before it is encoded: jsonb refuses both, and one
   such character would fail every retry of its call. The queue keeps the
