@@ -48,10 +48,14 @@ data in an event ([privacy](privacy.md)).
 | `app_update` | At the first session after the app's version changed. Not on the first launch, and not when the version cannot be read. | `previous_app_version` |
 | `screen_view` | Each time a named screen comes on top, from the observer, or from `logScreenView`. | `screen_name`, `screen_class` |
 
-They carry the [default parameters](#default-parameters) too. With analytics
-off they wait: turning it on records the session and the automatic events
-that are due at once, so an app that asks for consent first still gets
-them.
+The automatic events of the session that `initialize` starts (at a cold
+start: `first_open`, `app_update` and `session_start`) are recorded before
+`initialize` returns, so before the app can set
+[default parameters](#default-parameters): they carry none. Those recorded
+later carry them: `screen_view`, and the events of a session started after
+`sessionTimeout` or when analytics is turned on. With analytics off they
+wait: turning it on records the session and the automatic events that are
+due at once, so an app that asks for consent first still gets them.
 
 ## Screen views
 
@@ -154,8 +158,10 @@ await SupabaseAnalytics.instance.setDefaultEventParameters({
 });
 ```
 
-They go on the automatic events too. A parameter of the same name passed to
-`logEvent` wins. Defaults count toward the 25 parameters of each event. They
+They go on the automatic events recorded after the call too, which leaves
+out those of the first session of a launch
+([automatic events](#automatic-events)). A parameter of the same name passed
+to `logEvent` wins. Defaults count toward the 25 parameters of each event. They
 last for this run: set them again at every launch.
 
 ```dart
