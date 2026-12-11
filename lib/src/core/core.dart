@@ -340,8 +340,14 @@ class CrashlyticsCore {
   /// One flush runs at a time: a call during a flush gets the running one,
   /// which then runs once more for what was recorded meanwhile. While a
   /// backoff or a `retry_after_s` wait is pending this does nothing: the
-  /// timer of that wait sends. Never throws: a failed call keeps its items.
-  Future<void> flush() {
+  /// timer of that wait sends, unless [now] ends the wait first: only
+  /// `FakeCrashlyticsBackend.flush` does, for a test that goes back online.
+  /// Never throws: a failed call keeps its items.
+  Future<void> flush({bool now = false}) {
+    if (now) {
+      _waitTimer?.cancel();
+      _waitTimer = null;
+    }
     if (!_ready || _disposed || _waitTimer != null) return Future.value();
     final running = _flushing;
     if (running != null) {

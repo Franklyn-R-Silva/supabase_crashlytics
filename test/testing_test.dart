@@ -1,3 +1,5 @@
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,6 +7,8 @@ import 'package:supabase/supabase.dart';
 import 'package:supabase_crashlytics/src/core/core.dart';
 import 'package:supabase_crashlytics/supabase_crashlytics.dart';
 import 'package:supabase_crashlytics/testing.dart';
+
+import 'support/harness.dart';
 
 Map<String, Object?> batch(List<Map<String, Object?>> items, {int v = 1}) => {
   'v': v,
@@ -50,6 +54,42 @@ void main() {
     );
     expect(backend.itemsOfType('crash').single['fatal'], isTrue);
     expect(core.queuedItems, isEmpty);
+  });
+
+  // The failed call starts a backoff, which the app's own triggers wait for.
+  Future<void> offlineThenOnline() async {
+    backend.online = false;
+    await SupabaseCrashlytics.initialize(backend.client);
+    await SupabaseAnalytics.instance.logEvent(name: 'purchase');
+    await backend.flush();
+    backend.online = true;
+    await backend.flush();
+  }
+
+  Iterable<Object?> purchases() =>
+      backend.itemsOfType('event').where((e) => e['name'] == 'purchase');
+
+  test('flush sends what was recorded offline once back online', () async {
+    await offlineThenOnline();
+
+    expect(purchases(), hasLength(1));
+  });
+
+  test('flush back online needs no time to elapse under fakeAsync', () {
+    // An unmocked channel answers on the real event loop, which fakeAsync
+    // does not run.
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('supabase_crashlytics');
+    messenger.setMockMethodCallHandler(channel, (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    fakeAsync((async) {
+      settle(async, offlineThenOnline());
+
+      expect(purchases(), hasLength(1));
+      settle(async, SupabaseCrashlytics.dispose());
+    });
   });
 
   test('flush before initialize does nothing', () async {

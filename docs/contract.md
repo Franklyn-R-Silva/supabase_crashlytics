@@ -263,7 +263,9 @@ row also gets `received_at = now()`.
   database error: keep them, back off.
 - `retry_after_s`: keep the items and wait that long, at least 1 s.
 - While a backoff or a `retry_after_s` wait is pending, every trigger waits
-  for it: the wait's timer sends what is queued.
+  for it: the wait's timer sends what is queued. Only `flush()` of the test
+  backend (`package:supabase_crashlytics/testing.dart`) ends the wait and
+  sends at once.
 - Items listed in `rejected` are not sent again.
 - The ingest call itself is never measured by the HTTP metrics (section 7)
   and never reported as a crash, so a failing ingest cannot feed itself.
