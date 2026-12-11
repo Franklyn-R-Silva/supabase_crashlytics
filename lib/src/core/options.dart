@@ -42,8 +42,9 @@ class CrashlyticsOptions {
   final Duration flushInterval;
 
   /// The Dart packages whose frames are the app's own code in a stack trace,
-  /// which is what groups crashes. Null: the package of the first frame that
-  /// is not from `dart:` or Flutter.
+  /// which is what groups crashes. Null: the package that calls
+  /// `SupabaseCrashlytics.initialize`, the app's root package
+  /// (docs/contract.md section 6).
   final List<String>? inAppPackages;
 
   /// The fraction of sessions, from 0 to 1, whose performance traces are
