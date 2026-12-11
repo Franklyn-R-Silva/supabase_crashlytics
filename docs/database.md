@@ -199,9 +199,12 @@ Run the `crashlytics.sql` of the new version, the same way you installed it:
 paste it in the SQL editor, or pipe it into `supabase migration new` as a new
 migration. It replaces the functions and views and keeps every row.
 
-`create table if not exists` skips a table that is there, so running the file
-never changes an existing table's columns. If a release changes a table, its
-CHANGELOG entry says what to run. Read it before upgrading.
+The file also upgrades the tables an earlier version made, in place: a
+column added later comes with `alter table … add column if not exists` (as
+`crashlytics_crashes.app_package`), an index that changed is dropped and made
+again, and a function whose parameters changed has its old signature
+dropped. Nothing else is needed, and running the same file twice is safe: the
+second run changes nothing.
 
 ## Uninstall
 
