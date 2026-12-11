@@ -44,4 +44,4 @@
 ### Documentation
 
 - README with the dashboard banner, tour and screenshots (#45).
-- Guides for getting started, crash reporting, native crashes, analytics, performance, the dashboard and its SQL, the database, security, privacy, limits and coming from Firebase (#12).
+- Guides for getting started, crash reporting, native crashes, analytics, performance, the dashboard and its SQL, the database, security, privacy, limits and coming from Firebase (#12, #103).
