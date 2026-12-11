@@ -37,6 +37,10 @@ local.properties
 .DS_Store
 .svn/
 
+# The guides and the contract live on GitHub, where the README links to them.
+# Shipped, the folder would cost a pub warning: pub wants it named doc/.
+docs/
+
 # An index of the GitHub docs for AI assistants; the package already ships the
 # README it points to.
 llms.txt
@@ -44,9 +48,8 @@ llms.txt
 # Context7's indexing config for this repo.
 context7.json
 
-# Tooling and tests for working on this repo. supabase/crashlytics.sql and
-# docs/ are NOT listed: apps run the SQL on their database, and docs/contract.md
-# describes the report files and the ingest call they depend on.
+# Tooling and tests for working on this repo. supabase/crashlytics.sql is NOT
+# listed: apps run it on their database.
 /tool/
 /supabase/test/
 /android/src/test/

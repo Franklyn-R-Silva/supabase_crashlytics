@@ -225,9 +225,8 @@ both up to date. A tag can be moved to point at other code; a SHA cannot.
 
 ### Release process
 
-1. In one commit, set `version:` in `pubspec.yaml` and
-   `ios/supabase_crashlytics.podspec`, and make the top heading of
-   `CHANGELOG.md` `## X.Y.Z`, crediting outside contributors.
+1. In one commit, set `version:` in `pubspec.yaml` and make the top heading
+   of `CHANGELOG.md` `## X.Y.Z`, crediting outside contributors.
 2. Merge it, then push the tag:
 
    ```sh
