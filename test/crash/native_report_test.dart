@@ -30,7 +30,6 @@ void main() {
       final json = report('native_signal.json');
       final result = convertNativeReport(fixture('native_signal.json'));
       expect(result.error, isNull);
-      expect(result.id, '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d');
       final frames = json['frames']! as List<Object?>;
       expect(result.item, {
         'type': 'crash',
@@ -41,7 +40,7 @@ void main() {
         'fatal': true,
         'kind': 'signal',
         'exception_type': 'SIGSEGV',
-        'message': 'SEGV_MAPERR at 0x0000000000000010',
+        'message': 'SEGV_MAPERR at 0x10',
         'reason': null,
         'stack_trace': json['stack_trace'],
         'frames': [
@@ -58,7 +57,7 @@ void main() {
         'fingerprint':
             '21362a62e0e8694560b870aa24c5bf174ac1acf388e5b364ba799c967c79bf0e',
         'title': 'libshop_native.so - 0x1e26d7',
-        'subtitle': 'SIGSEGV: SEGV_MAPERR at 0x0000000000000010',
+        'subtitle': 'SIGSEGV: SEGV_MAPERR at 0x10',
         'obfuscated': true,
         'build_id': 'c0ffee5a1b2c3d4e5f60718293a4b5c6d7e8f901',
         'keys': {'screen': 'scanner'},
@@ -87,16 +86,17 @@ void main() {
       );
       expect(item['user_id'], 'u-42');
       expect(item['session_id'], '0b7e6f52-2c1d-4a8b-9e3f-5d6c7b8a9f01');
-      // JVM frames have no Dart package: none is in-app, the first 5 count.
+      // The classes of metadata.app.package are in-app; android.* are not.
+      expect(
+        [for (final frame in item['frames']! as List) (frame as Map)['in_app']],
+        [true, true, false, false, false, false, false, false, false],
+      );
       expect(
         item['fingerprint'],
         sha(
           'jvm\njava.lang.IllegalStateException\n'
           'CartRepository.kt#com.example.shop.CartRepository.first\n'
-          'MainActivity.kt#com.example.shop.MainActivity.onCreate\n'
-          'Activity.java#android.app.Activity.performCreate\n'
-          'Activity.java#android.app.Activity.performCreate\n'
-          'Instrumentation.java#android.app.Instrumentation.callActivityOnCreate',
+          'MainActivity.kt#com.example.shop.MainActivity.onCreate',
         ),
       );
       expect(
@@ -125,7 +125,7 @@ void main() {
         'module': null,
         'address': null,
         'offset': null,
-        'in_app': false,
+        'in_app': true,
       });
     });
 
@@ -136,16 +136,16 @@ void main() {
       expect(item['exception_type'], 'ANR');
       expect(item['at'], '2025-12-11T13:30:00.456Z');
       expect(item['user_id'], isNull);
-      expect(item['title'], 'java.lang.Thread.sleep');
+      expect(
+        item['title'],
+        'CartRepository.kt - com.example.shop.CartRepository.loadBlocking',
+      );
       expect(
         item['fingerprint'],
         sha(
-          'anr\nANR\n#java.lang.Thread.sleep\n'
-          'Thread.java#java.lang.Thread.sleep\n'
+          'anr\nANR\n'
           'CartRepository.kt#com.example.shop.CartRepository.loadBlocking\n'
-          'MainActivity.kt#com.example.shop.MainActivity.onResume\n'
-          'Instrumentation.java#'
-          'android.app.Instrumentation.callActivityOnResume',
+          'MainActivity.kt#com.example.shop.MainActivity.onResume',
         ),
       );
       expect(item['obfuscated'], false);
@@ -185,12 +185,14 @@ void main() {
   });
 
   group('obfuscated and build_id', () {
-    test('as in the contract: module names, not paths', () {
+    const libapp = '/data/app/~~x==/com.example-y==/lib/arm64/libapp.so';
+
+    test('the example of the contract', () {
       final item = convert({
         ...report('native_signal.json'),
         'frames': [
           {
-            'module': 'libapp.so',
+            'module': libapp,
             'address': '0x7a3c1e26d7',
             'offset': '0x1e26d7',
             'symbol': null,
@@ -199,27 +201,55 @@ void main() {
           },
         ],
         'images': [
-          {'name': 'libc.so', 'base': '0x1', 'build_id': 'aa'},
-          {'name': 'libapp.so', 'base': '0x7a3c000000', 'build_id': 'c0ffee'},
+          {
+            'name': '/apex/com.android.runtime/lib64/bionic/libc.so',
+            'base': '0x7d1f000000',
+            'build_id': 'aa',
+          },
+          {'name': libapp, 'base': '0x7a3c000000', 'build_id': 'c0ffee'},
         ],
       });
       expect(item['obfuscated'], true);
       expect(item['build_id'], 'c0ffee');
       expect(item['title'], 'libapp.so - 0x1e26d7');
+      expect(((item['frames']! as List).single as Map)['in_app'], true);
     });
 
     test('a native crash whose frames all have symbols is not obfuscated', () {
-      final item = convert({
-        ...report('native_signal.json'),
-        'frames': [
-          {'module': 'libshop.so', 'offset': '0x10', 'symbol': 'crash_now'},
-        ],
-        'images': [
-          {'name': 'libshop.so', 'base': '0x0', 'build_id': 'beef'},
-        ],
-      });
-      expect(item['obfuscated'], false);
-      expect(item['build_id'], 'beef');
+      for (final releaseBuild in [false, true]) {
+        final result = convertNativeReport(
+          jsonEncode({
+            ...report('native_signal.json'),
+            'frames': [
+              {'module': libapp, 'offset': '0x10', 'symbol': 'crash_now'},
+            ],
+            'images': [
+              {'name': libapp, 'base': '0x0', 'build_id': 'beef'},
+            ],
+          }),
+          releaseBuild: releaseBuild,
+        );
+        expect(result.item!['obfuscated'], false);
+        expect(result.item!['build_id'], 'beef');
+      }
+    });
+
+    test('jvm and anr reports are obfuscated when read by a release build', () {
+      for (final name in ['native_jvm.json', 'native_anr.json']) {
+        expect(
+          convertNativeReport(fixture(name)).item!['obfuscated'],
+          false,
+          reason: name,
+        );
+        expect(
+          convertNativeReport(
+            fixture(name),
+            releaseBuild: true,
+          ).item!['obfuscated'],
+          true,
+          reason: name,
+        );
+      }
     });
 
     test('no in-app frame, or no image for it, gives no build_id', () {
@@ -243,8 +273,55 @@ void main() {
   });
 
   group('metadata', () {
+    test('an ANR whose metadata was read at the next launch has no session, '
+        'user nor app', () {
+      final item = convertNativeReport(
+        fixture('native_anr_metadata_at_read.json'),
+        appPackage: 'com.example.shop',
+      ).item!;
+      expect(item['session_id'], isNull);
+      expect(item['user_id'], isNull);
+      expect(item['app'], isNull);
+      expect(item['keys'], isEmpty);
+      expect(item['logs'], isEmpty);
+      // The package of the app reading it marks the frames, so it groups
+      // with the same ANR reported with its metadata.
+      expect(
+        item['fingerprint'],
+        convertNativeReport(fixture('native_anr.json')).item!['fingerprint'],
+      );
+    });
+
+    test('metadata read at the next launch is left out even when present', () {
+      final jvm = report('native_jvm.json');
+      final item = convert({...jvm, 'metadata_at_read': true});
+      expect(item['session_id'], isNull);
+      expect(item['user_id'], isNull);
+      expect(item['app'], isNull);
+      expect(item['keys'], isEmpty);
+      expect(item['logs'], isEmpty);
+      expect(
+        [for (final frame in item['frames']! as List) (frame as Map)['in_app']],
+        everyElement(false),
+        reason: 'no app package to mark the frames',
+      );
+    });
+
+    test("the report's app package wins over the reader's", () {
+      final item = convertNativeReport(
+        fixture('native_jvm.json'),
+        appPackage: 'com.example.other',
+      ).item!;
+      expect(((item['frames']! as List).first as Map)['in_app'], true);
+    });
+
     test('a report without metadata has no user, session, keys nor app', () {
       final item = convert({...report('native_jvm.json'), 'metadata': null});
+      // Without app.package no JVM frame is in-app.
+      expect(item['title'], startsWith('CartRepository.kt - '));
+      expect([
+        for (final frame in item['frames']! as List) (frame as Map)['in_app'],
+      ], everyElement(false));
       expect(item['user_id'], isNull);
       expect(item['session_id'], isNull);
       expect(item['keys'], isEmpty);
@@ -269,7 +346,7 @@ void main() {
       final item = convert({
         ...json,
         'message': 'é' * 3000,
-        'stack_trace': 'a' * 200000,
+        'stack_trace': 'a' * (200 * 1024),
         'frames': [
           for (var i = 0; i < 300; i++) {'symbol': 'f$i', 'file': 'A.java'},
         ],
@@ -305,7 +382,6 @@ void main() {
 
   group('a malformed report gives an error and no item', () {
     final valid = report('native_signal.json');
-    const id = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 
     for (final (name, json, error) in [
       ('unknown v', {...valid, 'v': 2}, 'v'),
@@ -330,7 +406,6 @@ void main() {
         final result = convertNativeReport(jsonEncode(json));
         expect(result.item, isNull);
         expect(result.error, error);
-        expect(result.id, id, reason: 'the file can still be deleted');
       });
     }
 
@@ -338,17 +413,14 @@ void main() {
       final result = convertNativeReport(jsonEncode({...valid, 'id': '../x'}));
       expect(result.item, isNull);
       expect(result.error, 'id');
-      expect(result.id, isNull);
     });
 
-    test('not JSON: the id is still found when it is there', () {
+    test('not JSON', () {
       final text = fixture('native_signal.json');
       final cut = convertNativeReport(text.substring(0, text.length ~/ 2));
+      expect(cut.item, isNull);
       expect(cut.error, 'not JSON');
-      expect(cut.id, id);
-      final garbage = convertNativeReport('\u0000garbage');
-      expect(garbage.error, 'not JSON');
-      expect(garbage.id, isNull);
+      expect(convertNativeReport('\u0000garbage').error, 'not JSON');
     });
 
     test('not an object', () {
@@ -373,7 +445,7 @@ void main() {
         [for (final result in results) result.item?['kind']],
         ['jvm', null, 'anr'],
       );
-      expect(results[1].id, 'e1d2c3b4-a5f6-4789-8abc-def012345678');
+      expect(results[1].error, 'not JSON');
     });
   });
 

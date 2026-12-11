@@ -35,7 +35,8 @@ abstract final class CrashLimits {
 /// The fields of a `crash` item that are about the crash (everything but
 /// `type`, `id`, `session_id`, `at` and `user_id`), each cut to
 /// [CrashLimits], with [frames] marked in-app and the fingerprint, title and
-/// subtitle of docs/contract.md section 6.
+/// subtitle of docs/contract.md section 6. [appPackage] is the app's
+/// package name, which marks JVM frames in-app.
 ///
 /// [keys] entries and [logs] entries that the contract does not allow (a
 /// key over 64 characters, a value that is not a string, a finite number or
@@ -50,6 +51,7 @@ Map<String, Object?> crashFields({
   String? stackTrace,
   List<CrashFrame> frames = const [],
   Set<String> inAppPackages = const {},
+  String? appPackage,
   bool obfuscated = false,
   String? buildId,
   Map<String, Object?> keys = const {},
@@ -59,6 +61,7 @@ Map<String, Object?> crashFields({
   final kept = markInAppFrames(
     frames.take(CrashLimits.frames).toList(),
     inAppPackages: inAppPackages,
+    appPackage: appPackage,
   );
   final fingerprint = computeFingerprint(
     kind: kind,
@@ -66,6 +69,7 @@ Map<String, Object?> crashFields({
     message: message,
     frames: kept,
     inAppPackages: inAppPackages,
+    appPackage: appPackage,
   );
   return {
     'fatal': fatal,

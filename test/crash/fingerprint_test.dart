@@ -29,6 +29,13 @@ String sha(String text) => sha256.convert(utf8.encode(text)).toString();
 CrashFrame nativeFrame(String module, {String? symbol, String? offset}) =>
     CrashFrame(module: module, symbol: symbol, offset: offset);
 
+const android =
+    '/data/app/~~Qm9vbGVhbg==/com.example-SGVsbG8gd29ybGQ==/'
+    'lib/arm64';
+const ios =
+    '/private/var/containers/Bundle/Application/'
+    '5B2C7D1E-8F3A-4E6B-9C0D-1A2B3C4D5E6F/Runner.app';
+
 void main() {
   group('the same bug', () {
     test('on two app versions with shifted lines has one fingerprint', () {
@@ -232,28 +239,29 @@ void main() {
   });
 
   group('native frames', () {
-    test('are in-app unless a system library or the Flutter engine', () {
+    test('are in-app when their path is in the app, but not the engine', () {
       const system = [
-        '/system/lib64/libandroid_runtime.so',
+        '/apex/com.android.runtime/lib64/bionic/libc.so',
         '/apex/com.android.art/lib64/libart.so',
+        '/system/lib64/libandroid_runtime.so',
+        '/vendor/lib64/libGLESv2_adreno.so',
+        '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation',
         '/usr/lib/libobjc.A.dylib',
-        '/usr/lib/system/libsystem_kernel.dylib',
-        'libsystem_c.dylib',
-        'libdyld.dylib',
-        'libc.so',
-        'libart.so',
-        '/System/Library/Frameworks/UIKit.framework/UIKit',
-        '/data/app/~~x/com.example-y/lib/arm64/libflutter.so',
-        'libflutter.so',
-        '/private/var/containers/Bundle/Application/A/Runner.app/Frameworks/'
-            'Flutter.framework/Flutter',
+        '/usr/lib/system/libdyld.dylib',
+        '$android/libflutter.so',
+        '$ios/Frameworks/Flutter.framework/Flutter',
+        // A bare name is not a path inside the app.
+        'libapp.so',
       ];
       const app = [
-        'libapp.so',
-        '/data/app/~~x/com.example-y/lib/arm64/libapp.so',
-        'App',
-        'Runner',
-        'libshop_native.so',
+        '$android/libapp.so',
+        '$android/libshop_native.so',
+        '/data/data/com.example/files/libplugin.so',
+        '/mnt/expand/0b1c2d3e-4f5a-6b7c-8d9e-0f1a2b3c4d5e/app/~~x==/'
+            'com.example-y==/lib/arm64/libapp.so',
+        '$ios/Runner',
+        '$ios/Frameworks/App.framework/App',
+        '/Applications/Shop.app/Contents/Frameworks/App.framework/App',
       ];
       final marked = markInAppFrames([
         for (final module in [...system, ...app]) nativeFrame(module),
@@ -271,8 +279,16 @@ void main() {
         exceptionType: 'SIGABRT',
         message: null,
         frames: [
-          nativeFrame('libc.so', symbol: 'abort', offset: '0x5bf1c'),
-          nativeFrame('libshop.so', symbol: 'crash_now', offset: '0x10'),
+          nativeFrame(
+            '/apex/com.android.runtime/lib64/bionic/libc.so',
+            symbol: 'abort',
+            offset: '0x5bf1c',
+          ),
+          nativeFrame(
+            '$android/libshop.so',
+            symbol: 'crash_now',
+            offset: '0x10',
+          ),
         ],
       );
       expect(fingerprint.hash, sha('signal\nSIGABRT\nlibshop.so#crash_now'));
@@ -286,10 +302,14 @@ void main() {
         exceptionType: 'SIGSEGV',
         message: 'SEGV_MAPERR at 0x0000000000000010',
         frames: [
-          nativeFrame('libshop_native.so', offset: '0x1e26d7'),
-          nativeFrame('libshop_native.so', offset: '0x1e2210'),
-          nativeFrame('libapp.so', offset: '0x2a7d1c'),
-          nativeFrame('libflutter.so', offset: '0x6f13a8', symbol: 'Main'),
+          nativeFrame('$android/libshop_native.so', offset: '0x1e26d7'),
+          nativeFrame('$android/libshop_native.so', offset: '0x1e2210'),
+          nativeFrame('$android/libapp.so', offset: '0x2a7d1c'),
+          nativeFrame(
+            '$android/libflutter.so',
+            offset: '0x6f13a8',
+            symbol: 'Main',
+          ),
         ],
       );
       expect(
@@ -326,6 +346,88 @@ void main() {
         ),
       );
       expect(fingerprint.title, 'libapp.so - 0x2a7d1c');
+    });
+  });
+
+  group('JVM frames', () {
+    List<bool> marked(
+      List<String> symbols, {
+      String? appPackage,
+      Set<String> inAppPackages = const {},
+    }) => [
+      for (final frame in markInAppFrames(
+        [for (final symbol in symbols) CrashFrame(symbol: symbol)],
+        appPackage: appPackage,
+        inAppPackages: inAppPackages,
+      ))
+        frame.inApp,
+    ];
+
+    const symbols = [
+      'com.example.shop.CartRepository.first',
+      'com.example.shopping.Other.run',
+      'com.example.lib.Util.check',
+      'android.app.Activity.performCreate',
+    ];
+
+    test('are in-app when the class is in the app package', () {
+      expect(marked(symbols, appPackage: 'com.example.shop'), [
+        true,
+        false,
+        false,
+        false,
+      ]);
+    });
+
+    test('or in an inAppPackages entry', () {
+      expect(
+        marked(
+          symbols,
+          appPackage: 'com.example.shop',
+          inAppPackages: {'com.example.lib'},
+        ),
+        [true, false, true, false],
+      );
+    });
+
+    test('are not in-app without either', () {
+      expect(marked(symbols), [false, false, false, false]);
+    });
+
+    test('the app package does not mark Dart frames', () {
+      final frames = markInAppFrames(const [
+        CrashFrame(
+          symbol: 'shop.Foo.bar',
+          file: 'package:other/a.dart',
+          package: 'other',
+        ),
+        CrashFrame(
+          symbol: 'Cart.first',
+          file: 'package:shop/a.dart',
+          package: 'shop',
+        ),
+      ], appPackage: 'shop');
+      expect([for (final frame in frames) frame.inApp], [true, false]);
+    });
+
+    test('group a JVM crash by its in-app frames', () {
+      final fingerprint = computeFingerprint(
+        kind: 'jvm',
+        exceptionType: 'java.lang.IllegalStateException',
+        frames: [
+          for (final symbol in symbols)
+            CrashFrame(symbol: symbol, file: 'A.kt', line: 1),
+        ],
+        appPackage: 'com.example.shop',
+      );
+      expect(
+        fingerprint.hash,
+        sha(
+          'jvm\njava.lang.IllegalStateException\n'
+          'A.kt#com.example.shop.CartRepository.first',
+        ),
+      );
+      expect(fingerprint.title, 'A.kt - com.example.shop.CartRepository.first');
     });
   });
 

@@ -5,12 +5,12 @@
   "fatal": true,
   "at_ms": 1765459200123,
   "exception_type": "SIGSEGV",
-  "message": "SEGV_MAPERR at 0x0000000000000010",
+  "message": "SEGV_MAPERR at 0x10",
   "thread": "main",
-  "stack_trace": "#00 pc 00000000001e26d7  /data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libshop_native.so\n#01 pc 00000000001e2210  /data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libshop_native.so\n#02 pc 00000000002a7d1c  /data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libapp.so\n#03 pc 00000000006f13a8  /data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libflutter.so (FlutterMain)\n#04 pc 00000000000bae4c  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread)",
+  "stack_trace": "#00 pc 0x1e26d7  /data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libshop_native.so (BuildId: c0ffee5a1b2c3d4e5f60718293a4b5c6d7e8f901)\n#01 pc 0x1e2210  /data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libshop_native.so (BuildId: c0ffee5a1b2c3d4e5f60718293a4b5c6d7e8f901)\n#02 pc 0x2a7d1c  /data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libapp.so (BuildId: 7d8a1f3c9b2e44c1a06f5e3b2d9c8a71)\n#03 pc 0x6f13a8  /data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libflutter.so (FlutterMain) (BuildId: 1f2e3d4c5b6a79881726354453627180a9b8c7d6)\n#04 pc 0xbae4c  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread)",
   "frames": [
     {
-      "module": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libshop_native.so",
+      "module": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libshop_native.so",
       "address": "0x7a3c1e26d7",
       "offset": "0x1e26d7",
       "symbol": null,
@@ -18,7 +18,7 @@
       "line": null
     },
     {
-      "module": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libshop_native.so",
+      "module": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libshop_native.so",
       "address": "0x7a3c1e2210",
       "offset": "0x1e2210",
       "symbol": null,
@@ -26,7 +26,7 @@
       "line": null
     },
     {
-      "module": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libapp.so",
+      "module": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libapp.so",
       "address": "0x7b5bb6ad1c",
       "offset": "0x2a7d1c",
       "symbol": null,
@@ -34,7 +34,7 @@
       "line": null
     },
     {
-      "module": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libflutter.so",
+      "module": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libflutter.so",
       "address": "0x7b4a8f13a8",
       "offset": "0x6f13a8",
       "symbol": "FlutterMain",
@@ -52,24 +52,24 @@
   ],
   "images": [
     {
-      "name": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libshop_native.so",
+      "name": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libshop_native.so",
       "base": "0x7a3c000000",
       "build_id": "c0ffee5a1b2c3d4e5f60718293a4b5c6d7e8f901"
     },
     {
-      "name": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libapp.so",
+      "name": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libapp.so",
       "base": "0x7b5b8c3000",
       "build_id": "7d8a1f3c9b2e44c1a06f5e3b2d9c8a71"
     },
     {
-      "name": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8=/lib/arm64/libflutter.so",
+      "name": "/data/app/~~Qm9vbGVhbg==/com.example.shop-SGVsbG8gd29ybGQ==/lib/arm64/libflutter.so",
       "base": "0x7b4a200000",
       "build_id": "1f2e3d4c5b6a79881726354453627180a9b8c7d6"
     },
     {
       "name": "/apex/com.android.runtime/lib64/bionic/libc.so",
       "base": "0x7d1f000000",
-      "build_id": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+      "build_id": null
     }
   ],
   "metadata": {

@@ -65,7 +65,9 @@ class CrashFrame {
   /// The Dart package of [file]: `shop` for `package:shop/cart.dart`.
   final String? package;
 
-  /// The binary of a native frame: `libapp.so`, `App`, `libc.so`.
+  /// The binary of a native frame, as the full path the loader reports
+  /// (`/data/app/~~x==/com.example-y==/lib/arm64/libapp.so`); `libapp.so` or
+  /// `App` alone in the frames of an obfuscated Dart trace.
   final String? module;
 
   /// The absolute address of a native frame, in hex with `0x`.
@@ -139,19 +141,6 @@ class Fingerprint {
   static const significantFrames = 5;
 }
 
-/// Path fragments and names of native modules that are the system's, never
-/// the app's (section 6.1). Matched case-insensitively, so that the iOS
-/// `/System/Library/` frameworks count too.
-const systemModuleMarkers = [
-  '/system/',
-  '/apex/',
-  '/usr/lib/',
-  'libsystem_',
-  'libdyld',
-  'libc.so',
-  'libart.so',
-];
-
 /// The root package of a crash when the app did not name its packages: the
 /// package of the first Dart frame that has one and is not Flutter's.
 /// `dart:` frames have no package; null when no frame has one.
@@ -165,33 +154,46 @@ String? rootPackage(List<CrashFrame> frames) {
   return null;
 }
 
-/// [frames] with `inApp` set by section 6.1: a Dart frame is in-app when its
-/// package is in [inAppPackages] (empty: the [rootPackage] of [frames]); a
-/// native frame when its module is known, not a system library and not the
-/// Flutter engine.
+/// [frames] with `inApp` set by section 6.1:
+///
+/// - a Dart frame (one with a `package`) when its package is in
+///   [inAppPackages], or, when that is empty, is the [rootPackage] of
+///   [frames];
+/// - a native frame when its module path is inside the app (Android: under
+///   `/data/` or `/mnt/expand/`; Apple: inside a `.app/` bundle) and is not
+///   the Flutter engine (`libflutter.so`, `Flutter`);
+/// - any other frame, which is how JVM and ANR frames come, when its symbol
+///   (`com.example.app.Foo.bar`) starts with [appPackage] or an
+///   [inAppPackages] entry followed by a dot.
 List<CrashFrame> markInAppFrames(
   List<CrashFrame> frames, {
   Set<String> inAppPackages = const {},
+  String? appPackage,
 }) {
   final packages = inAppPackages.isNotEmpty
       ? inAppPackages
       : {?rootPackage(frames)};
-  return [
-    for (final frame in frames)
-      frame.withInApp(
-        frame.isNative
-            ? _isAppModule(frame.module)
-            : packages.contains(frame.package),
-      ),
+  final classPrefixes = [
+    for (final package in {?appPackage, ...inAppPackages})
+      if (package.isNotEmpty) '$package.',
   ];
+  bool inApp(CrashFrame frame) {
+    if (frame.isNative) return _isAppModule(frame.module);
+    if (frame.package != null) return packages.contains(frame.package);
+    final symbol = frame.symbol;
+    return symbol != null && classPrefixes.any(symbol.startsWith);
+  }
+
+  return [for (final frame in frames) frame.withInApp(inApp(frame))];
 }
 
 bool _isAppModule(String? module) {
   if (module == null) return false;
   final name = _baseName(module);
   if (name == 'libflutter.so' || name == 'Flutter') return false;
-  final lower = module.toLowerCase();
-  return !systemModuleMarkers.any(lower.contains);
+  return module.startsWith('/data/') ||
+      module.startsWith('/mnt/expand/') ||
+      module.contains('.app/');
 }
 
 /// Computes the [Fingerprint] of a crash, exactly as docs/contract.md
@@ -199,16 +201,22 @@ bool _isAppModule(String? module) {
 /// same crash the same way.
 ///
 /// [kind] is the crash item's kind (`dart`, `flutter`, `jvm`, ...), [frames]
-/// the stack trace top first. The frames' own `inApp` is ignored: they are
-/// marked again from [inAppPackages] (see [markInAppFrames]).
+/// the stack trace top first, [appPackage] the `package` of the item's
+/// `app`. The frames' own `inApp` is ignored: they are marked again from
+/// [inAppPackages] and [appPackage] (see [markInAppFrames]).
 Fingerprint computeFingerprint({
   required String kind,
   required String exceptionType,
   String? message,
   required List<CrashFrame> frames,
   Set<String> inAppPackages = const {},
+  String? appPackage,
 }) {
-  final marked = markInAppFrames(frames, inAppPackages: inAppPackages);
+  final marked = markInAppFrames(
+    frames,
+    inAppPackages: inAppPackages,
+    appPackage: appPackage,
+  );
   final inApp = marked.where((frame) => frame.inApp);
   final significant = (inApp.isNotEmpty ? inApp : marked)
       .take(Fingerprint.significantFrames)
