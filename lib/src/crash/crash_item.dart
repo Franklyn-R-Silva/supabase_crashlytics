@@ -165,15 +165,21 @@ final _timestamp = RegExp(
   r'(?:Z|[+-](?:0\d|1[0-4])(?::?[0-5]\d)?)$',
 );
 
-/// [text] cut to at most [maxBytes] bytes of UTF-8, never in the middle of
-/// a character.
+/// [text] cut to at most [maxBytes] bytes of UTF-8 as it is sent, never in
+/// the middle of a character: U+0000 and lone surrogates, which the uploader
+/// replaces with U+FFFD, count as its 3 bytes.
 String cutUtf8(String text, int maxBytes) {
   // A UTF-16 code unit is at most 3 bytes of UTF-8.
   if (text.length * 3 <= maxBytes) return text;
   var bytes = 0;
   var end = 0;
   for (final rune in text.runes) {
-    bytes += rune < 0x80
+    // U+0000 is sent as U+FFFD, 3 bytes, like a lone surrogate (which
+    // `runes` gives as itself, so it counts 3 below): the limit is on what
+    // is sent.
+    bytes += rune == 0
+        ? 3
+        : rune < 0x80
         ? 1
         : rune < 0x800
         ? 2

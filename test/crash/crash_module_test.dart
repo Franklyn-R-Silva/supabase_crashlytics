@@ -250,6 +250,46 @@ void main() {
       });
     });
 
+    test('a crash with U+0000 near its byte limits is sent within them', () {
+      fakeAsync((async) {
+        final (core, module, ingest) = start(async);
+        final over = <String>[];
+        // The server's byte limits, measured on what arrives.
+        ingest.answer = (batch) {
+          for (final item
+              in (batch['items']! as List).cast<Map<String, Object?>>()) {
+            for (final (field, limit) in [
+              ('message', 4096),
+              ('reason', 4096),
+              ('stack_trace', 131072),
+            ]) {
+              if (item[field] case final String text
+                  when utf8.encode(text).length > limit) {
+                over.add(field);
+              }
+            }
+          }
+          return FakeIngest.accept(batch);
+        };
+        final binary = '\u0000\u0001PNG' * 40000;
+        settle(
+          async,
+          module.recordError(
+            Exception(binary),
+            StackTrace.fromString(
+              '#0      f (package:shop/a.dart:1:2)\n$binary',
+            ),
+            reason: binary,
+            fatal: true,
+          ),
+        );
+
+        expect(ingest.items, hasLength(1));
+        expect(over, isEmpty);
+        settle(async, core.dispose());
+      });
+    });
+
     test('a missing or empty stack is replaced with the current one', () {
       fakeAsync((async) {
         final (core, module, _) = start(async);
