@@ -139,7 +139,9 @@ most 36 characters, or `null` to remove it. At most 25 properties per install.
   `exception_type` at most 1024 characters, `title` and `subtitle` at most
   200 characters, `build_id` at most 128 characters, `frames` at most 256,
   `keys` at most 64 entries (keys at most 64 characters, values strings,
-  numbers or booleans, strings at most 1024 characters), `logs` the last 64
+  numbers or booleans, strings at most 1024 characters; the client sends a
+  number a double cannot hold, that is not 0 or of a magnitude from 1e-307
+  to 1e308, as its text), `logs` the last 64
   entries, each message at most 1024 characters. A crash over any of these is
   refused as a whole (`crash title`, `crash exception_type`, ...), so the
   client cuts the strings before sending.
