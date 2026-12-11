@@ -283,6 +283,12 @@ Other functions (all `set search_path = ''`):
 | `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text)` | service_role | stores the readable trace and moves the crash to the issue of the new fingerprint (created if needed); the old issue's count drops and an issue left with no crashes is deleted |
 | `crashlytics_prune()` | service_role (and pg_cron) | deletes the installs not seen for `retention_days` (with their user properties; one that calls again starts over as new), events, traces, sessions (by `started_at`) and crashes older than that, then issues with no crashes left |
 
+`crashlytics_ingest`, `crashlytics_symbolicate` and `crashlytics_prune` lock
+rows in one order, installs, sessions, issues (by `fingerprint`), crashes, so
+they never deadlock each other. `crashlytics_symbolicate` reads the crash
+before locking its issues; when another call moved the crash in between, it
+changes nothing and fails with `40001`: call it again.
+
 `supabase/crashlytics.sql` is re-runnable: running it twice changes nothing
 that is already right.
 

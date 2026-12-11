@@ -1479,6 +1479,179 @@ end
 $$;
 
 -- =============================================================================
+-- Lock order
+-- =============================================================================
+
+-- Each case below holds a row lock in a third connection, so the two calls
+-- reach their waits in the order that deadlocked before ingest, prune and
+-- symbolicate took locks in one order: installs, sessions, issues (by
+-- fingerprint), crashes.
+
+-- The backend of dblink connection p_conn.
+create function test.backend(p_conn text) returns integer language sql as $$
+  select pid from test.dblink(p_conn, 'select pg_backend_pid()') as t(pid integer)
+$$;
+
+-- Waits, up to 10 seconds, until backend p_pid waits for a lock.
+create function test.wait_for_lock(p_pid integer) returns void language plpgsql as $$
+begin
+  for i in 1..1000 loop
+    perform pg_stat_clear_snapshot();
+    if exists (select from pg_stat_activity where pid = p_pid and wait_event_type = 'Lock') then
+      return;
+    end if;
+    perform pg_sleep(0.01);
+  end loop;
+  raise exception 'backend % never waited for a lock', p_pid;
+end
+$$;
+
+-- The text answer of the query sent on p_conn, or its error.
+create function test.dblink_answer(p_conn text) returns text language plpgsql as $$
+declare
+  v_answer text;
+begin
+  select t.answer into v_answer from test.dblink_get_result(p_conn) as t(answer text);
+  return v_answer;
+exception when others then
+  return format('error %s: %s', sqlstate, sqlerrm);
+end
+$$;
+
+\echo '== crashlytics_symbolicate and crashlytics_ingest lock issues in one order'
+-- Issues c and f exist; crash C, obfuscated, is in f.
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(
+    test.item('crash', jsonb_build_object('id', md5('C')::uuid, 'fingerprint', repeat('f', 64), 'obfuscated', true)),
+    test.item('crash', jsonb_build_object('fingerprint', repeat('c', 64)))));
+end
+$$;
+do $$
+declare
+  v_ingest text := format('select public.crashlytics_ingest(%L)::text', test.batch(jsonb_build_array(
+    test.item('crash', jsonb_build_object('fingerprint', repeat('a', 64))),
+    test.item('crash', jsonb_build_object('fingerprint', repeat('c', 64))),
+    test.item('crash', jsonb_build_object('fingerprint', repeat('f', 64)))), md5('other')::uuid));
+  v_symbolicate text := format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)::text',
+                               md5('C')::uuid, 'readable', '[]', repeat('a', 64), 'cart.dart - x');
+  v_ingest_pid integer;
+  v_symbolicate_pid integer;
+begin
+  perform test.dblink_connect('hold', 'dbname=' || current_database());
+  perform test.dblink_connect('ingest', 'dbname=' || current_database());
+  perform test.dblink_connect('symbolicate', 'dbname=' || current_database());
+  v_ingest_pid := test.backend('ingest');
+  v_symbolicate_pid := test.backend('symbolicate');
+  perform test.dblink_exec('hold', 'begin');
+  perform * from test.dblink('hold', format('select 1 from public.crashlytics_issues where fingerprint = %L for update',
+                                            repeat('c', 64))) as t(x integer);
+  -- Ingest makes issue a, then waits for c.
+  perform test.dblink_send_query('ingest', v_ingest);
+  perform test.wait_for_lock(v_ingest_pid);
+  -- Symbolicate needs a too, and f, which ingest wants next.
+  perform test.dblink_send_query('symbolicate', v_symbolicate);
+  perform test.wait_for_lock(v_symbolicate_pid);
+  perform test.dblink_exec('hold', 'commit');
+  perform test.expect(test.dblink_answer('ingest'), test.answer(3, 0)::text, 'ingest');
+  perform test.expect(test.dblink_answer('symbolicate'), (test.issue(repeat('a', 64))).id::text, 'symbolicate');
+  perform test.dblink_disconnect('hold');
+  perform test.dblink_disconnect('ingest');
+  perform test.dblink_disconnect('symbolicate');
+  perform test.expect((select string_agg(left(fingerprint, 1) || ':' || crash_count, ' ' order by fingerprint)
+                         from public.crashlytics_issues), 'a:2 c:2 f:1', 'the issues');
+  perform test.expect_counts_true();
+end
+$$;
+
+\echo '== crashlytics_prune and crashlytics_ingest lock sessions, issues and crashes in one order'
+-- Session S started 100 days ago; crashes old1 (issue d) and old2 (issue e)
+-- are as old; issue d has a recent crash too.
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(
+    test.item('session', jsonb_build_object('id', md5('S')::uuid, 'at', test.iso(now() - interval '100 days'))),
+    test.item('crash', jsonb_build_object('id', md5('old1')::uuid, 'fingerprint', repeat('d', 64),
+                                          'at', test.iso(now() - interval '100 days'))),
+    test.item('crash', jsonb_build_object('id', md5('old2')::uuid, 'fingerprint', repeat('e', 64),
+                                          'at', test.iso(now() - interval '100 days'))),
+    test.item('crash', jsonb_build_object('fingerprint', repeat('d', 64)))));
+end
+$$;
+do $$
+declare
+  v_ingest text := format('select public.crashlytics_ingest(%L)::text', test.batch(jsonb_build_array(
+    test.item('crash', jsonb_build_object('fingerprint', repeat('d', 64), 'fatal', true, 'session_id', md5('S')::uuid)))));
+  v_ingest_pid integer;
+  v_prune_pid integer;
+begin
+  perform test.dblink_connect('hold', 'dbname=' || current_database());
+  perform test.dblink_connect('ingest', 'dbname=' || current_database());
+  perform test.dblink_connect('prune', 'dbname=' || current_database());
+  v_ingest_pid := test.backend('ingest');
+  v_prune_pid := test.backend('prune');
+  perform test.dblink_exec('hold', 'begin');
+  perform * from test.dblink('hold', format('select 1 from public.crashlytics_crashes where id = %L for update',
+                                            md5('old2')::uuid)) as t(x integer);
+  -- Prune deletes session S, then waits for crash old2.
+  perform test.dblink_send_query('prune', 'select public.crashlytics_prune()::text');
+  perform test.wait_for_lock(v_prune_pid);
+  -- Ingest marks session S crashed, so it waits for prune.
+  perform test.dblink_send_query('ingest', v_ingest);
+  perform test.wait_for_lock(v_ingest_pid);
+  perform test.dblink_exec('hold', 'commit');
+  perform test.expect(test.dblink_answer('prune'), '', 'prune');
+  perform test.expect(test.dblink_answer('ingest'), test.answer(1, 0)::text, 'ingest');
+  perform test.dblink_disconnect('hold');
+  perform test.dblink_disconnect('ingest');
+  perform test.dblink_disconnect('prune');
+  perform test.expect((select string_agg(left(fingerprint, 1) || ':' || crash_count, ' ' order by fingerprint)
+                         from public.crashlytics_issues), 'd:2', 'the issues');
+  perform test.expect((select count(*) from public.crashlytics_sessions), 0::bigint, 'the old session is pruned');
+  perform test.expect_counts_true();
+end
+$$;
+
+\echo '== crashlytics_symbolicate of a crash another call moves meanwhile gives 40001, and works when called again'
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(
+    test.item('crash', jsonb_build_object('id', md5('C')::uuid, 'fingerprint', repeat('f', 64), 'obfuscated', true))));
+end
+$$;
+do $$
+declare
+  v_call text := 'select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)::text';
+  v_second_pid integer;
+begin
+  perform test.dblink_connect('first', 'dbname=' || current_database());
+  perform test.dblink_connect('second', 'dbname=' || current_database());
+  v_second_pid := test.backend('second');
+  -- The first call moves C to issue a, and deletes f, uncommitted.
+  perform test.dblink_exec('first', 'begin');
+  perform * from test.dblink('first', format(v_call, md5('C')::uuid, 'readable', '[]', repeat('a', 64), 'a'))
+    as t(x text);
+  -- The second read C in f, and waits for f.
+  perform test.dblink_send_query('second', format(v_call, md5('C')::uuid, 'readable', '[]', repeat('b', 64), 'b'));
+  perform test.wait_for_lock(v_second_pid);
+  perform test.dblink_exec('first', 'commit');
+  perform test.expect(left(test.dblink_answer('second'), 11), 'error 40001', 'the second call');
+  perform test.dblink_disconnect('first');
+  perform test.dblink_disconnect('second');
+  perform test.expect((select string_agg(left(fingerprint, 1) || ':' || crash_count, ' ' order by fingerprint)
+                         from public.crashlytics_issues), 'a:1', 'the issues after the first call');
+
+  perform public.crashlytics_symbolicate(md5('C')::uuid, 'readable', '[]', repeat('b', 64), 'b', null);
+  perform test.expect((select string_agg(left(fingerprint, 1) || ':' || crash_count, ' ' order by fingerprint)
+                         from public.crashlytics_issues), 'b:1', 'the issues after calling again');
+  perform test.expect_counts_true();
+end
+$$;
+
+-- =============================================================================
 -- Running the script again
 -- =============================================================================
 

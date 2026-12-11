@@ -610,6 +610,19 @@ begin
   get diagnostics v_count = row_count;
   v_accepted := v_accepted + v_count;
 
+  -- The sessions of this batch's fatal crashes, before any issue is locked:
+  -- ingest, prune and symbolicate lock rows in one order (installs, sessions,
+  -- issues by fingerprint, crashes), so that none of them deadlock. A crash
+  -- sent again marks nothing new; one whose session comes later is marked
+  -- when the session is inserted, above.
+  update public.crashlytics_sessions s
+     set crashed = true
+   where s.id in (select (i.e ->> 'session_id')::uuid
+                    from jsonb_array_elements(v_items) with ordinality as i(e, n)
+                   where v_ok[i.n::int] and i.e ->> 'type' = 'crash' and (i.e ->> 'fatal')::boolean)
+     and s.install_id = v_install
+     and not s.crashed;
+
   insert into public.crashlytics_events (id, install_id, session_id, name, params, user_id, app_version, platform, occurred_at)
   select (i.e ->> 'id')::uuid, v_install, (i.e ->> 'session_id')::uuid, i.e ->> 'name',
          coalesce(nullif(i.e -> 'params', 'null'), '{}'), i.e ->> 'user_id',
@@ -635,8 +648,7 @@ begin
   v_accepted := v_accepted + v_count;
 
   -- Crashes. First the issue of each fingerprint, made with no crashes if it
-  -- is new, and locked in fingerprint order, the order crashlytics_prune and
-  -- crashlytics_symbolicate lock them in, so that none of them deadlock.
+  -- is new, and locked in fingerprint order, then the crashes.
   with crashes as (
     select i.e ->> 'fingerprint' as fingerprint, i.e ->> 'title' as title, i.e ->> 'subtitle' as subtitle,
            i.e ->> 'kind' as kind, public.crashlytics_at(i.e -> 'at') as at, i.n,
@@ -674,7 +686,7 @@ begin
               from jsonb_array_elements(v_items) with ordinality as i(e, n)
              where v_ok[i.n::int] and i.e ->> 'type' = 'crash') c
     on conflict (id) do nothing
-    returning issue_id, session_id, fatal, occurred_at, app_version
+    returning issue_id, fatal, occurred_at, app_version
   ), counted as (
     select a.issue_id, count(*) as crashes, bool_or(a.fatal) as fatal,
            min(a.occurred_at) as first_at, (array_agg(a.app_version order by a.occurred_at))[1] as first_version,
@@ -697,13 +709,6 @@ begin
                          else s.status end
       from counted c
      where s.id = c.issue_id
-  ), marked as (
-    -- A session that arrives later is marked when it is inserted, above.
-    update public.crashlytics_sessions s
-       set crashed = true
-     where s.id in (select a.session_id from added a where a.fatal)
-       and s.install_id = v_install
-       and not s.crashed
   )
   select count(*) into v_count from added;
   v_accepted := v_accepted + v_count;
@@ -783,6 +788,8 @@ set search_path = ''
 as $$
 declare
   v_crash public.crashlytics_crashes;
+  v_old_issue bigint;
+  v_fingerprint text;
   v_issue bigint;
 begin
   if p_stack_trace is null then
@@ -799,22 +806,36 @@ begin
     raise exception 'crashlytics: subtitle longer than 200 characters' using errcode = '22023';
   end if;
 
-  select * into v_crash from public.crashlytics_crashes c where c.id = p_crash_id for update;
+  select * into v_crash from public.crashlytics_crashes c where c.id = p_crash_id;
   if not found then
     raise exception 'crashlytics: no crash %', p_crash_id using errcode = 'P0002';
   end if;
+  v_old_issue := v_crash.issue_id;
 
-  -- In fingerprint order, as crashlytics_ingest locks them.
-  perform 1 from public.crashlytics_issues s
-   where s.id = v_crash.issue_id or s.fingerprint = p_fingerprint
-   order by s.fingerprint
-     for update;
-  insert into public.crashlytics_issues as s
-         (fingerprint, title, subtitle, kind, first_seen_at, last_seen_at, first_version, last_version)
-  values (p_fingerprint, p_title, p_subtitle, v_crash.kind, v_crash.occurred_at, v_crash.occurred_at,
-          v_crash.app_version, v_crash.app_version)
-  on conflict (fingerprint) do update set fingerprint = excluded.fingerprint
-  returning s.id into v_issue;
+  -- The old and the new issue (made if new), in fingerprint order, then the
+  -- crash: the order crashlytics_ingest and crashlytics_prune lock them in.
+  for v_fingerprint in select distinct f
+                         from unnest(array[(select s.fingerprint from public.crashlytics_issues s where s.id = v_old_issue),
+                                           p_fingerprint]) f
+                        order by f loop
+    if v_fingerprint = p_fingerprint then
+      insert into public.crashlytics_issues as s
+             (fingerprint, title, subtitle, kind, first_seen_at, last_seen_at, first_version, last_version)
+      values (p_fingerprint, p_title, p_subtitle, v_crash.kind, v_crash.occurred_at, v_crash.occurred_at,
+              v_crash.app_version, v_crash.app_version)
+      on conflict (fingerprint) do update set fingerprint = excluded.fingerprint
+      returning s.id into v_issue;
+    else
+      perform 1 from public.crashlytics_issues s where s.fingerprint = v_fingerprint for update;
+    end if;
+  end loop;
+  select * into v_crash from public.crashlytics_crashes c where c.id = p_crash_id for update;
+  if not found then
+    raise exception 'crashlytics: no crash %', p_crash_id using errcode = 'P0002';
+  elsif v_crash.issue_id <> v_old_issue then
+    -- Another call moved it meanwhile: the issue locked above is not its own.
+    raise exception 'crashlytics: crash % moved meanwhile, call again', p_crash_id using errcode = '40001';
+  end if;
 
   update public.crashlytics_crashes c
      set issue_id = v_issue, symbolicated_stack_trace = p_stack_trace, frames = p_frames,
@@ -860,19 +881,27 @@ begin
   -- crashlytics_installs_last_seen_at_idx. An install that calls again is
   -- inserted again, as new.
   delete from public.crashlytics_installs i where i.last_seen_at < v_cutoff;
+  delete from public.crashlytics_sessions s where s.started_at < v_cutoff;
   delete from public.crashlytics_events e where e.occurred_at < v_cutoff;
   delete from public.crashlytics_traces t where t.occurred_at < v_cutoff;
-  delete from public.crashlytics_sessions s where s.started_at < v_cutoff;
 
+  -- The issues of the crashes to delete before the crashes, in fingerprint
+  -- order: the order crashlytics_ingest and crashlytics_symbolicate lock
+  -- them in.
+  perform 1 from public.crashlytics_issues s
+   where s.id in (select c.issue_id from public.crashlytics_crashes c where c.occurred_at < v_cutoff)
+   order by s.fingerprint
+     for update;
   with gone as (
     delete from public.crashlytics_crashes c where c.occurred_at < v_cutoff returning c.issue_id
   )
   select array_agg(g.issue_id), array_agg(g.crashes) into v_issues, v_counts
     from (select gone.issue_id, count(*) as crashes from gone group by gone.issue_id) g;
 
-  -- In fingerprint order, as crashlytics_ingest locks them.
-  perform 1 from public.crashlytics_issues s where s.id = any (v_issues) order by s.fingerprint for update;
-  -- Relative, so that a crash ingested meanwhile still counts.
+  -- Relative, so that a crash ingested meanwhile still counts. shortcut: a
+  -- crash crashlytics_symbolicate moved since the lock above counts where it
+  -- is now, an issue locked only here, out of order; a deadlock with an
+  -- ingest of that issue is possible, and the retry of either fixes it.
   update public.crashlytics_issues s
      set crash_count = s.crash_count - u.crashes
     from unnest(v_issues, v_counts) as u(id, crashes)
