@@ -1557,6 +1557,37 @@ begin
 end
 $$;
 
+\echo '== crashlytics_symbolicate regresses a closed issue it moves a crash from since it was closed into, as ingest does'
+do $$
+declare
+  v_readable text := repeat('f', 64);
+  -- Crashes of an obfuscated build: fingerprints of their own until symbolicated.
+  v_before jsonb := test.item('crash', jsonb_build_object('fingerprint', repeat('1', 64), 'obfuscated', true,
+                                                          'build_id', 'b2', 'at', test.iso(now() - interval '2 days 1 hour')));
+  v_after jsonb := test.item('crash', jsonb_build_object('fingerprint', repeat('2', 64), 'obfuscated', true,
+                                                         'build_id', 'b2', 'at', test.iso(now() - interval '1 day')));
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('fingerprint', v_readable,
+                                                                              'at', test.iso(now() - interval '3 days')))));
+  update public.crashlytics_issues set status = 'closed', closed_at = now() - interval '2 days';
+  perform test.ingest(jsonb_build_array(v_before, v_after));
+
+  perform test.act_as('service_role');
+  perform public.crashlytics_symbolicate((v_before ->> 'id')::uuid, 'readable', '[]', v_readable, 'title', null);
+  perform test.act_as('postgres');
+  perform test.expect(row((test.issue(v_readable)).status, (test.issue(v_readable)).crash_count)::text,
+                      '(closed,2)', 'a crash from before it was closed, counted');
+
+  perform test.act_as('service_role');
+  perform public.crashlytics_symbolicate((v_after ->> 'id')::uuid, 'readable', '[]', v_readable, 'title', null);
+  perform test.act_as('postgres');
+  perform test.expect(row((test.issue(v_readable)).status, (test.issue(v_readable)).crash_count,
+                          (test.issue(v_readable)).closed_at)::text,
+                      row('regressed', 3, now() - interval '2 days')::text, 'a crash from since it was closed');
+end
+$$;
+
 \echo '== crashlytics_symbolicate sets exception_type when given, and takes at most 128 KiB of trace'
 do $$
 begin
