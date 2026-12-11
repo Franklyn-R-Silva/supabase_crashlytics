@@ -92,6 +92,24 @@ AnalyticsArgumentError? checkEventParameters(Map<String, Object?>? parameters) {
   return null;
 }
 
+/// Checks default event parameters: as [checkEventParameters], and at most
+/// 23 of them, so that every automatic event still fits the limit of 25
+/// with the parameters it adds (`screen_view` adds two). Returns null when
+/// they pass.
+AnalyticsArgumentError? checkDefaultEventParameters(
+  Map<String, Object?> parameters,
+) =>
+    checkEventParameters(parameters) ??
+    (parameters.length > 23
+        ? AnalyticsArgumentError(
+            'event params',
+            parameters,
+            'defaultParameters',
+            'has ${parameters.length} parameters, at most 23: automatic '
+                'events add up to 2 of their own',
+          )
+        : null);
+
 /// Checks a user property as `crashlytics_ingest` does: [name] matches
 /// `^[A-Za-z][A-Za-z0-9_]{0,23}$`, and [value] is null (which removes the
 /// property) or a string of at most 36 characters (Unicode code points).

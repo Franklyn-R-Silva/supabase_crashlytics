@@ -241,6 +241,18 @@ void main() {
       expect(checkEventParameters({'bad-key': 1})?.reason, 'event params');
       expect(checkEventParameters(null), isNull);
     });
+
+    test('are at most 23, so the automatic events still fit', () {
+      expect(checkDefaultEventParameters(numbered(23)), isNull);
+      final error = checkDefaultEventParameters(numbered(24))!;
+      expect(error.reason, 'event params');
+      expect(error.name, 'defaultParameters');
+      expect(error.message, contains('at most 23'));
+      expect(
+        checkDefaultEventParameters({'bad-key': 1})?.reason,
+        'event params',
+      );
+    });
   });
 
   test('the error is an ArgumentError with the value and its name', () {

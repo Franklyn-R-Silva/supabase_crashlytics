@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:fake_async/fake_async.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:supabase_crashlytics/src/analytics/analytics_module.dart';
 import 'package:supabase_crashlytics/src/analytics/event_validation.dart';
 import 'package:supabase_crashlytics/src/core/core.dart';
@@ -106,6 +108,16 @@ void main() {
   Map<String, Object?> lastEvent(CrashlyticsCore core) =>
       items(core).lastWhere((item) => item['type'] == 'event');
 
+  /// The default parameters, as an event logged now carries them.
+  Map<Object?, Object?> defaultsOf(
+    FakeAsync async,
+    CrashlyticsCore core,
+    AnalyticsModule module,
+  ) {
+    settle(async, module.logEvent('probe', null));
+    return lastEvent(core)['params']! as Map;
+  }
+
   bool? stored(CrashlyticsCore core) =>
       core.prefs.getBool('supabase_crashlytics.first_open_done');
 
@@ -116,7 +128,9 @@ void main() {
         final (core, _) = start(async);
         // initialize sends at once what is queued.
         expect(core.queuedItems, isEmpty);
-        final session = items(core).first;
+        final session = items(
+          core,
+        ).singleWhere((item) => item['type'] == 'session');
 
         expect(session, {
           'type': 'session',
@@ -179,13 +193,11 @@ void main() {
         expect(core.session.id, isNot(first));
         expect(events(core), ['first_open', 'session_start', 'session_start']);
         expect(events(core, core.session.id), ['session_start']);
-        expect(
-          [
-            for (final item in items(core))
-              if (item['type'] == 'session') item['id'],
-          ],
-          [first, core.session.id],
-        );
+        // The old session went out again with the background flush.
+        expect({
+          for (final item in items(core))
+            if (item['type'] == 'session') item['id'],
+        }, orderedEquals([first, core.session.id]));
         finish(async, core);
       });
     });
@@ -206,17 +218,93 @@ void main() {
       });
     });
 
-    test('that the default parameters make invalid are dropped', () {
+    test('store their flags only after the queue holding them', () {
       fakeAsync((async) {
-        final (core, module) = start(async);
-        module.setDefaultEventParameters({
-          for (var n = 0; n < 24; n++) 'd$n': n,
+        final store = HeldQueueStore({
+          'flutter.supabase_crashlytics.last_app_version': '1.3.0',
         });
+        SharedPreferences.resetStatic();
+        SharedPreferencesStorePlatform.instance = store;
+        Object? written(String name) =>
+            settle(async, store.getAll())['flutter.supabase_crashlytics.$name'];
 
+        final (core, module) = start(async);
+        // The consent switch right after the session start, while nothing
+        // is stored yet, decides nothing twice.
+        module.onConsentChange(CollectionKind.analytics, true);
+        async.flushMicrotasks();
+
+        expect(events(core), ['first_open', 'app_update', 'session_start']);
+        expect(written('first_open_done'), isNull);
+        expect(written('last_app_version'), '1.3.0');
+
+        store.release();
+        async.flushMicrotasks();
+        expect(written('first_open_done'), isTrue);
+        expect(written('last_app_version'), '1.4.0');
+        expect(events(core), ['first_open', 'app_update', 'session_start']);
+        finish(async, core);
+      });
+    });
+
+    test('fit with 23 default parameters, the most there can be', () {
+      fakeAsync((async) {
+        SharedPreferences.setMockInitialValues({
+          'supabase_crashlytics.first_open_done': true,
+          'supabase_crashlytics.last_app_version': '1.3.0',
+        });
+        final defaults = {for (var n = 0; n < 23; n++) 'd$n': n};
+        final (core, module) = start(async);
+        module.setDefaultEventParameters(defaults);
+
+        expect(
+          () => module.setDefaultEventParameters({'d23': 23}),
+          throwsA(isA<AnalyticsArgumentError>()),
+        );
         settle(async, module.observedScreenView('/cart', 'Route'));
+        expect(lastEvent(core)['name'], 'screen_view');
+        expect(lastEvent(core)['params'], hasLength(25));
+        finish(async, core);
 
-        expect(lastEvent(core)['name'], 'session_start');
-        expect(printed.single, contains('dropped screen_view'));
+        // Consent given after the defaults were set, on a new version:
+        // app_update and session_start carry them too.
+        final (next, again) = start(
+          async,
+          version: '1.5.0',
+          options: const CrashlyticsOptions(analyticsCollectionEnabled: false),
+        );
+        again.setDefaultEventParameters(defaults);
+        settle(async, next.setEnabled(CollectionKind.analytics, true));
+        async.flushMicrotasks();
+        expect(
+          [
+            for (final item in items(next))
+              if (item['type'] == 'event')
+                '${item['name']} ${(item['params']! as Map).length}',
+          ],
+          ['app_update 24', 'session_start 23'],
+        );
+        expect(printed, isEmpty);
+        finish(async, next);
+      });
+    });
+
+    test('an app_update that is dropped leaves the stored version', () {
+      fakeAsync((async) {
+        final long = '1.${'0' * 99}';
+        SharedPreferences.setMockInitialValues({
+          'supabase_crashlytics.first_open_done': true,
+          'supabase_crashlytics.last_app_version': long,
+        });
+        final (core, _) = start(async, version: '2.0.0');
+
+        expect(events(core), ['session_start']);
+        expect(printed.single, contains('dropped app_update'));
+        expect(
+          core.prefs.getString('supabase_crashlytics.last_app_version'),
+          long,
+          reason: 'a later launch can still report the update',
+        );
         finish(async, core);
       });
     });
@@ -248,7 +336,7 @@ void main() {
       });
     });
 
-    test('turned off drops what is queued and stops the refresh', () {
+    test('turned off drops what is queued and records no session', () {
       fakeAsync((async) {
         final (core, module) = start(async);
         final sent = ingest.items.length;
@@ -279,74 +367,42 @@ void main() {
   });
 
   group('session refresh', () {
-    test('once a minute in the foreground', () {
+    test('rides along with every flush; an idle app makes no call', () {
       fakeAsync((async) {
-        final (core, _) = start(async);
+        final (core, module) = start(async);
+        expect(ingest.batches, hasLength(1), reason: 'initialize sends');
 
-        async.elapse(const Duration(seconds: 59));
-        expect(sessionsSeen(core), ['2026-12-11T12:00:00.000Z']);
-        async.elapse(const Duration(minutes: 2, seconds: 1));
+        async.elapse(const Duration(minutes: 10));
+        expect(ingest.batches, hasLength(1), reason: 'nothing to send');
 
+        settle(async, module.logEvent('purchase', null));
+        async.elapse(const Duration(seconds: 30));
+        expect(ingest.batches, hasLength(2));
         expect(sessionsSeen(core), [
           '2026-12-11T12:00:00.000Z',
-          '2026-12-11T12:01:00.000Z',
-          '2026-12-11T12:02:00.000Z',
-          '2026-12-11T12:03:00.000Z',
+          '2026-12-11T12:10:30.000Z',
         ]);
-        expect(
-          {for (final item in items(core)) item['id']},
-          hasLength(3),
-          reason: 'one session, sent four times, and two events',
-        );
+        expect(core.queuedItems, isEmpty);
+
+        // Recorded while flushing, the session started no other flush.
+        async.elapse(const Duration(minutes: 10));
+        expect(ingest.batches, hasLength(2));
         finish(async, core);
       });
     });
 
-    test('never in the background, and at once when back after a '
-        'minute', () {
+    test('going to the background sends it with the time the app left', () {
       fakeAsync((async) {
         final (core, _) = start(async);
-        async.elapse(const Duration(seconds: 10));
+        async.elapse(const Duration(minutes: 5, seconds: 10));
 
         lifecycle(toBackground);
-        async.elapse(const Duration(minutes: 5));
-        expect(sessionsSeen(core), hasLength(1));
-
-        lifecycle(toForeground);
         async.flushMicrotasks();
-        async.elapse(const Duration(seconds: 59));
-        expect(sessionsSeen(core), [
-          '2026-12-11T12:00:00.000Z',
-          '2026-12-11T12:05:10.000Z',
+
+        expect(ingest.batches, hasLength(2));
+        expect(ingest.batches.last['items'], [
+          containsPair('last_seen_at', '2026-12-11T12:05:10.000Z'),
         ]);
-        async.elapse(const Duration(seconds: 1));
-        expect(sessionsSeen(core).last, '2026-12-11T12:06:10.000Z');
-        finish(async, core);
-      });
-    });
-
-    test('short visits refresh at most once a minute', () {
-      fakeAsync((async) {
-        final (core, _) = start(async);
-
-        for (var i = 0; i < 6; i++) {
-          async.elapse(const Duration(seconds: 20));
-          lifecycle(toBackground);
-          async.elapse(const Duration(seconds: 20));
-          lifecycle(toForeground);
-          async.flushMicrotasks();
-        }
-
-        final seen = [
-          for (final at in sessionsSeen(core)) DateTime.parse(at! as String),
-        ];
-        expect(seen, hasLength(greaterThan(2)));
-        for (var i = 1; i < seen.length; i++) {
-          expect(
-            seen[i].difference(seen[i - 1]),
-            greaterThanOrEqualTo(AnalyticsModule.sessionRefreshInterval),
-          );
-        }
         finish(async, core);
       });
     });
@@ -405,7 +461,7 @@ void main() {
         module.setDefaultEventParameters({'bad-key': 1});
 
         expect(core.queuedItems, hasLength(queued));
-        expect(module.defaultParameters, isEmpty);
+        expect(defaultsOf(async, core, module), isEmpty);
         expect(printed, [
           contains('event name'),
           contains('user_property name'),
@@ -475,9 +531,9 @@ void main() {
 
         module.setDefaultEventParameters({'a': 1, 'b': 2});
         module.setDefaultEventParameters({'b': 3, 'a': null});
-        expect(module.defaultParameters, {'b': 3});
+        expect(defaultsOf(async, core, module), {'b': 3});
         module.setDefaultEventParameters(null);
-        expect(module.defaultParameters, isEmpty);
+        expect(defaultsOf(async, core, module), isEmpty);
         finish(async, core);
       });
     });
@@ -495,7 +551,7 @@ void main() {
           }),
           throwsA(isA<AnalyticsArgumentError>()),
         );
-        expect(module.defaultParameters, hasLength(20));
+        expect(defaultsOf(async, core, module), hasLength(20));
         // 20 defaults and 6 event parameters do not fit either.
         expect(
           () => settle(
@@ -519,14 +575,14 @@ void main() {
       fakeAsync((async) {
         final (core, module) = start(async);
         final before = core.installId;
-        // The first items are sent; a refreshed session item waits.
-        async.elapse(const Duration(minutes: 1));
         settle(async, module.logEvent('purchase', null));
         settle(async, module.setUserProperty('plan', 'pro'));
+        // What a flush records first: the session item.
+        settle(async, module.onFlush());
         final analytics = {for (final item in core.queuedItems) item['id']};
         expect(
           [for (final item in core.queuedItems) item['type']],
-          ['session', 'event', 'user_property'],
+          ['event', 'user_property', 'session'],
         );
         settle(async, core.record('crash', {'fatal': false}));
         settle(async, core.record('trace', {'name': 't'}));
@@ -564,4 +620,20 @@ void main() {
       });
     });
   });
+}
+
+/// Storage whose queue writes wait until [release], to see what reaches
+/// the disk before the queue does.
+class HeldQueueStore extends InMemorySharedPreferencesStore {
+  HeldQueueStore(super.data) : super.withData();
+
+  final _held = Completer<void>();
+
+  void release() => _held.complete();
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (key == 'flutter.supabase_crashlytics.queue') await _held.future;
+    return super.setValue(valueType, key, value);
+  }
 }

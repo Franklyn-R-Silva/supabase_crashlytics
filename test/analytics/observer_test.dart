@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:supabase_crashlytics/src/analytics/analytics_module.dart';
 import 'package:supabase_crashlytics/src/core/core.dart';
 import 'package:supabase_crashlytics/src/core/module.dart';
@@ -12,19 +13,75 @@ import 'package:supabase_crashlytics/src/observer.dart';
 
 import '../support/harness.dart';
 
-late List<String> views;
+late FakeIngest ingest;
+late CrashlyticsCore core;
+
+/// Every change of the core's current route, as the performance module
+/// sees it.
 late List<String?> routes;
+
+/// The screen views sent or queued since the last [clearViews], each as
+/// `<screen_name> <screen_class>`.
+List<String> get views => _views().sublist(_viewsCleared);
+var _viewsCleared = 0;
+void clearViews() => _viewsCleared = _views().length;
+
+List<String> _views() => [
+  for (final item in [...ingest.items, ...core.queuedItems])
+    if (item['name'] == 'screen_view')
+      [
+        for (final key in ['screen_name', 'screen_class'])
+          (item['params']! as Map)[key],
+      ].join(' '),
+];
 
 SupabaseCrashlyticsObserver observer({
   bool Function(Route<dynamic>? route) routeFilter = defaultRouteFilter,
   String? Function(RouteSettings settings) nameExtractor = defaultNameExtractor,
-}) => SupabaseCrashlyticsObserver.withCallbacks(
-  onScreenView: (screenName, screenClass) =>
-      views.add('$screenName $screenClass'),
-  onRouteChange: routes.add,
+}) => SupabaseCrashlyticsObserver(
   routeFilter: routeFilter,
   nameExtractor: nameExtractor,
 );
+
+// Started and disposed in the test's fake time, which runs its timers.
+Future<CrashlyticsCore> startCore(
+  WidgetTester tester,
+  List<CrashlyticsModule> modules,
+) async {
+  ingest = FakeIngest();
+  final started = CrashlyticsCore(
+    ingest: ingest.call,
+    native: NativeBridge(supported: false),
+    appInfo: testApp,
+    deviceInfo: testDevice,
+  );
+  var done = false;
+  unawaited(started.start(modules).then((_) => done = true));
+  await tester.pump();
+  expect(done, isTrue);
+  return started;
+}
+
+Future<void> disposeCore(WidgetTester tester, CrashlyticsCore core) async {
+  var disposed = false;
+  unawaited(core.dispose().then((_) => disposed = true));
+  await tester.pump(CrashlyticsCore.callTimeout);
+  expect(disposed, isTrue);
+}
+
+/// A widget test of the observer with a started core and analytics module.
+void testScreens(
+  String description,
+  Future<void> Function(WidgetTester tester) body,
+) => testWidgets(description, (tester) async {
+  core = await startCore(tester, [AnalyticsModule()]);
+  routes = [];
+  _viewsCleared = 0;
+  // Closed by dispose.
+  core.routeChanges.listen(routes.add);
+  await body(tester);
+  await disposeCore(tester, core);
+});
 
 const page = 'MaterialPageRoute<dynamic>';
 
@@ -54,19 +111,16 @@ Route<dynamic> named(String name) => MaterialPageRoute<dynamic>(
 );
 
 void main() {
-  setUp(() {
-    views = [];
-    routes = [];
-  });
+  setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('the first screen, with its name and route type', (tester) async {
+  testScreens('the first screen, with its name and route type', (tester) async {
     await pumpApp(tester);
 
     expect(views, ['/ $page']);
     expect(routes, ['/']);
   });
 
-  testWidgets('a deep link records only the screen on top', (tester) async {
+  testScreens('a deep link records only the screen on top', (tester) async {
     await pumpApp(tester, initialRoute: '/a');
 
     expect(find.text('/a'), findsOneWidget);
@@ -74,7 +128,7 @@ void main() {
     expect(routes, ['/a']);
   });
 
-  testWidgets('push and pop record the screen that comes on top', (
+  testScreens('push and pop record the screen that comes on top', (
     tester,
   ) async {
     final navigator = await pumpApp(tester);
@@ -92,7 +146,7 @@ void main() {
     expect(routes, ['/', '/a', '/b', '/a', '/']);
   });
 
-  testWidgets('replace records the new screen', (tester) async {
+  testScreens('replace records the new screen', (tester) async {
     final navigator = await pumpApp(tester);
 
     navigator.pushNamed('/a');
@@ -105,7 +159,7 @@ void main() {
     expect(views, ['/ $page', '/a $page', '/b $page', '/ $page']);
   });
 
-  testWidgets('replacing a screen under the top one records nothing', (
+  testScreens('replacing a screen under the top one records nothing', (
     tester,
   ) async {
     final navigator = await pumpApp(tester);
@@ -114,7 +168,7 @@ void main() {
     await tester.pumpAndSettle();
     navigator.pushNamed('/a');
     await tester.pumpAndSettle();
-    views.clear();
+    clearViews();
     routes.clear();
 
     navigator.replace(oldRoute: below, newRoute: named('replaced'));
@@ -127,7 +181,7 @@ void main() {
     expect(views, ['replaced $page']);
   });
 
-  testWidgets('removing the top screen records the one under it', (
+  testScreens('removing the top screen records the one under it', (
     tester,
   ) async {
     final navigator = await pumpApp(tester);
@@ -144,7 +198,7 @@ void main() {
     expect(routes.last, '/a');
   });
 
-  testWidgets('removing a screen under the top one records nothing', (
+  testScreens('removing a screen under the top one records nothing', (
     tester,
   ) async {
     final navigator = await pumpApp(tester);
@@ -153,7 +207,7 @@ void main() {
     await tester.pumpAndSettle();
     navigator.pushNamed('/a');
     await tester.pumpAndSettle();
-    views.clear();
+    clearViews();
 
     navigator.removeRoute(below);
     await tester.pumpAndSettle();
@@ -161,13 +215,13 @@ void main() {
     expect(views, isEmpty);
   });
 
-  testWidgets('push and remove until records the new screen once', (
+  testScreens('push and remove until records the new screen once', (
     tester,
   ) async {
     final navigator = await pumpApp(tester);
     navigator.pushNamed('/a');
     await tester.pumpAndSettle();
-    views.clear();
+    clearViews();
 
     navigator.pushNamedAndRemoveUntil('/b', (_) => false);
     await tester.pumpAndSettle();
@@ -175,7 +229,7 @@ void main() {
     expect(views, ['/b $page']);
   });
 
-  testWidgets('an unnamed screen is skipped and leaves no screen on top', (
+  testScreens('an unnamed screen is skipped and leaves no screen on top', (
     tester,
   ) async {
     final navigator = await pumpApp(tester);
@@ -198,7 +252,7 @@ void main() {
     expect(routes, ['/', null, '/a', null, '/']);
   });
 
-  testWidgets('dialogs and sheets are not screens', (tester) async {
+  testScreens('dialogs and sheets are not screens', (tester) async {
     final navigator = await pumpApp(tester);
     final context = tester.element(find.text('/'));
 
@@ -222,7 +276,7 @@ void main() {
     expect(routes, ['/']);
   });
 
-  testWidgets('a screen opened from a dialog comes back to the dialog', (
+  testScreens('a screen opened from a dialog comes back to the dialog', (
     tester,
   ) async {
     final navigator = await pumpApp(tester);
@@ -239,9 +293,16 @@ void main() {
 
     // The dialog is not a screen, so /a stays the last one recorded.
     expect(views, ['/ $page', '/a $page']);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+
+    // Closing the dialog uncovers /.
+    expect(views, ['/ $page', '/a $page', '/ $page']);
+    expect(routes, ['/', '/a', '/']);
   });
 
-  testWidgets('routeFilter decides what a screen is', (tester) async {
+  testScreens('routeFilter decides what a screen is', (tester) async {
     final navigator = await pumpApp(
       tester,
       navigatorObserver: observer(routeFilter: (_) => true),
@@ -259,7 +320,7 @@ void main() {
     expect(views, ['/ $page', 'confirm DialogRoute<void>', '/ $page']);
   });
 
-  testWidgets('routeFilter can leave out page routes', (tester) async {
+  testScreens('routeFilter can leave out page routes', (tester) async {
     final navigator = await pumpApp(
       tester,
       navigatorObserver: observer(
@@ -275,7 +336,7 @@ void main() {
     expect(views, ['/ $page']);
   });
 
-  testWidgets('pages, as go_router uses them', (tester) async {
+  testScreens('pages, as go_router uses them', (tester) async {
     var pages = <Page<void>>[];
     late StateSetter setPages;
     Page<void> materialPage(String name) =>
@@ -312,7 +373,7 @@ void main() {
     expect(routes, ['a', 'b', 'c', 'a']);
   });
 
-  testWidgets('nameExtractor names the screens', (tester) async {
+  testScreens('nameExtractor names the screens', (tester) async {
     final navigator = await pumpApp(
       tester,
       navigatorObserver: observer(
@@ -330,7 +391,7 @@ void main() {
     expect(routes, ['screen/', null, 'screen/b']);
   });
 
-  testWidgets('names over 100 characters are cut, not dropped', (tester) async {
+  testScreens('names over 100 characters are cut, not dropped', (tester) async {
     final navigator = await pumpApp(tester);
 
     navigator.push(named('/${'😀' * 120}'));
@@ -357,35 +418,12 @@ void main() {
   });
 
   group('SupabaseCrashlyticsObserver()', () {
-    late FakeIngest ingest;
+    late FailingStore store;
 
-    setUp(() => SharedPreferences.setMockInitialValues({}));
-
-    // Started and disposed in the test's fake time, which runs its timers.
-    Future<CrashlyticsCore> startCore(
-      WidgetTester tester,
-      List<CrashlyticsModule> modules,
-    ) async {
-      ingest = FakeIngest();
-      final core = CrashlyticsCore(
-        ingest: ingest.call,
-        native: NativeBridge(supported: false),
-        appInfo: testApp,
-        deviceInfo: testDevice,
-      );
-      var started = false;
-      unawaited(core.start(modules).then((_) => started = true));
-      await tester.pump();
-      expect(started, isTrue);
-      return core;
-    }
-
-    Future<void> disposeCore(WidgetTester tester, CrashlyticsCore core) async {
-      var disposed = false;
-      unawaited(core.dispose().then((_) => disposed = true));
-      await tester.pump(CrashlyticsCore.callTimeout);
-      expect(disposed, isTrue);
-    }
+    setUp(() {
+      SharedPreferences.resetStatic();
+      SharedPreferencesStorePlatform.instance = store = FailingStore();
+    });
 
     testWidgets('records nothing before initialize', (tester) async {
       await pumpApp(tester, navigatorObserver: SupabaseCrashlyticsObserver());
@@ -394,34 +432,23 @@ void main() {
       expect(CrashlyticsCore.current, isNull);
     });
 
-    testWidgets('logs screen views and sets the current route', (tester) async {
+    testWidgets('a screen view that cannot be stored is only printed', (
+      tester,
+    ) async {
       final core = await startCore(tester, [AnalyticsModule()]);
-      final changes = <String?>[];
-      // Closed by dispose.
-      core.routeChanges.listen(changes.add);
+      final printed = <String>[];
+      final print = debugPrint;
+      debugPrint = (message, {wrapWidth}) => printed.add(message ?? '');
+      try {
+        store.failing = true;
+        await pumpApp(tester, navigatorObserver: SupabaseCrashlyticsObserver());
+      } finally {
+        debugPrint = print;
+        store.failing = false;
+      }
 
-      final navigator = await pumpApp(
-        tester,
-        navigatorObserver: SupabaseCrashlyticsObserver(),
-      );
-      navigator.pushNamed('/a');
-      await tester.pumpAndSettle();
-      navigator.push(unnamed());
-      await tester.pumpAndSettle();
-
-      expect(
-        [
-          for (final item in [...ingest.items, ...core.queuedItems])
-            if (item['name'] == 'screen_view') item['params'],
-        ],
-        [
-          {'screen_name': '/', 'screen_class': page},
-          {'screen_name': '/a', 'screen_class': page},
-        ],
-      );
-      expect(changes, ['/', '/a', null]);
-      expect(core.currentRoute, isNull);
-
+      expect(tester.takeException(), isNull);
+      expect(printed.single, contains('storage is full'));
       await disposeCore(tester, core);
     });
 
@@ -437,4 +464,17 @@ void main() {
       await disposeCore(tester, core);
     });
   });
+}
+
+/// Storage that throws on writes while [failing], as a full `localStorage`
+/// does on the web.
+class FailingStore extends InMemorySharedPreferencesStore {
+  FailingStore() : super.empty();
+
+  bool failing = false;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) => failing
+      ? Future.error(StateError('storage is full'))
+      : super.setValue(valueType, key, value);
 }

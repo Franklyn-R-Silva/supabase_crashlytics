@@ -79,14 +79,20 @@ class SupabaseAnalytics {
       CrashlyticsCore.instance.setEnabled(CollectionKind.analytics, enabled);
 
   /// Drops the analytics items not sent yet and gives this install a new
-  /// id, so what comes next is not linked to what came before. Crashes and
-  /// traces stay queued, and are sent under the new id.
+  /// id, so what comes next is not linked to what came before through the
+  /// install id. Crashes and traces stay queued, and are sent under the new
+  /// id.
+  ///
+  /// A user id set with [setUserId] stays, on analytics and crashes alike,
+  /// until `setUserId(id: null)`: call that too to unlink the user.
   Future<void> resetAnalyticsData() => _module.resetAnalyticsData();
 
   /// Adds [defaultParameters] to the parameters of every event from now on,
   /// automatic ones included, for this run: a key with a null value is
-  /// removed, and a null map removes them all. An event's own parameters
-  /// win over these, and the two together must fit the limit of 25.
+  /// removed, and a null map removes them all. At most 23, so that the
+  /// automatic events, which add up to 2 parameters of their own, always
+  /// fit. An event's own parameters win over these, and the two together
+  /// must fit the limit of 25.
   Future<void> setDefaultEventParameters(
     Map<String, Object?>? defaultParameters,
   ) async => _module.setDefaultEventParameters(defaultParameters);

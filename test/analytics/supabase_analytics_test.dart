@@ -123,4 +123,21 @@ void main() {
     expect(CrashlyticsCore.instance.installId, isNot(before));
     expect(sent('event').where((item) => item['name'] == 'purchase'), isEmpty);
   });
+
+  test('resetAnalyticsData keeps the user id until it is cleared', () async {
+    await analytics.setUserId(id: 'u-42');
+
+    await analytics.resetAnalyticsData();
+    await analytics.logEvent(name: 'after_reset');
+    await analytics.setUserId();
+    await analytics.logEvent(name: 'after_clear');
+    await backend.flush();
+
+    expect(event('after_reset'), containsPair('user_id', 'u-42'));
+    expect(event('after_clear'), containsPair('user_id', null));
+    expect(
+      backend.batches.last['install_id'],
+      CrashlyticsCore.instance.installId,
+    );
+  });
 }
