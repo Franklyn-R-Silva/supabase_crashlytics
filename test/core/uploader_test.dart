@@ -73,4 +73,50 @@ void main() {
     );
     expect(splitIntoCalls(const [], 100), isEmpty);
   });
+
+  group('sanitizeJson', () {
+    const fffd = '\u{fffd}';
+    final lead = String.fromCharCode(0xd83d);
+    final trail = String.fromCharCode(0xde00);
+
+    test('replaces U+0000 and unpaired surrogates in every string', () {
+      expect(sanitizeJson('a\u0000b'), 'a${fffd}b');
+      expect(sanitizeJson('${lead}x'), '${fffd}x');
+      expect(sanitizeJson('x$trail'), 'x$fffd');
+      expect(sanitizeJson('$trail$lead'), '$fffd$fffd');
+      expect(sanitizeJson('😀\u0000😀'), '😀$fffd😀');
+      expect(
+        sanitizeJson({
+          'k\u0000': [
+            'x$lead',
+            {
+              'n': 1,
+              'b': true,
+              'z': null,
+              'm': {trail: '\u0000'},
+            },
+          ],
+        }),
+        {
+          'k$fffd': [
+            'x$fffd',
+            {
+              'n': 1,
+              'b': true,
+              'z': null,
+              'm': {fffd: fffd},
+            },
+          ],
+        },
+      );
+    });
+
+    test('leaves clean strings alone', () {
+      const clean = 'stack 😀 trace ü';
+
+      expect(sanitizeJson(clean), same(clean));
+      expect(sanitizeJson(1.5), 1.5);
+      expect(sanitizeJson(null), isNull);
+    });
+  });
 }
