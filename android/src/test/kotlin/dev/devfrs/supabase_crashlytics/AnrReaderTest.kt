@@ -16,8 +16,10 @@ class AnrReaderTest {
     private var last = 0L
     private var exits = listOf<AnrExit>()
 
-    private fun reader(metadata: String? = """{"install_id":"8f1c"}""") =
-        AnrReader(store, { exits }, { last }, { last = it }, { metadata })
+    private val lastRun = LastRun(4242, """{"install_id":"8f1c"}""")
+
+    private fun reader(lastRun: LastRun? = this.lastRun, installedAt: Long = 10) =
+        AnrReader(store, { exits }, { last }, { last = it }, installedAt, lastRun)
 
     private fun reports() = store.pending().map { JSONObject(it["json"]!!) }.sortedBy { it.getLong("at_ms") }
 
@@ -43,22 +45,22 @@ class AnrReaderTest {
     @Test
     fun eachAnrIsReadOnce() {
         exits = listOf(
-            AnrExit(200, "Input dispatching timed out") { trace.byteInputStream() },
-            AnrExit(100, null) { null },
+            AnrExit(4242, 200, "Input dispatching timed out") { trace.byteInputStream() },
+            AnrExit(4100, 100, null) { null },
         )
 
         assertEquals(2, reader().read())
         assertEquals(200L, last)
         assertEquals(0, reader().read())
 
-        exits = exits + AnrExit(300, "Broadcast of Intent") { null }
+        exits = exits + AnrExit(4300, 300, "Broadcast of Intent") { null }
         assertEquals(1, reader().read())
         assertEquals(listOf(100L, 200L, 300L), reports().map { it.getLong("at_ms") })
     }
 
     @Test
-    fun aReportHasTheTraceTheMainThreadFramesAndTheMetadataOfTheRead() {
-        exits = listOf(AnrExit(200, "Input dispatching timed out") { trace.byteInputStream() })
+    fun aReportHasTheTraceTheMainThreadFramesAndTheMetadataOfTheRunThatHung() {
+        exits = listOf(AnrExit(4242, 200, "Input dispatching timed out") { trace.byteInputStream() })
 
         reader().read()
 
@@ -71,7 +73,7 @@ class AnrReaderTest {
         assertEquals(trace, report.getString("stack_trace"))
         assertEquals(0, report.getJSONArray("images").length())
         assertEquals("8f1c", report.getJSONObject("metadata").getString("install_id"))
-        assertEquals(true, report.getBoolean("metadata_at_read"))
+        assertTrue(!report.has("metadata_at_read"))
         val frames = report.getJSONArray("frames")
         assertEquals(3, frames.length())
         assertEquals("java.lang.Thread.sleep", frames.getJSONObject(0).getString("symbol"))
@@ -86,7 +88,7 @@ class AnrReaderTest {
     @Test
     fun aLongTraceIsCut() {
         val long = trace + "\n" + "x".repeat(300 * 1024)
-        exits = listOf(AnrExit(1, null) { long.byteInputStream() })
+        exits = listOf(AnrExit(4242, 11, null) { long.byteInputStream() })
 
         reader().read()
 
@@ -95,9 +97,9 @@ class AnrReaderTest {
 
     @Test
     fun aTraceThatCannotBeReadStillGivesAReport() {
-        exits = listOf(AnrExit(1, "hung") { throw IOException("gone") })
+        exits = listOf(AnrExit(4242, 11, "hung") { throw IOException("gone") })
 
-        assertEquals(1, reader(metadata = null).read())
+        assertEquals(1, reader(lastRun = null).read())
 
         val report = reports().single()
         assertEquals("", report.getString("stack_trace"))
@@ -107,7 +109,7 @@ class AnrReaderTest {
 
     @Test
     fun aFailingSystemServiceReadsNothingAndDoesNotThrow() {
-        val failing = AnrReader(store, { throw SecurityException("no") }, { last }, { last = it }, { null })
+        val failing = AnrReader(store, { throw SecurityException("no") }, { last }, { last = it }, 0, null)
 
         assertEquals(0, failing.read())
         assertEquals(0L, last)
@@ -115,11 +117,48 @@ class AnrReaderTest {
 
     @Test
     fun aReportThatCannotBeWrittenIsReadAgainNextTime() {
-        exits = listOf(AnrExit(100, null) { null }, AnrExit(200, null) { null })
-        val broken = AnrReader(ReportStore(temp.newFile()), { exits }, { last }, { last = it }, { null })
+        exits = listOf(AnrExit(4100, 100, null) { null }, AnrExit(4200, 200, null) { null })
+        val broken = AnrReader(ReportStore(temp.newFile()), { exits }, { last }, { last = it }, 0, null)
 
         assertEquals(0, broken.read())
         assertEquals(0L, last)
         assertEquals(2, reader().read())
+    }
+
+    @Test
+    fun onlyTheRunThatHungGivesItsMetadata() {
+        exits = listOf(AnrExit(4100, 100, null) { null }, AnrExit(4242, 200, null) { null })
+
+        reader().read()
+
+        val (older, newer) = reports()
+        assertEquals(0, older.getJSONObject("metadata").length())
+        assertEquals("8f1c", newer.getJSONObject("metadata").getString("install_id"))
+    }
+
+    @Test
+    fun anAnrReadAgainKeepsItsId() {
+        exits = listOf(AnrExit(4242, 200, null) { null })
+        reader().read()
+        val first = store.pending().single()["id"]
+
+        // The process died between writing the report and saving the timestamp.
+        last = 0
+        reader().read()
+
+        assertEquals(listOf(first), store.pending().map { it["id"] })
+        // Another install (or another pid) with an ANR at the same millisecond is another crash.
+        last = 0
+        reader(installedAt = 11).read()
+        assertEquals(2, store.pending().size)
+    }
+
+    @Test
+    fun exitsFromBeforeTheLastUpdateAreSkipped() {
+        exits = listOf(AnrExit(4100, 100, null) { null }, AnrExit(4242, 200, null) { null })
+
+        assertEquals(1, reader(installedAt = 150).read())
+
+        assertEquals(listOf(200L), reports().map { it.getLong("at_ms") })
     }
 }
