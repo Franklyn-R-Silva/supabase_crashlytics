@@ -1,7 +1,8 @@
-import 'dart:convert';
 import 'dart:js_interop';
 
 import 'package:http/http.dart' as http;
+
+import 'version_json.dart';
 
 @JS('document.baseURI')
 external String get _baseUri;
@@ -20,10 +21,5 @@ Future<(String, String, String)> readAppInfo() async {
   if (response.statusCode != 200) {
     throw http.ClientException('HTTP ${response.statusCode}', url);
   }
-  final json = jsonDecode(response.body) as Map<String, Object?>;
-  return (
-    json['version']! as String,
-    json['build_number']! as String,
-    json['package_name']! as String,
-  );
+  return parseVersionJson(response.body);
 }
