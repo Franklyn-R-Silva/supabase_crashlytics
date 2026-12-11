@@ -5,7 +5,7 @@
 Install with `flutter pub add supabase_crashlytics` and import `package:supabase_crashlytics/supabase_crashlytics.dart`. Key facts:
 
 - Call `SupabaseCrashlytics.markAppStart()` first in `main()`, then `await SupabaseCrashlytics.initialize(client, options: CrashlyticsOptions(...))` with the app's `SupabaseClient` (`Supabase.instance.client` with supabase_flutter).
-- Items are persisted in shared_preferences before any network call and sent at most 500 items and 900 KiB per call: 30 seconds after the first unsent item, at 50 unsent items, when the app goes to the background, after a fatal crash and at launch. Failures back off from 5 seconds to 10 minutes.
+- Items are persisted in shared_preferences before any network call and sent at most 500 items and 900 KiB per call: 30 seconds after the first unsent item, at 50 unsent items, when the app goes to the background, after a fatal crash and at launch. Failures back off from 5 seconds to 10 minutes; a call that takes over 10 seconds is sent again at once in two halves.
 - Crashes, analytics and performance each have a consent switch, kept across launches. With crash collection off, crashes are kept on the device and not sent.
 
 ## Docs
@@ -25,6 +25,7 @@ Install with `flutter pub add supabase_crashlytics` and import `package:supabase
 - [Limits](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/limits.md): Every limit, where it is enforced and what happens past it
 - [Coming from Firebase](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/migrating-from-firebase.md): FlutterFire API mapping, what is not supported, switching
 - [Contract](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/docs/contract.md): The ingest batch and items, the database, the storage on the device, the method channel, the native report files, the fingerprint
+- [Example app](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/example/README.md): Running the example app, triggering each crash kind, the end-to-end tests
 
 ## Package
 

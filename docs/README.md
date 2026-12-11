@@ -19,6 +19,7 @@ call, table, limit and number, and what can go wrong.
 | [Limits](limits.md) | Every limit, where it is enforced, and what happens past it |
 | [Coming from Firebase](migrating-from-firebase.md) | The API side by side, what is not supported, switching one release at a time |
 | [Contract](contract.md) | How the client, the native handlers, the database and the dashboard talk to each other |
+| [Example app](../example/README.md) | An app with a button for every kind of crash, and how to run it and the end-to-end tests |
 
 Something missing or wrong? [Open an issue](https://github.com/Franklyn-R-Silva/supabase_crashlytics/issues)
 — a page that says the wrong thing is a bug like any other.

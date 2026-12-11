@@ -1,4 +1,4 @@
-# supabase_crashlytics
+<h1 align="center"><img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/screenshots/banner.png" alt="supabase_crashlytics: crash reporting, analytics and performance monitoring for Flutter on Supabase" width="860"></h1>
 
 <p>
   <a href="https://pub.dev/packages/supabase_crashlytics"><img src="https://img.shields.io/pub/v/supabase_crashlytics" alt="pub version"></a>
@@ -32,6 +32,8 @@ keeps most call names.
   <a href="https://franklyn-r-silva.github.io/supabase_crashlytics/">Dashboard</a> ·
   <a href="https://github.com/Franklyn-R-Silva/supabase_crashlytics/blob/main/CHANGELOG.md">Changelog</a>
 </p>
+
+<p align="center"><img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/screenshots/tour.gif" alt="The dashboard: the overview, the list of issues, and an issue down to its stack trace" width="800"></p>
 
 ## Quick start
 
@@ -90,10 +92,13 @@ await trace.stop();
 
 Open the [dashboard](https://franklyn-r-silva.github.io/supabase_crashlytics/),
 enter your project URL and anon key, and sign in as the admin. The
-[example app](https://github.com/Franklyn-R-Silva/supabase_crashlytics/tree/main/example)
-has a button for every kind of crash.
+[example app](https://github.com/Franklyn-R-Silva/supabase_crashlytics/blob/main/example/README.md)
+has a button for every kind of crash; its README says how to run it and the
+end-to-end tests.
 
 ## Features
+
+### Crash reporting
 
 - **Dart and Flutter errors** — `FlutterError.onError`, `PlatformDispatcher`,
   the isolate and your own zone, with `recordError` for caught ones.
@@ -105,16 +110,38 @@ has a button for every kind of crash.
   open, closed, regressed and muted, logs, custom keys and the user.
 - **Symbolication** — `dart run supabase_crashlytics:symbolize` reads your
   debug files on your machine or in CI: obfuscated Dart, R8, NDK and dSYMs.
-- **Analytics** — events, screen views, user properties, sessions and the
-  automatic `first_open`, `session_start` and `app_update`.
-- **Performance** — custom traces, HTTP traces through `CrashlyticsHttpClient`,
-  slow and frozen frames per screen, and app start.
+
+<p align="center"><img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/screenshots/issue.png" alt="An issue in the dashboard: app versions, devices and OS versions, and a crash with its symbolicated stack trace, keys and logs" width="860"></p>
+
+### Analytics
+
+- **Events and screen views** — `logEvent`, a navigator observer for
+  `screen_view`, user properties, default parameters and the user id.
+- **Sessions** — the automatic `first_open`, `session_start` and
+  `app_update`, and crash-free users and sessions from them.
+
+### Performance
+
+- **Traces** — custom traces with attributes and metrics, HTTP traces through
+  `CrashlyticsHttpClient`, slow and frozen frames per screen, and app start.
+
+<p align="center"><img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/screenshots/performance.png" alt="A slow HTTP trace in the dashboard: p50, p90 and p95 per day and per app version" width="860"></p>
+
+### Dashboard
+
+- **A web app** — hosted on GitHub Pages or by you; it reads only through
+  functions that answer the admins you name.
+
+<p align="center"><img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/screenshots/overview.png" alt="The dashboard overview: crash-free users and sessions, active users and crash-free rate per day" width="860"></p>
+
+### Your data
+
 - **Offline first** — everything is queued on the device and sent in batches,
   with backoff; nothing is lost when the app is killed or offline.
 - **Consent** — one switch per kind, kept on the device; crashes held back
   until the user agrees.
-- **Your data** — tables in your Postgres, retention you set, a SQL statement
-  to delete a user's data, views for Studio.
+- **Your Postgres** — tables in your project, retention you set, a SQL
+  statement to delete a user's data, views for Studio.
 - **Locked down** — row level security on with no policies; the app key can
   call `crashlytics_ingest` and nothing else, and the dashboard shows data
   only to the admins you name.
