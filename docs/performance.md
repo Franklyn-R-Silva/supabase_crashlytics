@@ -11,7 +11,7 @@ Four kinds of traces are recorded, each with a duration in milliseconds:
 | `custom` | The name you give | By your code, with `newTrace`. |
 | `http` | `GET api.example.com/items/*` | For each request through `CrashlyticsHttpClient`, or with `newHttpMetric`. |
 | `screen` | The route name | For each visit to a named route, with `SupabaseCrashlyticsObserver` in your navigator. |
-| `app_start` | `cold_start` | Once per cold start, from `SupabaseCrashlytics.markAppStart()` before `runApp`. |
+| `app_start` | `cold_start` | At most once per cold start, from `SupabaseCrashlytics.markAppStart()` to the first frame; none when the launch went to the background before that frame, when the frame was drawn before `initialize`, or when the session is not sampled ([app start](#app-start)). |
 
 ## Custom traces
 
@@ -190,12 +190,23 @@ and neither is time spent under a dialog: only page routes are screens
 
 ## App start
 
-One `app_start` trace named `cold_start` per cold start: from
+At most one `app_start` trace named `cold_start` per cold start: from
 `SupabaseCrashlytics.markAppStart()` to the first frame drawn on screen.
 Without `markAppStart()`, it starts at `initialize`, and the work before
-that is missing. Only the first call of `markAppStart()` counts. If the first
-frame was drawn before `initialize` (`runApp` called first), there is no app
-start trace: initialize before `runApp`.
+that is missing. Only the first call of `markAppStart()` counts.
+
+So the count of `cold_start` traces is lower than the count of launches.
+There is none:
+
+- when the app was hidden or paused before its first frame: a launch in the
+  background (a push notification, a background fetch), or the user leaving
+  during the splash screen. That time is no cold start;
+- when the first frame was drawn before `initialize` (`runApp` called
+  first): initialize before `runApp`;
+- in a session that is not [sampled](#sampling), or with performance
+  collection [off](#consent).
+
+In a debug build the first two print why.
 
 ```dart
 Future<void> main() async {
