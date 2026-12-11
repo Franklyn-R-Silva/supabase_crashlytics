@@ -83,7 +83,11 @@ void main() {
 
     test('runs flutter symbolize on the .symbols file of its build ID and '
         'groups the crash as an unobfuscated build would', () async {
-      final outcome = await symbolizer(debugInfo: debugInfo).symbolize(crash);
+      // `shop`: the name in the app's pubspec.yaml.
+      final outcome = await symbolizer(
+        debugInfo: debugInfo,
+        inAppPackages: {'shop'},
+      ).symbolize(crash);
 
       final call = run.calls.single;
       expect(call.first, endsWith('/bin/flutter'));
@@ -129,7 +133,7 @@ void main() {
       expect(outcome.exceptionType, null);
     });
 
-    test('marks the --in-app-package packages, not the root one', () async {
+    test('marks only the packages it is given', () async {
       final outcome =
           await symbolizer(
                 debugInfo: debugInfo,

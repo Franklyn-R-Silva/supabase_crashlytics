@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../crash/crash_item.dart';
 import '../crash/fingerprint.dart';
 import '../crash/stack_trace_parser.dart';
 import 'build_id.dart';
@@ -66,8 +67,6 @@ final class Failed extends Outcome {
 // symbolicated trace, in bytes as the database counts them.
 const _maxFrames = 256;
 const _maxTrace = 128 * 1024;
-const _maxTitle = 200;
-const _maxExceptionType = 1024;
 
 // `e_machine` of arm64 ELF files.
 const _aarch64 = 183;
@@ -361,7 +360,7 @@ class Symbolizer {
     ];
     final readable = exceptionType == null
         ? null
-        : cutCharacters(exceptionType, _maxExceptionType);
+        : cutCharacters(exceptionType, CrashLimits.exceptionTypeLength);
     final appPackage = crash['app_package'] as String?;
     final fingerprint = computeFingerprint(
       kind: crash['kind']! as String,
@@ -382,7 +381,7 @@ class Symbolizer {
           frame.toJson(),
       ],
       fingerprint: fingerprint.hash,
-      title: cutCharacters(fingerprint.title, _maxTitle),
+      title: fingerprint.title,
       subtitle: fingerprint.subtitle,
       exceptionType: readable,
     );

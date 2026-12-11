@@ -306,14 +306,28 @@ void main() {
     }
 
     test('is the name in the pubspec.yaml next to it', () async {
-      // Without one, the first package of the trace, as the client does.
-      expect(await topInApp(), isTrue);
+      // Without one, no Dart package is the app's.
+      expect(await topInApp(), isFalse);
       File(
         '${root.path}/pubspec.yaml',
       ).writeAsStringSync('name: shop_app # the app\nversion: 1.4.0+37\n');
       expect(await topInApp(), isFalse);
       File('${root.path}/pubspec.yaml').writeAsStringSync('name: "shop"\n');
       expect(await topInApp(), isTrue);
+    });
+
+    test('adds to each --in-app-package', () async {
+      File('${root.path}/pubspec.yaml').writeAsStringSync('name: shop_app\n');
+      store.writes.clear();
+      await command([
+        '--url',
+        url,
+        '--debug-info',
+        debugInfo.path,
+        '--in-app-package',
+        'shop',
+      ]);
+      expect((store.writes.single['frames']! as List).first['in_app'], isTrue);
     });
   });
 
