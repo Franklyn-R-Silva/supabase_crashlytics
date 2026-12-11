@@ -2,7 +2,7 @@ group = "dev.devfrs.supabase_crashlytics"
 version = "1.0-SNAPSHOT"
 
 buildscript {
-    val kotlinVersion = "2.2.0"
+    val kotlinVersion = "2.5.0"
     repositories {
         google()
         mavenCentral()
