@@ -373,8 +373,9 @@ class CrashlyticsCore {
   ];
 
   /// Removes the queued items [test] is true for, stores the queue, and
-  /// returns how many were removed. An item already being sent may still
-  /// arrive.
+  /// returns how many were removed. An item in a call already on the wire
+  /// may still arrive; the calls a running flush has not started leave it
+  /// out.
   Future<int> removeQueued(
     bool Function(Map<String, Object?> item) test,
   ) async {
@@ -604,8 +605,17 @@ class CrashlyticsCore {
     } while (_flushAgain && !_disposed);
   }
 
-  /// Sends one call; false when the flush must stop and wait.
-  Future<bool> _send(List<QueuedItem> entries) async {
+  /// Sends one call of the [planned] entries still queued and sendable;
+  /// false when the flush must stop and wait.
+  Future<bool> _send(List<QueuedItem> planned) async {
+    // The app may have dropped or held items (consent off, a reset) since
+    // the flush planned its calls.
+    final queued = _queue.entries.toSet();
+    final entries = [
+      for (final entry in planned)
+        if (queued.contains(entry) && _isSendable(entry)) entry,
+    ];
+    if (entries.isEmpty) return true;
     final Object? answer;
     try {
       answer = await _ingest(
