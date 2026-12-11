@@ -44,8 +44,10 @@ void main() {
     await backend.flush();
 
     expect(backend.batches.single['install_id'], core.installId);
-    expect(backend.items, hasLength(2));
-    expect(backend.itemsOfType('event').single['name'], 'purchase');
+    expect(
+      [for (final event in backend.itemsOfType('event')) event['name']],
+      ['first_open', 'session_start', 'purchase'],
+    );
     expect(backend.itemsOfType('crash').single['fatal'], isTrue);
     expect(core.queuedItems, isEmpty);
   });

@@ -33,7 +33,10 @@ import 'src/core/core.dart';
 ///   await checkout(cart);
 ///   await backend.flush();
 ///
-///   expect(backend.itemsOfType('event').single['name'], 'purchase');
+///   expect(
+///     backend.itemsOfType('event').where((e) => e['name'] == 'purchase'),
+///     hasLength(1),
+///   );
 /// });
 /// ```
 ///
