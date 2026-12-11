@@ -1559,7 +1559,8 @@ $$;
 -- (custom, http, screen, app_start) or all, the most frequent first: count and
 -- percentiles of duration_ms; errors (http only: no response, 4xx or 5xx);
 -- the sums of the screen metrics frames_total, frames_slow and frames_frozen
--- (null for traces without them).
+-- (null for traces without them), as numeric: a double sum of values near
+-- 1e308, which ingest lets in, would overflow (22003).
 -- {"total": 4, "traces": [{"kind": "http", "name": "GET api.example.com/items/*", "count": 5,
 --   "p50": 300, "p90": 460, "p95": 480, "errors": 2, "frames_total": null, "frames_slow": null, "frames_frozen": null}, ...]}
 create or replace function public.crashlytics_dash_performance(p_from timestamptz, p_to timestamptz,
@@ -1589,9 +1590,9 @@ begin
              percentile_cont(array[0.5, 0.9, 0.95]) within group (order by t.duration_ms) as p,
              case when t.kind = 'http' then count(*) filter (where t.attributes ->> 'status' ~ '^(0|[45][0-9][0-9])$') end
                as errors,
-             sum((t.metrics ->> 'frames_total')::double precision) as frames_total,
-             sum((t.metrics ->> 'frames_slow')::double precision) as frames_slow,
-             sum((t.metrics ->> 'frames_frozen')::double precision) as frames_frozen,
+             sum((t.metrics ->> 'frames_total')::numeric) as frames_total,
+             sum((t.metrics ->> 'frames_slow')::numeric) as frames_slow,
+             sum((t.metrics ->> 'frames_frozen')::numeric) as frames_frozen,
              row_number() over (order by count(*) desc, t.kind, t.name) as n
         from public.crashlytics_traces t
        where t.occurred_at >= p_from and t.occurred_at < p_to
@@ -1615,7 +1616,7 @@ $$;
 -- One trace in the range: count and percentiles of duration_ms, overall, per
 -- day and for its 10 most frequent app versions; its 16 most frequent
 -- attributes with their 10 most frequent values; its 32 most frequent
--- metrics, each with count, sum and percentiles.
+-- metrics, each with count, sum (numeric, as above) and percentiles.
 -- {"kind": "http", "name": "…", "count": 5, "p50": 300, "p90": 460, "p95": 480,
 --  "daily": [{"day": "2026-03-01", "count": 2, "p50": 200, "p90": 280, "p95": 290}, ...],
 --  "versions": [{"value": "1.4.0", "count": 4, "p50": …, "p90": …, "p95": …}, ...],
@@ -1675,7 +1676,7 @@ begin
                                        from attribute_keys k where k.n <= 16), '[]'),
              'metrics', coalesce((select jsonb_agg(jsonb_build_object('key', m.key, 'count', m.count, 'sum', m.sum)
                                                      || public.crashlytics_percentiles(m.p) order by m.n)
-                                    from (select m.key, count(*) as count, sum(m.value::double precision) as sum,
+                                    from (select m.key, count(*) as count, sum(m.value::numeric) as sum,
                                                  percentile_cont(array[0.5, 0.9, 0.95])
                                                    within group (order by m.value::double precision) as p,
                                                  row_number() over (order by count(*) desc, m.key) as n

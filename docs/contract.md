@@ -507,4 +507,5 @@ crash-free numbers do.
 The Events and Performance functions (`crashlytics_dash_events`, `_event`,
 `_performance`, `_trace`) read every event or trace of the range through an
 index, so their cost grows with the traffic in the range. Daily rollup tables
-are future work.
+are future work. Sums of metrics are numeric, so values near 1e308, which
+ingest accepts, add up without overflowing; percentiles are doubles.

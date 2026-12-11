@@ -861,4 +861,31 @@ begin
 end
 $$;
 
+\echo '== metric sums are numeric: two metrics of 1e308 add up without overflowing'
+do $$
+declare
+  v_from timestamptz := '2026-07-01T00:00:00Z';
+  v jsonb;
+begin
+  perform test.dash_ingest('H', 'android', '1.4.0', 'Pixel 6', '13 (API 33)', jsonb_build_array(
+    test.dash_trace('2026-07-01T10:00:00Z', 'screen', '/big', 10,
+                    '{"frames_total": 1e308, "frames_slow": 1e308, "frames_frozen": 1e308, "bytes": 1e308}'),
+    test.dash_trace('2026-07-01T11:00:00Z', 'screen', '/big', 20,
+                    '{"frames_total": 1e308, "frames_slow": 1e308, "frames_frozen": 1e308, "bytes": 1e308}')));
+  perform test.as_admin();
+  v := public.crashlytics_dash_performance(v_from, v_from + interval '1 day') -> 'traces' -> 0;
+  perform test.expect(jsonb_build_array(v -> 'frames_total', v -> 'frames_slow', v -> 'frames_frozen'),
+                      jsonb_build_array(2e308, 2e308, 2e308), 'the sums of the screen metrics');
+  v := public.crashlytics_dash_trace('screen', '/big', v_from, v_from + interval '1 day') -> 'metrics';
+  perform test.expect((select jsonb_agg(jsonb_build_array(m ->> 'key', m -> 'sum', m -> 'p50') order by m ->> 'key')
+                         from jsonb_array_elements(v) m),
+                      jsonb_build_array(jsonb_build_array('bytes', 2e308, 1e308),
+                                        jsonb_build_array('frames_frozen', 2e308, 1e308),
+                                        jsonb_build_array('frames_slow', 2e308, 1e308),
+                                        jsonb_build_array('frames_total', 2e308, 1e308)),
+                      'the sums and medians of the metrics');
+  perform test.act_as('postgres');
+end
+$$;
+
 \echo 'All dashboard SQL tests passed.'
