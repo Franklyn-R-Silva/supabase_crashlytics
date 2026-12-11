@@ -26,14 +26,14 @@ Lengths are in characters (Unicode code points), except where it says bytes
 
 | Limit | Value | Where | Past it |
 |---|---|---|---|
-| Batch size | 2 MiB (2097152 bytes of the batch's jsonb text, `octet_length(p_batch::text)`) | Server | Refused: `batch larger than 2 MiB` |
-| What the client sends per call | At most 500 items and 900 KiB of compact JSON | Client | It splits the queue into several calls. jsonb's text adds a space after every `:` and `,`, so 900 KiB stays under 2 MiB there |
+| Batch size | 2 MiB (2097152 bytes of the batch's jsonb as Postgres stores it, decompressed: `pg_column_size(p_batch \|\| '{}')`; never its text) | Server | Refused: `batch larger than 2 MiB` |
+| What the client sends per call | At most 500 items and 900 KiB of compact JSON | Client | It splits the queue into several calls. Stored as jsonb, a batch is at most about 1.9 times its compact JSON, so 900 KiB stays under 2 MiB there |
 | Items per call | 1 to 500 | Server | Refused: `no items`, `more than 500 items` |
 | Batch shape | An object with `"v": 1` and a UUID `install_id` | Server | Refused: `batch is not an object`, `unknown v`, `no valid install_id` |
 | `app` | An object; `version`, `build`, `package` each a string of at most 256 characters or `null` | Server; the client cuts them to 256 | Refused: `invalid app` |
 | `device` | An object; `platform` one of `android`, `ios`, `web`, `macos`, `windows`, `linux`; `os_version`, `model`, `manufacturer`, `locale` each a string of at most 256 characters or `null` | Server; the client cuts them to 256 | Refused: `invalid device` |
 | Calls per install | `max_calls_per_minute` (default 60) a minute | Server | Waits: nothing stored, `retry_after_s` says how long (the client waits at least 1 second) |
-| Request time | 10 seconds | Client | Waits: retried with backoff from 5 seconds, doubling up to 10 minutes, ±20% jitter |
+| Request time | 10 seconds, upload included | Client | Waits: the same items are sent again at once in two halves, halved again on another timeout; only one item that still times out alone is kept and backs off from 5 seconds, doubling up to 10 minutes, ±20% jitter |
 | Statement timeout | The database's (`57014`) | Server | The client sends the same items again in two halves, and halves again; one item that still times out alone is dropped |
 
 A refused batch is checked before the rate limit, so it does not count toward
