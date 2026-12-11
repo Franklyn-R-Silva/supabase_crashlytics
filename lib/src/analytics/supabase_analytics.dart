@@ -89,8 +89,10 @@ class SupabaseAnalytics {
 
   /// Adds [defaultParameters] to the parameters of every event from now on,
   /// automatic ones included, for this run: a key with a null value is
-  /// removed, and a null map removes them all. An event's own parameters
-  /// win over these, and the two together must fit the limit of 25.
+  /// removed, and a null map removes them all. At most 23, so that the
+  /// automatic events, which add up to 2 parameters of their own, always
+  /// fit. An event's own parameters win over these, and the two together
+  /// must fit the limit of 25.
   Future<void> setDefaultEventParameters(
     Map<String, Object?>? defaultParameters,
   ) async => _module.setDefaultEventParameters(defaultParameters);

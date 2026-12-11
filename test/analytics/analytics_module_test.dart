@@ -206,17 +206,64 @@ void main() {
       });
     });
 
-    test('that the default parameters make invalid are dropped', () {
+    test('fit with 23 default parameters, the most there can be', () {
       fakeAsync((async) {
-        final (core, module) = start(async);
-        module.setDefaultEventParameters({
-          for (var n = 0; n < 24; n++) 'd$n': n,
+        SharedPreferences.setMockInitialValues({
+          'supabase_crashlytics.first_open_done': true,
+          'supabase_crashlytics.last_app_version': '1.3.0',
         });
+        final defaults = {for (var n = 0; n < 23; n++) 'd$n': n};
+        final (core, module) = start(async);
+        module.setDefaultEventParameters(defaults);
 
+        expect(
+          () => module.setDefaultEventParameters({'d23': 23}),
+          throwsA(isA<AnalyticsArgumentError>()),
+        );
         settle(async, module.observedScreenView('/cart', 'Route'));
+        expect(lastEvent(core)['name'], 'screen_view');
+        expect(lastEvent(core)['params'], hasLength(25));
+        finish(async, core);
 
-        expect(lastEvent(core)['name'], 'session_start');
-        expect(printed.single, contains('dropped screen_view'));
+        // Consent given after the defaults were set, on a new version:
+        // app_update and session_start carry them too.
+        final (next, again) = start(
+          async,
+          version: '1.5.0',
+          options: const CrashlyticsOptions(analyticsCollectionEnabled: false),
+        );
+        again.setDefaultEventParameters(defaults);
+        settle(async, next.setEnabled(CollectionKind.analytics, true));
+        async.flushMicrotasks();
+        expect(
+          [
+            for (final item in items(next))
+              if (item['type'] == 'event')
+                '${item['name']} ${(item['params']! as Map).length}',
+          ],
+          ['app_update 24', 'session_start 23'],
+        );
+        expect(printed, isEmpty);
+        finish(async, next);
+      });
+    });
+
+    test('an app_update that is dropped leaves the stored version', () {
+      fakeAsync((async) {
+        final long = '1.${'0' * 99}';
+        SharedPreferences.setMockInitialValues({
+          'supabase_crashlytics.first_open_done': true,
+          'supabase_crashlytics.last_app_version': long,
+        });
+        final (core, _) = start(async, version: '2.0.0');
+
+        expect(events(core), ['session_start']);
+        expect(printed.single, contains('dropped app_update'));
+        expect(
+          core.prefs.getString('supabase_crashlytics.last_app_version'),
+          long,
+          reason: 'a later launch can still report the update',
+        );
         finish(async, core);
       });
     });

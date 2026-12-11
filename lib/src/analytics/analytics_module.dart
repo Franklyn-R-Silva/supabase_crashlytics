@@ -28,7 +28,8 @@ class AnalyticsModule extends CrashlyticsModule {
 
   late CrashlyticsCore _core;
   var _defaults = <String, Object>{};
-  String? _sessionStartFor;
+  // Decided this run, ahead of the stored flags, which follow the queue.
+  AutomaticEventsState? _decided;
 
   /// The parameters added to every event, automatic ones included.
   Map<String, Object> get defaultParameters => Map.unmodifiable(_defaults);
@@ -71,7 +72,7 @@ class AnalyticsModule extends CrashlyticsModule {
       _logAutomatic('screen_view', {
         'screen_name': screenName,
         'screen_class': screenClass,
-      }).catchError(_printError);
+      }).then<void>((_) {}, onError: _printError);
 
   /// `setUserProperty`: records the property [name] with [value], or its
   /// removal when [value] is null.
@@ -85,7 +86,7 @@ class AnalyticsModule extends CrashlyticsModule {
   /// parameters (see [updateDefaultParameters]), kept for this run.
   void setDefaultEventParameters(Map<String, Object?>? update) {
     final updated = updateDefaultParameters(_defaults, update);
-    final error = checkEventParameters(updated);
+    final error = checkDefaultEventParameters(updated);
     if (error != null) return _refuse(error);
     _defaults = updated;
   }
@@ -111,14 +112,19 @@ class AnalyticsModule extends CrashlyticsModule {
     await _core.record('event', {'name': name, 'params': params});
   }
 
-  Future<void> _logAutomatic(String name, Map<String, Object> parameters) {
+  // Whether the event was queued.
+  Future<bool> _logAutomatic(
+    String name,
+    Map<String, Object> parameters,
+  ) async {
     final params = mergeEventParameters(_defaults, parameters);
     final error = checkEvent(name, params, automatic: true);
     if (error != null) {
       _print('dropped $name: $error');
-      return Future.value();
+      return false;
     }
-    return _core.record('event', {'name': name, 'params': params});
+    return await _core.record('event', {'name': name, 'params': params}) !=
+        null;
   }
 
   void _refuse(AnalyticsArgumentError error) {
@@ -127,35 +133,52 @@ class AnalyticsModule extends CrashlyticsModule {
   }
 
   // A new session, or analytics turned on: the session item and the
-  // automatic events now due. Everything is decided and stored before the
-  // first await, so two calls in a row cannot log an event twice; record
-  // checks consent synchronously, so either every item is queued or none.
+  // automatic events now due. They are decided before the first await, so
+  // two calls in a row cannot log an event twice; record checks consent
+  // synchronously, so either every item is queued or none.
   void _sessionSeen() {
     if (!_core.isEnabled(CollectionKind.analytics)) return;
     final prefs = _core.prefs;
     final version = _core.app.version;
     final due = dueAutomaticEvents(
-      (
-        firstOpenDone:
-            prefs.getBool(CrashlyticsCore.prefsKey('first_open_done')) ?? false,
-        lastAppVersion: prefs.getString(
-          CrashlyticsCore.prefsKey('last_app_version'),
-        ),
-        sessionStartFor: _sessionStartFor,
-      ),
+      _decided ??
+          (
+            firstOpenDone:
+                prefs.getBool(CrashlyticsCore.prefsKey('first_open_done')) ??
+                false,
+            lastAppVersion: prefs.getString(
+              CrashlyticsCore.prefsKey('last_app_version'),
+            ),
+            sessionStartFor: null,
+          ),
       appVersion: version == 'unknown' ? null : version,
       sessionId: _core.session.id,
     );
-    _sessionStartFor = due.next.sessionStartFor;
-    final work = <Future<void>>[
+    _decided = due.next;
+    unawaited(
+      _logDue(due.events, due.next.lastAppVersion).catchError(_printError),
+    );
+  }
+
+  Future<void> _logDue(List<AutomaticEvent> events, String? version) async {
+    final prefs = _core.prefs;
+    final logged = [
       _recordSession(),
-      for (final event in due.events)
-        _logAutomatic(event.name, event.parameters),
+      for (final event in events)
+        _logAutomatic(event.name, event.parameters).then((queued) async {
+          // A version stored without its app_update would never report it.
+          if (queued && event.name == 'app_update') {
+            await prefs.setString(
+              CrashlyticsCore.prefsKey('last_app_version'),
+              version!,
+            );
+          }
+        }),
       prefs.setBool(CrashlyticsCore.prefsKey('first_open_done'), true),
-      if (due.next.lastAppVersion case final version?)
+      if (version != null && !events.any((event) => event.name == 'app_update'))
         prefs.setString(CrashlyticsCore.prefsKey('last_app_version'), version),
     ];
-    unawaited(Future.wait(work).then<void>((_) {}, onError: _printError));
+    await Future.wait(logged);
   }
 
   // Replaces the session's queued item, if any: the queue keeps one per id.

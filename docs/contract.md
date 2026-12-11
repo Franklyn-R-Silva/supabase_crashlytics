@@ -332,7 +332,7 @@ shared_preferences keys (prefix `supabase_crashlytics.`):
 | `queue` | JSON list of queued items |
 | `user_id` | the last identifier set |
 | `consent.crash`, `consent.analytics`, `consent.performance` | bool; absent = the option passed to `initialize` |
-| `last_app_version` | for `app_update` |
+| `last_app_version` | for `app_update`: the version that ran last, stored on the first launch and then only once its `app_update` is queued, so a dropped one is reported later |
 | `first_open_done` | bool |
 | `crashed_last_run` | bool, set when a fatal Dart crash is queued |
 
