@@ -503,8 +503,10 @@ declare
 begin
   if jsonb_typeof(p_batch) is distinct from 'object' then
     raise exception 'crashlytics: batch is not an object' using errcode = '22023';
-  elsif octet_length(p_batch::text) > 1048576 then
-    raise exception 'crashlytics: batch larger than 1 MiB' using errcode = '22023';
+  -- 2 MiB of jsonb's text, which adds a space after every ':' and ',': the
+  -- client's 900 KiB of compact JSON can grow up to about 1.5 times here.
+  elsif octet_length(p_batch::text) > 2097152 then
+    raise exception 'crashlytics: batch larger than 2 MiB' using errcode = '22023';
   elsif p_batch -> 'v' is distinct from '1' then
     raise exception 'crashlytics: unknown v' using errcode = '22023';
   elsif not public.crashlytics_is_uuid(p_batch -> 'install_id') then

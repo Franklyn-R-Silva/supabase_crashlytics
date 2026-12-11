@@ -360,11 +360,11 @@ begin
   perform test.expect_refused('"batch"', 'batch is not an object');
   perform test.expect_refused('null', 'batch is not an object');
 
-  -- 1 MiB of its text form exactly is fine; one byte more is not.
+  -- 2 MiB of its text form exactly is fine; one byte more is not.
   v_base := octet_length((v_ok || '{"padding": ""}')::text);
-  perform test.expect(public.crashlytics_ingest(v_ok || jsonb_build_object('padding', repeat('x', 1048576 - v_base))),
-                      test.answer(1, 0), '1 MiB');
-  perform test.expect_refused(v_ok || jsonb_build_object('padding', repeat('x', 1048577 - v_base)), 'batch larger than 1 MiB');
+  perform test.expect(public.crashlytics_ingest(v_ok || jsonb_build_object('padding', repeat('x', 2097152 - v_base))),
+                      test.answer(1, 0), '2 MiB');
+  perform test.expect_refused(v_ok || jsonb_build_object('padding', repeat('x', 2097153 - v_base)), 'batch larger than 2 MiB');
   truncate public.crashlytics_installs, public.crashlytics_events;
 
   perform test.expect_refused(v_ok - 'v', 'unknown v');

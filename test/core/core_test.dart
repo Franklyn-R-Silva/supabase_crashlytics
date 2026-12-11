@@ -82,6 +82,31 @@ Map<String, Object?> stored(String type, String id, [String pad = '']) => {
   if (pad.isNotEmpty) 'pad': pad,
 };
 
+/// [json] the way Postgres prints a jsonb: a space after every ':' and ','
+/// outside strings.
+String jsonbText(String json) {
+  final out = StringBuffer();
+  var inString = false;
+  var escaped = false;
+  for (final char in json.split('')) {
+    out.write(char);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char == r'\') {
+        escaped = true;
+      } else if (char == '"') {
+        inString = false;
+      }
+    } else if (char == '"') {
+      inString = true;
+    } else if (char == ':' || char == ',') {
+      out.write(' ');
+    }
+  }
+  return out.toString();
+}
+
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   late List<String> printed;
@@ -634,6 +659,31 @@ void main() {
         finish(async, core);
       });
     });
+
+    test(
+      'a full call stays under the 2 MiB of jsonb text the server allows',
+      () {
+        fakeAsync((async) {
+          final ingest = FakeIngest();
+          final core = startedCore(async, ingest);
+          // One-digit array elements: the most ':' and ',' per byte, so the
+          // most that jsonb's spaces can add.
+          for (var i = 0; i < 12; i++) {
+            record(async, core, 'crash', {'pad': List.filled(48000, 0)});
+          }
+          settle(async, core.flush());
+
+          final compact = jsonEncode(ingest.batches.first);
+          expect(ingest.batches.first['items'], hasLength(9));
+          expect(utf8.encode(compact).length, lessThanOrEqualTo(900 * 1024));
+          expect(
+            utf8.encode(jsonbText(compact)).length,
+            lessThanOrEqualTo(2 * 1024 * 1024),
+          );
+          finish(async, core);
+        });
+      },
+    );
 
     test('a record during a flush is not lost', () {
       fakeAsync((async) {

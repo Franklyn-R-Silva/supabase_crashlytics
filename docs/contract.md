@@ -166,7 +166,7 @@ most 36 characters, or `null` to remove it. At most 25 properties per install.
 
 The function validates the batch first. A batch that is not an object, has no
 valid `install_id`, an unknown `v`, no items, more than 500 items or is larger
-than 1 MiB (`octet_length(p_batch::text)`) is refused with
+than 2 MiB (`octet_length(p_batch::text)`) is refused with
 
 ```sql
 raise exception 'crashlytics: <reason>' using errcode = '22023';
@@ -174,6 +174,11 @@ raise exception 'crashlytics: <reason>' using errcode = '22023';
 
 The client treats `22023` as permanent: it drops that batch and does not
 retry it.
+
+The size is measured on jsonb's text, which puts a space after every `:` and
+`,`: the client's 900 KiB of compact JSON (section 2.4) is at most about 1.5
+times larger there (one-digit array elements), so 2 MiB never refuses a batch
+the client split correctly.
 
 Inside a valid batch each item is validated on its own. An invalid item is
 skipped and reported; the others are stored. Items are inserted with
@@ -205,7 +210,9 @@ Timestamps: `at` values more than 24 hours in the future are stored as
 ### 2.4 Client sending rules
 
 - Items are persisted before any network call (section 4).
-- A flush sends at most 500 items and 900 KiB per call (the client splits).
+- A flush sends at most 500 items and 900 KiB of compact JSON per call, the
+  batch around them included (the client splits); the database allows 2 MiB
+  of jsonb text (section 2.3). One flush runs at a time.
 - Flush triggers: 30 seconds after the first unsent item (`flushInterval`),
   50 unsent items, the app going to `paused`/`hidden`, a fatal Dart crash, and
   `initialize` when the queue is not empty.
