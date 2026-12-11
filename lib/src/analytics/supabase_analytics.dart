@@ -1,13 +1,16 @@
 import '../core/core.dart';
 import 'analytics_module.dart';
 
+export '../observer.dart';
+
 /// Analytics on Supabase: events, user properties and screen views, with
 /// the API of Firebase Analytics.
 ///
 /// Besides what the app logs, each session records a `session` item and
 /// the automatic events `first_open` (once per app install), `app_update`
 /// (with `previous_app_version`, when the app's version changed since the
-/// last launch) and `session_start`.
+/// last launch) and `session_start`; `SupabaseCrashlyticsObserver` records
+/// `screen_view`.
 ///
 /// Names and values are checked as the server checks them
 /// (docs/contract.md section 2.2): an invalid event or user property throws
@@ -44,7 +47,7 @@ class SupabaseAnalytics {
 
   /// Logs a `screen_view` event with `screen_name` [screenName] and
   /// `screen_class` [screenClass], each at most 100 characters and left out
-  /// when null.
+  /// when null. `SupabaseCrashlyticsObserver` logs these for named routes.
   Future<void> logScreenView({String? screenName, String? screenClass}) =>
       _module.logScreenView(screenName, screenClass);
 
