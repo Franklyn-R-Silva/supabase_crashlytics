@@ -15,6 +15,13 @@ topics:
   - analytics
   - performance
   - monitoring
+screenshots:
+  - description: 'supabase_crashlytics: crash reporting, analytics and performance monitoring for Flutter on Supabase.'
+    path: screenshots/banner.png
+  - description: 'The dashboard overview: crash-free users and sessions, active users and crashes per day.'
+    path: screenshots/overview.png
+  - description: 'An issue in the dashboard: where it happens, and a crash with its symbolicated stack trace, keys and logs.'
+    path: screenshots/issue.png
 
 environment:
   sdk: ^3.9.0

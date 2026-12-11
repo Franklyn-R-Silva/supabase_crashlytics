@@ -337,7 +337,14 @@ class DailyChart extends StatelessWidget {
       topTitles: const AxisTitles(),
       rightTitles: const AxisTitles(),
       leftTitles: const AxisTitles(
-        sideTitles: SideTitles(showTitles: true, reservedSize: 44),
+        // The data's own min and max (3.34K, 99.91) are labeled on top of
+        // the nearest round tick, and wrap: round ticks only.
+        sideTitles: SideTitles(
+          showTitles: true,
+          reservedSize: 44,
+          minIncluded: false,
+          maxIncluded: false,
+        ),
       ),
       bottomTitles: AxisTitles(
         sideTitles: SideTitles(

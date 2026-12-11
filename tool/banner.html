@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- Source of screenshots/banner.png (the README header, the pub.dev screenshot and the GitHub social preview), in the style of tidy_imports. Re-render with:
+  google-chrome --headless=new --hide-scrollbars --window-size=1280,640 --force-device-scale-factor=2 --default-background-color=00000000 --virtual-time-budget=8000 --screenshot=screenshots/banner.png tool/banner.html -->
+<html>
+<head>
+<meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Inter:wght@500;600&display=block" rel="stylesheet">
+<style>
+  html, body { margin: 0; width: 1280px; height: 640px; background: transparent; overflow: hidden; }
+  .card {
+    position: absolute; inset: 6px; border-radius: 28px; overflow: hidden;
+    background:
+      radial-gradient(620px 380px at 6% 0%, rgba(167,139,250,.22), transparent 70%),
+      radial-gradient(660px 400px at 96% 100%, rgba(45,212,191,.20), transparent 70%),
+      radial-gradient(rgba(148,163,184,.10) 1.2px, transparent 1.3px) 0 0 / 22px 22px,
+      #0A0F1E;
+    box-shadow: inset 0 0 0 1px rgba(148,163,184,.16);
+  }
+  .top { position: absolute; left: 0; right: 0; top: 64px; display: flex; flex-direction: column; align-items: center; }
+  .pill {
+    font: 500 18px 'JetBrains Mono', monospace; color: #CBD5E1; padding: 9px 18px; border-radius: 999px;
+    background: rgba(15,23,42,.7); box-shadow: inset 0 0 0 1px rgba(148,163,184,.22); margin-bottom: 26px;
+  }
+  .pill b { color: #2DD4BF; font-weight: 700; }
+  .word { font: 800 62px/1 'JetBrains Mono', monospace; letter-spacing: -2.5px; color: #F8FAFC; white-space: nowrap; }
+  .word .u { color: #2DD4BF; text-shadow: 0 0 20px rgba(45,212,191,.85); }
+  .word .g { background: linear-gradient(90deg, #7DD3FC 0%, #A78BFA 55%, #F0ABFC 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .tag { margin-top: 24px; font: 500 24px 'Inter', sans-serif; color: #94A3B8; white-space: nowrap; letter-spacing: .1px; }
+  .tag em { font-style: normal; color: #E2E8F0; }
+
+  .panel {
+    position: absolute; top: 352px; width: 356px; height: 212px; border-radius: 16px; box-sizing: border-box; padding: 16px 18px;
+    background: rgba(15,23,42,.72); box-shadow: inset 0 0 0 1px rgba(148,163,184,.22);
+    font: 500 13.5px/1.75 'JetBrains Mono', monospace; color: #94A3B8; white-space: nowrap;
+  }
+  .label { font: 500 13px 'JetBrains Mono', monospace; color: #64748B; letter-spacing: .2px; margin-bottom: 10px; }
+  .row { display: flex; justify-content: space-between; align-items: center; }
+  .c { color: #F8FAFC; font-weight: 700; }
+  .f { color: #CBD5E1; display: inline-block; }
+  .ok { color: #2DD4BF; }
+  .chip {
+    font: 700 10px/16px 'JetBrains Mono', monospace; color: #0A0F1E; border-radius: 5px; padding: 0 5px;
+    margin-left: 8px; vertical-align: 1px;
+  }
+  .teal { background: #2DD4BF; }
+  .sky { background: #38BDF8; }
+  .violet { background: #A78BFA; }
+  .pink { background: #F472B6; }
+  .grey { background: rgba(226,232,240,.55); }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="top">
+    <div class="pill"><b>$</b> flutter pub add supabase_crashlytics</div>
+    <div class="word">supabase<span class="u">_</span><span class="g">crashlytics</span></div>
+    <div class="tag">Crash reporting, analytics and performance monitoring for <em>Flutter</em> on <em>Supabase</em>.</div>
+  </div>
+
+  <!-- 1. crashes: Dart and native, grouped into issues -->
+  <div class="panel" style="left:56px">
+    <div class="label">// crashes, grouped into issues</div>
+    <div class="row"><span><span class="f" style="width:64px">dart</span>StateError</span><span class="chip pink">123×</span></div>
+    <div class="row"><span><span class="f" style="width:64px">jvm</span>IllegalStateExc…</span><span class="chip sky">97×</span></div>
+    <div class="row"><span><span class="f" style="width:64px">signal</span>SIGSEGV</span><span class="chip violet">52×</span></div>
+    <div class="row"><span><span class="f" style="width:64px">ios</span>NSException</span><span class="chip teal">31×</span></div>
+    <div class="ok">crash-free users 99.42%</div>
+  </div>
+
+  <!-- 2. analytics: events and user properties -->
+  <div class="panel" style="left:456px">
+    <div class="label">// analytics</div>
+    <div class="row"><span><span class="c">event</span> screen_view</span><span class="chip grey">48.2k</span></div>
+    <div class="row"><span><span class="c">event</span> add_to_cart</span><span class="chip grey">9.1k</span></div>
+    <div class="row"><span><span class="c">event</span> purchase</span><span class="chip grey">3.9k</span></div>
+    <div class="row"><span><span class="c">user</span>&nbsp; plan = pro</span><span class="chip teal">property</span></div>
+    <div class="ok">4,218 active today · 12,480 in 30 d</div>
+  </div>
+
+  <!-- 3. performance: app start, HTTP, screens, custom traces -->
+  <div class="panel" style="left:856px">
+    <div class="label">// performance, p90</div>
+    <div class="row"><span><span class="f" style="width:154px">app start</span>1.64 s</span><span class="chip teal">cold</span></div>
+    <div class="row"><span><span class="f" style="width:154px">GET /products/*</span>420 ms</span><span class="chip sky">http</span></div>
+    <div class="row"><span><span class="f" style="width:154px">POST /orders</span>1.92 s</span><span class="chip pink">slow</span></div>
+    <div class="row"><span><span class="f" style="width:154px">/checkout</span>2.3% jank</span><span class="chip violet">screen</span></div>
+    <div class="row"><span><span class="f" style="width:154px">load_catalog</span>780 ms</span><span class="chip grey">trace</span></div>
+  </div>
+</div>
+</body>
+</html>

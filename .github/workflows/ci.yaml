@@ -147,6 +147,12 @@ jobs:
           channel: stable
           cache: true
 
+      # pana turns the pubspec screenshots into WebP thumbnails with the libwebp
+      # tools (webpinfo, cwebp, gif2webp, dwebp), as pub.dev has them; without
+      # them every screenshot fails and costs 10 points.
+      - name: Install the WebP tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends webp
+
       # pub.dev scores every upload with pana, and a lost point is only seen
       # after the version is published for good. It checks what the jobs above
       # do not: dartdoc coverage of the public API, that the lower bounds of the
