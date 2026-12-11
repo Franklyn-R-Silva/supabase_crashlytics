@@ -344,16 +344,17 @@ begin
   -- Users with a session in R: A, B, C. Fatal crashes in R: k1 (A), k2 (B); C
   -- is the only crash-free one: 1/3. Sessions in R: s1..s6 (s8 starts at the
   -- end of R, which is out); crashed s1 and s5: 4/6.
-  -- dau, the day before 03-04: A (s3), B (s5) = 2. wau, from 02-25: A, B, C = 3.
-  -- mau, from 02-02 00:00: A, B, C, D (s7 02-10), F (the event at exactly
-  -- 02-02 00:00) = 5; E's event a second earlier is out.
+  -- Active users are counted by sessions only. dau, the day before 03-04:
+  -- A (s3), B (s5) = 2. wau, from 02-25: A, B, C = 3. mau, from 02-02 00:00:
+  -- A, B, C, D (s7 02-10) = 4; F, with only an event at 02-02 00:00, is not
+  -- active.
   -- Crashes in R: k1, k3, k2 (issue 1), k4..k7 (issue 2), z2 (issue 3) = 8,
   -- k1 and k2 fatal. New: issues 1 and 2 (issue 3 was first seen on 02-15).
   -- Regressed: issue 3.
   v := public.crashlytics_dash_overview(v_from, v_to);
   perform test.expect(v - 'daily', '{"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
                                      "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
-                                     "dau": 2, "wau": 3, "mau": 5, "crashes": 8, "fatal_crashes": 2,
+                                     "dau": 2, "wau": 3, "mau": 4, "crashes": 8, "fatal_crashes": 2,
                                      "new_issues": 2, "regressed_issues": 1}'::jsonb, 'overview of R');
   -- D1: active A, B; users A, B, crash-free B (A had k1 that day); sessions
   --     s1, s4, crash-free s4; crashes k1, z2.
@@ -368,12 +369,12 @@ begin
   ]'::jsonb, 'overview of R, per day');
 
   -- Android: users A, B, both with a fatal crash: 0/2; sessions s1..s5,
-  -- crash-free s2, s3, s4: 3/5. dau A, B; wau A, B; mau A, B, D, F. Crashes
+  -- crash-free s2, s3, s4: 3/5. dau A, B; wau A, B; mau A, B, D. Crashes
   -- k1, k2, k3, z2. New: issue 1 (issue 2 is iOS only). Regressed: issue 3.
   v := public.crashlytics_dash_overview(v_from, v_to, 'android');
   perform test.expect(v - 'daily', '{"crash_free_users": {"total": 2, "crash_free": 0, "rate": 0},
                                      "crash_free_sessions": {"total": 5, "crash_free": 3, "rate": 0.6},
-                                     "dau": 2, "wau": 2, "mau": 4, "crashes": 4, "fatal_crashes": 2,
+                                     "dau": 2, "wau": 2, "mau": 3, "crashes": 4, "fatal_crashes": 2,
                                      "new_issues": 1, "regressed_issues": 1}'::jsonb,
                       'overview of R on android');
   -- 1.5.0: C alone, crash-free, active on D2 only.
@@ -395,11 +396,11 @@ begin
 
   -- D2 alone: A's fatal crash was on D1, so both users are crash-free. The
   -- windows end at 03-03: dau A, C; wau from 02-24 A, B, C; mau from 02-01
-  -- A, B, C, D, F and now E (its event at 02-01 23:59:59). New: issue 2.
+  -- A, B, C, D (E and F have only events then). New: issue 2.
   v := public.crashlytics_dash_overview(v_from + interval '1 day', v_from + interval '2 days');
   perform test.expect(v, '{"crash_free_users": {"total": 2, "crash_free": 2, "rate": 1},
                            "crash_free_sessions": {"total": 2, "crash_free": 2, "rate": 1},
-                           "dau": 2, "wau": 3, "mau": 6, "crashes": 5, "fatal_crashes": 0,
+                           "dau": 2, "wau": 3, "mau": 4, "crashes": 5, "fatal_crashes": 0,
                            "new_issues": 1, "regressed_issues": 0, "daily": [
     {"day": "2026-03-02", "active_users": 2, "users": 2, "crash_free_users": 2, "sessions": 2, "crash_free_sessions": 2, "crashes": 5}
   ]}'::jsonb, 'overview of D2');
@@ -639,9 +640,9 @@ begin
   perform test.expect(public.crashlytics_dash_user_properties(v_from, v_to, 'android'), '{"users": 2, "properties": [
     {"name": "plan", "users": 2, "values": [{"value": "free", "users": 1}, {"value": "pro", "users": 1}]},
     {"name": "level", "users": 1, "values": [{"value": "3", "users": 1}]}]}'::jsonb, 'in R on android');
-  -- February: E (an event, no property), F (an event, free), D (a session, pro).
-  perform test.expect(public.crashlytics_dash_user_properties('2026-02-01T00:00:00Z', v_from), '{"users": 3, "properties": [
-    {"name": "plan", "users": 2, "values": [{"value": "free", "users": 1}, {"value": "pro", "users": 1}]}]}'::jsonb,
+  -- February: D (a session, pro); E and F have only events, so are not active.
+  perform test.expect(public.crashlytics_dash_user_properties('2026-02-01T00:00:00Z', v_from), '{"users": 1, "properties": [
+    {"name": "plan", "users": 1, "values": [{"value": "pro", "users": 1}]}]}'::jsonb,
                       'in February');
   perform test.expect(public.crashlytics_dash_user_properties(v_from, v_to, 'web'), '{"users": 0, "properties": []}'::jsonb,
                       'none');
@@ -763,14 +764,13 @@ begin
   end loop;
   perform test.act_as('postgres');
 
-  -- Installs with a session or an event: 02-01 (E's event), 02-02 (F's),
-  -- 02-10 (D), 03-01 (A, B), 03-02 android (A), 03-02 ios (C), 03-03 (A, B),
-  -- 03-04 (E).
+  -- Installs with a session that started that day: 02-10 (D), 03-01 (A, B),
+  -- 03-02 android (A), 03-02 ios (C), 03-03 (A, B), 03-04 (E).
   v_rows := (select jsonb_agg(to_jsonb(w) order by w.day, w.platform) from public.crashlytics_dau w);
   perform test.expect((select string_agg(format('%s %s %s', r ->> 'day', r ->> 'platform', r ->> 'active_users'), ', ')
                          from jsonb_array_elements(v_rows) r),
-                      '2026-02-01 android 1, 2026-02-02 android 1, 2026-02-10 android 1, 2026-03-01 android 2, '
-                      || '2026-03-02 android 1, 2026-03-02 ios 1, 2026-03-03 android 2, 2026-03-04 android 1', 'dau');
+                      '2026-02-10 android 1, 2026-03-01 android 2, 2026-03-02 android 1, 2026-03-02 ios 1, '
+                      || '2026-03-03 android 2, 2026-03-04 android 1', 'dau');
   perform test.as_admin();
   for v_row in select * from jsonb_array_elements(v_rows) loop
     v_day := (v_row ->> 'day')::date::timestamp at time zone 'UTC';

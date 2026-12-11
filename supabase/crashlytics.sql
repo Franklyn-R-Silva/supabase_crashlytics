@@ -1005,7 +1005,12 @@ $install$;
 -- the range touches. Lists take p_limit (capped at 200) and p_offset, and
 -- "total" is their length before paging. Each comment names the index its
 -- queries read through; the platform and version filters are checked on the
--- rows found.
+-- rows found. Active users are installs with a session that started then:
+-- the events table is the largest, and reading it for a 30-day MAU on every
+-- Overview load would be the slowest query here.
+-- shortcut: crashlytics_dash_events, _event, _performance and _trace read
+-- every event or trace of the range through its index; add daily rollup
+-- tables when that gets slow.
 
 -- 42501 unless the caller is in crashlytics_admins.
 create or replace function public.crashlytics_require_admin()
@@ -1081,8 +1086,8 @@ $$;
 --   crash_free_sessions: of the sessions that started in the range, those
 --     not crashed.
 --   rate: crash_free / total to six decimals, null when total is 0.
---   dau, wau, mau: installs with a session that started, or an event, in the
---     24 hours, 7 days or 30 days before p_to, whatever p_from is.
+--   dau, wau, mau: installs with a session that started in the 24 hours,
+--     7 days or 30 days before p_to, whatever p_from is.
 --   crashes, fatal_crashes: crashes in the range.
 --   new_issues: issues first seen in the range; regressed_issues: issues
 --     regressed now. Both count only issues with a crash in the range.
@@ -1122,18 +1127,12 @@ begin
          and (p_app_version is null or c.app_version = p_app_version)
     ), active as (
       -- From 30 days before p_to for mau, or from p_from when that is earlier.
-      -- crashlytics_sessions_started_at_idx, crashlytics_events_occurred_at_idx
+      -- crashlytics_sessions_started_at_idx
       select s.install_id, s.started_at as at
         from public.crashlytics_sessions s
        where s.started_at >= least(p_from, p_to - interval '30 days') and s.started_at < p_to
          and (p_platform is null or s.platform = p_platform)
          and (p_app_version is null or s.app_version = p_app_version)
-      union all
-      select e.install_id, e.occurred_at
-        from public.crashlytics_events e
-       where e.occurred_at >= least(p_from, p_to - interval '30 days') and e.occurred_at < p_to
-         and (p_platform is null or e.platform = p_platform)
-         and (p_app_version is null or e.app_version = p_app_version)
     ), users as (
       select count(*) as total, count(*) filter (where f.install_id is null) as crash_free
         from (select distinct s.install_id from sessions s) u
@@ -1505,9 +1504,9 @@ begin
 end;
 $$;
 
--- The installs active in the range (a session that started in it, or an
--- event), and their 25 most common user properties as they are now, each with
--- its 10 most common values.
+-- The installs active in the range (a session that started in it), and
+-- their 25 most common user properties as they are now, each with its 10
+-- most common values.
 -- {"users": 3, "properties": [{"name": "plan", "users": 3, "values": [{"value": "pro", "users": 2}, ...]}, ...]}
 create or replace function public.crashlytics_dash_user_properties(p_from timestamptz, p_to timestamptz,
                                                                    p_platform text default null,
@@ -1524,18 +1523,12 @@ begin
   perform public.crashlytics_check_range(p_from, p_to);
   return (
     with active as (
-      -- crashlytics_sessions_started_at_idx, crashlytics_events_occurred_at_idx
-      select s.install_id
+      -- crashlytics_sessions_started_at_idx
+      select distinct s.install_id
         from public.crashlytics_sessions s
        where s.started_at >= p_from and s.started_at < p_to
          and (p_platform is null or s.platform = p_platform)
          and (p_app_version is null or s.app_version = p_app_version)
-      union
-      select e.install_id
-        from public.crashlytics_events e
-       where e.occurred_at >= p_from and e.occurred_at < p_to
-         and (p_platform is null or e.platform = p_platform)
-         and (p_app_version is null or e.app_version = p_app_version)
     ), props as (
       -- The installs by their key.
       select p.key, p.value
@@ -1738,17 +1731,14 @@ select i.id, i.title, i.subtitle, i.kind, i.fatal, i.status, i.crash_count as cr
   from public.crashlytics_issues i
  order by crashes desc, users desc, i.last_seen_at desc, i.id desc;
 
--- Installs with a session that started that day, or an event.
+-- Installs with a session that started that day.
 create or replace view public.crashlytics_dau
 with (security_invoker = true)
 as
-select a.day, a.platform, a.app_version, count(distinct a.install_id) as active_users
-  from (select (s.started_at at time zone 'UTC')::date as day, s.platform, s.app_version, s.install_id
-          from public.crashlytics_sessions s
-        union all
-        select (e.occurred_at at time zone 'UTC')::date, e.platform, e.app_version, e.install_id
-          from public.crashlytics_events e) a
- group by a.day, a.platform, a.app_version;
+select (s.started_at at time zone 'UTC')::date as day, s.platform, s.app_version,
+       count(distinct s.install_id) as active_users
+  from public.crashlytics_sessions s
+ group by 1, 2, 3;
 
 create or replace view public.crashlytics_event_counts_daily
 with (security_invoker = true)

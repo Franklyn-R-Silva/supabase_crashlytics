@@ -496,3 +496,15 @@ anon key (kept in the browser), signs in with Supabase Auth, and reads only
 through `crashlytics_dash_*` functions, so a signed-in user who is not in
 `crashlytics_admins` sees nothing. It is deployed to GitHub Pages and works
 with any project that ran `supabase/crashlytics.sql`.
+
+Active users (DAU, WAU, MAU, the daily active users of the Overview, the users
+of the user properties and the `crashlytics_dau` view) are installs with a
+session that started in the window. Events do not count: reading the events
+table, the largest, for a 30-day MAU on every Overview would be the slowest
+query of the dashboard. Sessions follow analytics consent (section 4), as the
+crash-free numbers do.
+
+The Events and Performance functions (`crashlytics_dash_events`, `_event`,
+`_performance`, `_trace`) read every event or trace of the range through an
+index, so their cost grows with the traffic in the range. Daily rollup tables
+are future work.
