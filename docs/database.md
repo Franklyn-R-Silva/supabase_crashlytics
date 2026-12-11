@@ -90,7 +90,9 @@ A few rules hold across them:
   happened at or after its `closed_at`. It keeps its `closed_at`. A crash from
   before the issue was closed (a native report read late, a batch kept
   offline) is counted and leaves it closed: the fix may well be in. A `muted`
-  issue stays muted. A duplicate crash changes nothing.
+  issue stays muted. A duplicate crash changes nothing. The same holds when
+  `crashlytics_symbolicate` moves a crash into another issue: a crash at or
+  after that issue's `closed_at` makes a closed one `regressed`.
 
 Indexes: `crashlytics_installs (last_seen_at)`, `crashlytics_sessions
 (started_at)`, `crashlytics_events (name, occurred_at)` and `(occurred_at)`,

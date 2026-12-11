@@ -101,7 +101,7 @@ try {
 | Parameter | Default | |
 | --- | --- | --- |
 | `exception` | required | The error. Its type becomes the `exception_type`, its text the `message`. |
-| `stack` | required, may be `null` | The stack trace from the `catch`. `null` or an empty one is replaced with the current stack. |
+| `stack` | required, may be `null` | The stack trace from the `catch`. `null` or an empty one is replaced with the stack of the code that called `recordError`, without the package's own frames, so the crash groups by your code. |
 | `reason` | `null` | What the app was doing. Shown under the message. |
 | `information` | empty | More lines of context, each appended to the reason on its own line. |
 | `printDetails` | `true` in debug builds | Whether the error is printed with `debugPrint` first. |

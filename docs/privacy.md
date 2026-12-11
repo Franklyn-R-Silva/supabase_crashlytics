@@ -58,7 +58,8 @@ documentation for what the platform keeps.
 ## On the device
 
 Until it is sent, what the app recorded waits on the device: the queue in
-`shared_preferences` (at most 1000 items or 2 MiB), and native crash reports
+`shared_preferences` (key `flutter.supabase_crashlytics.queue`, at most 1000
+items or 2 MiB), and native crash reports
 as JSON files in the app's private directory, which the next launch sends and
 deletes ([Native crashes](native-crashes.md#where-reports-are-stored)). Report
 files older than 30 days are deleted unsent. On iOS the reports directory is

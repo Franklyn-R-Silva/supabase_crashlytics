@@ -229,7 +229,19 @@ package always calls the handler it found.
 The native side has a `crash` method for the example app and the end-to-end
 tests (contract, section 5): `jvm`, `signal` and `anr` on Android,
 `nsexception` and `signal` on iOS. `anr` blocks the main thread for 10
-seconds.
+seconds. It is not part of the package's Dart API; the example app calls it
+through the plugin's channel:
+
+```dart
+import 'package:flutter/services.dart';
+
+Future<void> crashNatively(String kind) => const MethodChannel(
+  'supabase_crashlytics',
+).invokeMethod<void>('crash', {'kind': kind});
+```
+
+The [example app's README](https://github.com/Franklyn-R-Silva/supabase_crashlytics/blob/main/example/README.md)
+says how to run the app and its end-to-end tests.
 
 Run the app without a debugger attached: a debugger stops on the signal or
 exception first, and the handlers never run. On iOS, start the app from the

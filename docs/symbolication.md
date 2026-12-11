@@ -6,7 +6,9 @@ no debug information. The crashes still arrive and are grouped, but their
 frames read as offsets and short names. The symbolize command turns them back
 into readable traces with the debug files of the build, then regroups each
 crash under the fingerprint its readable frames give, so it lands in the same
-issue as the same crash from a build that was never obfuscated.
+issue as the same crash from a build that was never obfuscated. A crash that
+lands in a closed issue and happened at or after it was closed makes it
+`regressed`, as a new crash would.
 
 ```sh
 SUPABASE_SERVICE_ROLE_KEY=sb_secret_... \
