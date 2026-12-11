@@ -70,7 +70,11 @@ public.crashlytics_ingest(p_batch jsonb) returns jsonb
 Every item has `type`, `id` (UUID), `session_id` (UUID or `null`), `at`
 (ISO 8601 with offset, the client's clock when it happened) and `user_id`.
 
-**`session`** – one per session, sent again whenever the session is seen:
+**`session`** – one per session, recorded when the session starts and
+again before every flush, so it rides along with sends that happen anyway
+and never makes a call of its own. `last_seen_at` is the time of that
+flush; going to the background flushes, so it ends as the time the app
+left:
 
 ```json
 { "type": "session", "id": "<session_id>", "session_id": "<session_id>",

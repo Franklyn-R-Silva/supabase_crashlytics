@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
 
 import '../core/core.dart';
 import '../core/ids.dart';
@@ -12,18 +11,16 @@ import 'event_validation.dart';
 /// Analytics: events, user properties, sessions and screen views
 /// (docs/contract.md section 2.2), behind `SupabaseAnalytics`.
 ///
-/// Each session gets a `session` item when it starts, refreshed at most once
-/// a minute while the app is in the foreground, and the automatic events of
-/// [dueAutomaticEvents]. Both also run when analytics collection is turned
-/// on, so an app that asks for consent first still gets them.
+/// Each session gets a `session` item when it starts, recorded again before
+/// every flush so that each send carries the time the session was last
+/// seen, and the automatic events of [dueAutomaticEvents]. Both also run
+/// when analytics collection is turned on, so an app that asks for consent
+/// first still gets them.
 class AnalyticsModule extends CrashlyticsModule {
   /// A module that throws an invalid event or user property as an
   /// [AnalyticsArgumentError] when [throwOnInvalid] (by default in debug
   /// builds), and otherwise drops it with a `debugPrint`.
   AnalyticsModule({this.throwOnInvalid = kDebugMode});
-
-  /// The shortest time between two `session` items of a session.
-  static const sessionRefreshInterval = Duration(minutes: 1);
 
   /// Whether an invalid event or user property throws, rather than being
   /// dropped with a `debugPrint`.
@@ -32,54 +29,26 @@ class AnalyticsModule extends CrashlyticsModule {
   late CrashlyticsCore _core;
   var _defaults = <String, Object>{};
   String? _sessionStartFor;
-  DateTime? _lastSessionItem;
-  Timer? _refresh;
-  bool _foreground = true;
-  bool _disposed = false;
 
   /// The parameters added to every event, automatic ones included.
   Map<String, Object> get defaultParameters => Map.unmodifiable(_defaults);
 
   @override
-  Future<void> attach(CrashlyticsCore core) async {
-    _core = core;
-    _foreground = switch (WidgetsBinding.instance.lifecycleState) {
-      AppLifecycleState.hidden ||
-      AppLifecycleState.paused ||
-      AppLifecycleState.detached => false,
-      _ => true,
-    };
-  }
+  Future<void> attach(CrashlyticsCore core) async => _core = core;
 
   @override
   void onSessionStart(CrashlyticsSession session) => _sessionSeen();
-
-  @override
-  void onLifecycleChange(AppLifecycleState state) {
-    switch (state) {
-      case AppLifecycleState.resumed:
-        _foreground = true;
-        _scheduleRefresh();
-      case AppLifecycleState.hidden ||
-          AppLifecycleState.paused ||
-          AppLifecycleState.detached:
-        _foreground = false;
-        _refresh?.cancel();
-      case AppLifecycleState.inactive:
-        break;
-    }
-  }
 
   @override
   void onConsentChange(CollectionKind kind, bool enabled) {
     if (kind == CollectionKind.analytics && enabled) _sessionSeen();
   }
 
+  // The session rides along with every send, which the core makes anyway
+  // (a timer, a full queue, the app leaving), instead of a call of its own.
+  // Recording here does not start another flush: this one sends it.
   @override
-  Future<void> dispose() async {
-    _disposed = true;
-    _refresh?.cancel();
-  }
+  Future<void> onFlush() => _recordSession();
 
   /// `logEvent`: records the event [name] with [parameters] over the
   /// default ones, or refuses it (see [throwOnInvalid]).
@@ -162,7 +131,7 @@ class AnalyticsModule extends CrashlyticsModule {
   // first await, so two calls in a row cannot log an event twice; record
   // checks consent synchronously, so either every item is queued or none.
   void _sessionSeen() {
-    if (_disposed || !_core.isEnabled(CollectionKind.analytics)) return;
+    if (!_core.isEnabled(CollectionKind.analytics)) return;
     final prefs = _core.prefs;
     final version = _core.app.version;
     final due = dueAutomaticEvents(
@@ -189,32 +158,13 @@ class AnalyticsModule extends CrashlyticsModule {
     unawaited(Future.wait(work).then<void>((_) {}, onError: _printError));
   }
 
+  // Replaces the session's queued item, if any: the queue keeps one per id.
   Future<void> _recordSession() {
-    final now = _core.now();
-    _lastSessionItem = now;
-    _scheduleRefresh();
     final session = _core.session;
     return _core.record('session', {
       'id': session.id,
       'at': isoTimestamp(session.startedAt),
-      'last_seen_at': isoTimestamp(now),
-    });
-  }
-
-  // Due a minute after the last session item, at once when the app comes
-  // back later than that.
-  void _scheduleRefresh() {
-    _refresh?.cancel();
-    final last = _lastSessionItem;
-    if (_disposed ||
-        !_foreground ||
-        last == null ||
-        !_core.isEnabled(CollectionKind.analytics)) {
-      return;
-    }
-    final wait = last.add(sessionRefreshInterval).difference(_core.now());
-    _refresh = Timer(wait.isNegative ? Duration.zero : wait, () {
-      unawaited(_recordSession().catchError(_printError));
+      'last_seen_at': isoTimestamp(_core.now()),
     });
   }
 

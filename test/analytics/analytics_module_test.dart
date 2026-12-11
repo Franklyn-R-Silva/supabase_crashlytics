@@ -116,7 +116,9 @@ void main() {
         final (core, _) = start(async);
         // initialize sends at once what is queued.
         expect(core.queuedItems, isEmpty);
-        final session = items(core).first;
+        final session = items(
+          core,
+        ).singleWhere((item) => item['type'] == 'session');
 
         expect(session, {
           'type': 'session',
@@ -179,13 +181,11 @@ void main() {
         expect(core.session.id, isNot(first));
         expect(events(core), ['first_open', 'session_start', 'session_start']);
         expect(events(core, core.session.id), ['session_start']);
-        expect(
-          [
-            for (final item in items(core))
-              if (item['type'] == 'session') item['id'],
-          ],
-          [first, core.session.id],
-        );
+        // The old session went out again with the background flush.
+        expect({
+          for (final item in items(core))
+            if (item['type'] == 'session') item['id'],
+        }, orderedEquals([first, core.session.id]));
         finish(async, core);
       });
     });
@@ -248,7 +248,7 @@ void main() {
       });
     });
 
-    test('turned off drops what is queued and stops the refresh', () {
+    test('turned off drops what is queued and records no session', () {
       fakeAsync((async) {
         final (core, module) = start(async);
         final sent = ingest.items.length;
@@ -279,74 +279,42 @@ void main() {
   });
 
   group('session refresh', () {
-    test('once a minute in the foreground', () {
+    test('rides along with every flush; an idle app makes no call', () {
       fakeAsync((async) {
-        final (core, _) = start(async);
+        final (core, module) = start(async);
+        expect(ingest.batches, hasLength(1), reason: 'initialize sends');
 
-        async.elapse(const Duration(seconds: 59));
-        expect(sessionsSeen(core), ['2026-12-11T12:00:00.000Z']);
-        async.elapse(const Duration(minutes: 2, seconds: 1));
+        async.elapse(const Duration(minutes: 10));
+        expect(ingest.batches, hasLength(1), reason: 'nothing to send');
 
+        settle(async, module.logEvent('purchase', null));
+        async.elapse(const Duration(seconds: 30));
+        expect(ingest.batches, hasLength(2));
         expect(sessionsSeen(core), [
           '2026-12-11T12:00:00.000Z',
-          '2026-12-11T12:01:00.000Z',
-          '2026-12-11T12:02:00.000Z',
-          '2026-12-11T12:03:00.000Z',
+          '2026-12-11T12:10:30.000Z',
         ]);
-        expect(
-          {for (final item in items(core)) item['id']},
-          hasLength(3),
-          reason: 'one session, sent four times, and two events',
-        );
+        expect(core.queuedItems, isEmpty);
+
+        // Recorded while flushing, the session started no other flush.
+        async.elapse(const Duration(minutes: 10));
+        expect(ingest.batches, hasLength(2));
         finish(async, core);
       });
     });
 
-    test('never in the background, and at once when back after a '
-        'minute', () {
+    test('going to the background sends it with the time the app left', () {
       fakeAsync((async) {
         final (core, _) = start(async);
-        async.elapse(const Duration(seconds: 10));
+        async.elapse(const Duration(minutes: 5, seconds: 10));
 
         lifecycle(toBackground);
-        async.elapse(const Duration(minutes: 5));
-        expect(sessionsSeen(core), hasLength(1));
-
-        lifecycle(toForeground);
         async.flushMicrotasks();
-        async.elapse(const Duration(seconds: 59));
-        expect(sessionsSeen(core), [
-          '2026-12-11T12:00:00.000Z',
-          '2026-12-11T12:05:10.000Z',
+
+        expect(ingest.batches, hasLength(2));
+        expect(ingest.batches.last['items'], [
+          containsPair('last_seen_at', '2026-12-11T12:05:10.000Z'),
         ]);
-        async.elapse(const Duration(seconds: 1));
-        expect(sessionsSeen(core).last, '2026-12-11T12:06:10.000Z');
-        finish(async, core);
-      });
-    });
-
-    test('short visits refresh at most once a minute', () {
-      fakeAsync((async) {
-        final (core, _) = start(async);
-
-        for (var i = 0; i < 6; i++) {
-          async.elapse(const Duration(seconds: 20));
-          lifecycle(toBackground);
-          async.elapse(const Duration(seconds: 20));
-          lifecycle(toForeground);
-          async.flushMicrotasks();
-        }
-
-        final seen = [
-          for (final at in sessionsSeen(core)) DateTime.parse(at! as String),
-        ];
-        expect(seen, hasLength(greaterThan(2)));
-        for (var i = 1; i < seen.length; i++) {
-          expect(
-            seen[i].difference(seen[i - 1]),
-            greaterThanOrEqualTo(AnalyticsModule.sessionRefreshInterval),
-          );
-        }
         finish(async, core);
       });
     });
@@ -519,14 +487,14 @@ void main() {
       fakeAsync((async) {
         final (core, module) = start(async);
         final before = core.installId;
-        // The first items are sent; a refreshed session item waits.
-        async.elapse(const Duration(minutes: 1));
         settle(async, module.logEvent('purchase', null));
         settle(async, module.setUserProperty('plan', 'pro'));
+        // What a flush records first: the session item.
+        settle(async, module.onFlush());
         final analytics = {for (final item in core.queuedItems) item['id']};
         expect(
           [for (final item in core.queuedItems) item['type']],
-          ['session', 'event', 'user_property'],
+          ['event', 'user_property', 'session'],
         );
         settle(async, core.record('crash', {'fatal': false}));
         settle(async, core.record('trace', {'name': 't'}));
