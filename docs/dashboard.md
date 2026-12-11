@@ -17,11 +17,16 @@ your data.
    ([Getting started](getting-started.md#database-setup)).
 2. Open the dashboard and enter the project URL and the anon (publishable)
    key, from Project Settings, API. They are kept in this browser only. Never
-   enter the service role key.
-3. Sign in with an email and password, or with a link sent by email. For the
-   link, add the dashboard's address to Authentication, URL Configuration,
-   Redirect URLs. The link signs in existing users only: create the user in
-   Authentication, Users first.
+   enter the service role key. Connect checks them at once: a wrong URL, or a
+   paused project, shows "Could not reach a Supabase project at that URL…",
+   and a wrong key "The project refused the key…", on the Connect page.
+3. Sign in with an email and password, or with a link sent by email, or with
+   Google or GitHub, whose buttons show when the project has them on. For the
+   link and the providers, add the dashboard's address to Authentication,
+   URL Configuration, Redirect URLs. There is no sign-up: the password and the
+   link sign in existing users only (the link is sent with
+   `shouldCreateUser: false`), so create the user in Authentication, Users
+   first. Google and GitHub create the user when the project allows sign-ups.
 4. The first time, the dashboard shows the SQL that makes you an admin. Run it
    in the SQL editor:
 
@@ -154,6 +159,10 @@ with the table.
   platform or version filter matches nothing.
 - **The magic link opens the wrong site.** The dashboard's address is not in
   the project's Redirect URLs.
-- **Signing in fails.** The URL and key are not of the same project, or the
-  key is not the anon (publishable) one. Use another project to enter them
-  again.
+- **Connect fails.** "Could not reach a Supabase project at that URL…": the
+  URL is not the Project URL (`https://<project-ref>.supabase.co`), or the
+  project is paused. "The project refused the key…": the key is not the
+  project's anon or publishable one.
+- **The email link does not arrive or fails.** The address is not a user of
+  the project: the link never creates one. Create it in Authentication,
+  Users.

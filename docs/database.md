@@ -159,9 +159,9 @@ job as its owner). Not `anon`, not `authenticated`.
 
 The dashboard shows data only to the signed-in users in
 `crashlytics_admins`; every other user gets `42501` from every
-`crashlytics_dash_*` function. An admin is a Supabase Auth user: create one in
-Authentication → Users, or sign up through the dashboard app, then add it in
-the SQL editor:
+`crashlytics_dash_*` function. An admin is a Supabase Auth user: create the user in
+Authentication → Users (or sign in once with Google or GitHub, if the project
+has them on), then add it in the SQL editor. The dashboard has no sign-up:
 
 ```sql
 insert into public.crashlytics_admins (user_id)
