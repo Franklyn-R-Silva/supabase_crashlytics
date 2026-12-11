@@ -51,6 +51,11 @@ select id from auth.users where email = 'you@example.com';
 ### In the app
 
 ```dart
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:supabase_crashlytics/supabase_crashlytics.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
 Future<void> main() async {
   SupabaseCrashlytics.markAppStart(); // first line: the app start trace
   WidgetsFlutterBinding.ensureInitialized();

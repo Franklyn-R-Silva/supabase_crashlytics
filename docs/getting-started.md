@@ -85,6 +85,7 @@ is optional: it records a trace for every request the Supabase client makes
 earlier run left on the device.
 
 ```dart
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_crashlytics/supabase_crashlytics.dart';
