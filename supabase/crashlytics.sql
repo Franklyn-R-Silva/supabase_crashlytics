@@ -419,7 +419,8 @@ as $$
       when jsonb_typeof(p_item -> 'fatal') is distinct from 'boolean' then 'crash fatal'
       when jsonb_typeof(p_item -> 'kind') is distinct from 'string'
            or p_item ->> 'kind' not in ('dart', 'flutter', 'jvm', 'nsexception', 'signal', 'anr') then 'crash kind'
-      when jsonb_typeof(p_item -> 'exception_type') is distinct from 'string' then 'crash exception_type'
+      when jsonb_typeof(p_item -> 'exception_type') is distinct from 'string'
+           or char_length(p_item ->> 'exception_type') > 1024 then 'crash exception_type'
       when coalesce(jsonb_typeof(p_item -> 'message'), 'null') not in ('string', 'null')
            or octet_length(p_item ->> 'message') > 4096 then 'crash message'
       when coalesce(jsonb_typeof(p_item -> 'reason'), 'null') not in ('string', 'null')
@@ -429,10 +430,11 @@ as $$
       when not public.crashlytics_frames_ok(p_item -> 'frames') then 'crash frames'
       when jsonb_typeof(p_item -> 'fingerprint') is distinct from 'string'
            or p_item ->> 'fingerprint' !~ '^[0-9a-f]{64}$' then 'crash fingerprint'
-      when jsonb_typeof(p_item -> 'title') is distinct from 'string' then 'crash title'
+      when jsonb_typeof(p_item -> 'title') is distinct from 'string'
+           or char_length(p_item ->> 'title') > 200 then 'crash title'
       when not public.crashlytics_str_ok(p_item -> 'subtitle', 200) then 'crash subtitle'
       when coalesce(jsonb_typeof(p_item -> 'obfuscated'), 'null') not in ('boolean', 'null') then 'crash obfuscated'
-      when coalesce(jsonb_typeof(p_item -> 'build_id'), 'null') not in ('string', 'null') then 'crash build_id'
+      when not public.crashlytics_str_ok(p_item -> 'build_id', 128) then 'crash build_id'
       when not public.crashlytics_map_ok(p_item -> 'keys', 64, '^.{0,64}$', '{string,number,boolean}', 1024) then 'crash keys'
       when coalesce(jsonb_typeof(p_item -> 'logs'), 'null') = 'null' then null
       when jsonb_typeof(p_item -> 'logs') <> 'array' then 'crash logs'
@@ -788,6 +790,8 @@ begin
     raise exception 'crashlytics: invalid fingerprint' using errcode = '22023';
   elsif p_title is null then
     raise exception 'crashlytics: no title' using errcode = '22023';
+  elsif char_length(p_title) > 200 then
+    raise exception 'crashlytics: title longer than 200 characters' using errcode = '22023';
   elsif char_length(p_subtitle) > 200 then
     raise exception 'crashlytics: subtitle longer than 200 characters' using errcode = '22023';
   end if;

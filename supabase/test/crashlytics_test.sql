@@ -670,6 +670,7 @@ begin
     (test.item('crash') - 'kind', 'crash kind'),
     (test.item('crash') - 'exception_type', 'crash exception_type'),
     (test.item('crash', '{"exception_type": 5}'), 'crash exception_type'),
+    (test.item('crash', jsonb_build_object('exception_type', repeat('E', 1025))), 'crash exception_type'),
     (test.item('crash', '{"message": 5}'), 'crash message'),
     (test.item('crash', jsonb_build_object('message', repeat('é', 2048) || 'x')), 'crash message'),
     (test.item('crash', '{"reason": ["a"]}'), 'crash reason'),
@@ -690,10 +691,13 @@ begin
     (test.item('crash', jsonb_build_object('fingerprint', repeat('g', 64))), 'crash fingerprint'),
     (test.item('crash') - 'title', 'crash title'),
     (test.item('crash', '{"title": null}'), 'crash title'),
+    (test.item('crash', '{"title": 5}'), 'crash title'),
+    (test.item('crash', jsonb_build_object('title', repeat('t', 201))), 'crash title'),
     (test.item('crash', '{"subtitle": 5}'), 'crash subtitle'),
     (test.item('crash', jsonb_build_object('subtitle', repeat('s', 201))), 'crash subtitle'),
     (test.item('crash', '{"obfuscated": "no"}'), 'crash obfuscated'),
     (test.item('crash', '{"build_id": 5}'), 'crash build_id'),
+    (test.item('crash', jsonb_build_object('build_id', repeat('b', 129))), 'crash build_id'),
     (test.item('crash', '{"keys": ["screen"]}'), 'crash keys'),
     (test.item('crash', jsonb_build_object('keys', (select jsonb_object_agg('k' || n, n) from generate_series(1, 65) n))),
      'crash keys'),
@@ -766,7 +770,8 @@ declare
     test.item('crash', jsonb_build_object(
       'message', repeat('é', 2048), 'reason', null, 'stack_trace', repeat('x', 131072),
       'frames', (select jsonb_agg(v_frame) from generate_series(1, 256)), 'fingerprint', repeat('b', 64),
-      'subtitle', repeat('s', 200), 'obfuscated', true, 'build_id', 'c0ffee',
+      'subtitle', repeat('s', 200), 'obfuscated', true, 'build_id', repeat('c', 128),
+      'title', repeat('é', 200), 'exception_type', repeat('é', 1024),
       'keys', (select jsonb_object_agg(lpad(n::text, 64, 'k'), case when n = 1 then to_jsonb(repeat('v', 1024)) else to_jsonb(n) end)
                  from generate_series(1, 64) n),
       'logs', (select jsonb_agg(jsonb_build_object('at', test.iso(now()), 'message', repeat('m', 1024)))
@@ -1376,6 +1381,11 @@ begin
                                    v_one ->> 'id', 'trace', '[]', v_new), '22023');
   perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, %L)',
                                    v_one ->> 'id', 'trace', '[]', v_new, 'title', repeat('s', 201)), '22023');
+  perform test.expect_error(format('select public.crashlytics_symbolicate(%L, %L, %L, %L, %L, null)',
+                                   v_one ->> 'id', 'trace', '[]', v_new, repeat('t', 201)), '22023');
+  perform test.expect(public.crashlytics_symbolicate((v_one ->> 'id')::uuid, 'readable trace', v_frames, v_new,
+                                                     repeat('t', 200), 'SIGSEGV: SEGV_MAPERR'),
+                      (test.issue(v_new)).id, 'a title of 200 characters');
   perform test.act_as('postgres');
   perform test.expect((select symbolicated_stack_trace from public.crashlytics_crashes where id = (v_one ->> 'id')::uuid),
                       'readable trace', 'a refused call changes nothing');

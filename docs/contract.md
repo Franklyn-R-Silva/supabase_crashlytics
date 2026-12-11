@@ -136,10 +136,13 @@ most 36 characters, or `null` to remove it. At most 25 properties per install.
   `recordError`), `flutter` (`FlutterError.onError`), `jvm`, `nsexception`,
   `signal`, `anr`.
 - `stack_trace` at most 128 KiB, `message` and `reason` at most 4 KiB each,
-  `frames` at most 256, `keys` at most 64 entries (keys at most 64
-  characters, values strings, numbers or booleans, strings at most 1024
-  characters), `logs` the last 64 entries, each message at most 1024
-  characters.
+  `exception_type` at most 1024 characters, `title` and `subtitle` at most
+  200 characters, `build_id` at most 128 characters, `frames` at most 256,
+  `keys` at most 64 entries (keys at most 64 characters, values strings,
+  numbers or booleans, strings at most 1024 characters), `logs` the last 64
+  entries, each message at most 1024 characters. A crash over any of these is
+  refused as a whole (`crash title`, `crash exception_type`, ...), so the
+  client cuts the strings before sending.
 
 **`trace`** – performance:
 
@@ -441,7 +444,7 @@ symbolication.
    frame keys joined by "\n")`, lowercase hex.
 6. `title`: the top significant frame as `<file name> - <symbol>` (native:
    `<module> - <symbol or offset>`); `subtitle`: `<exception_type>:
-   <message>` cut to 200 characters.
+   <message>`; both cut to 200 characters.
 
 Obfuscated Dart traces (`--obfuscate --split-debug-info`) are parsed from the
 `virt` offsets of the non-symbolic trace format, with `build_id` read from the
