@@ -31,11 +31,10 @@ const nativeReportKinds = {'jvm', 'nsexception', 'signal', 'anr'};
 ///
 /// `at` comes from `at_ms`; `user_id`, `session_id`, `keys`, `logs` and
 /// `app` from `metadata`, whose `app.package` also marks JVM frames in-app;
-/// `build_id` is the one of the image of the first in-app frame. A report
-/// with `"metadata_at_read": true` (an ANR found at the next launch) has
-/// metadata of the run that read it, not of the one that crashed: it is
-/// left out, and [appPackage], the package of the app reading the report,
-/// marks the JVM frames instead.
+/// `build_id` is the one of the image of the first in-app frame. When the
+/// metadata is empty (an ANR whose process could not be matched to a run)
+/// [appPackage], the package of the app reading the report, marks the JVM
+/// frames instead.
 /// `obfuscated` is true when a native frame has no symbol, and for `jvm`
 /// and `anr` reports when [releaseBuild] (R8 may have renamed the classes).
 /// Every field is cut to the limits of section 2.2: the device does not cut
@@ -84,11 +83,8 @@ NativeReportResult convertNativeReport(
   if (frameList is! List<Object?>) return bad('frames');
   final images = report['images'] ?? const <Object?>[];
   if (images is! List<Object?>) return bad('images');
-  final reported = report['metadata'] ?? const <String, Object?>{};
-  if (reported is! Map<String, Object?>) return bad('metadata');
-  final metadata = report['metadata_at_read'] == true
-      ? const <String, Object?>{}
-      : reported;
+  final metadata = report['metadata'] ?? const <String, Object?>{};
+  if (metadata is! Map<String, Object?>) return bad('metadata');
 
   final sessionId = metadata['session_id'];
   final userId = metadata['user_id'];

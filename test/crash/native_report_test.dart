@@ -317,10 +317,10 @@ void main() {
   });
 
   group('metadata', () {
-    test('an ANR whose metadata was read at the next launch has no session, '
-        'user nor app', () {
+    test('an ANR with empty metadata has no session, user nor app, and '
+        "groups by the reader's app package", () {
       final item = convertNativeReport(
-        fixture('native_anr_metadata_at_read.json'),
+        fixture('native_anr_no_metadata.json'),
         appPackage: 'com.example.shop',
       ).item!;
       expect(item['session_id'], isNull);
@@ -328,26 +328,10 @@ void main() {
       expect(item['app'], isNull);
       expect(item['keys'], isEmpty);
       expect(item['logs'], isEmpty);
-      // The package of the app reading it marks the frames, so it groups
-      // with the same ANR reported with its metadata.
+      // So it groups with the same ANR reported with its metadata.
       expect(
         item['fingerprint'],
         convertNativeReport(fixture('native_anr.json')).item!['fingerprint'],
-      );
-    });
-
-    test('metadata read at the next launch is left out even when present', () {
-      final jvm = report('native_jvm.json');
-      final item = convert({...jvm, 'metadata_at_read': true});
-      expect(item['session_id'], isNull);
-      expect(item['user_id'], isNull);
-      expect(item['app'], isNull);
-      expect(item['keys'], isEmpty);
-      expect(item['logs'], isEmpty);
-      expect(
-        [for (final frame in item['frames']! as List) (frame as Map)['in_app']],
-        everyElement(false),
-        reason: 'no app package to mark the frames',
       );
     });
 

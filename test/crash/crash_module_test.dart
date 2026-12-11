@@ -492,7 +492,7 @@ void main() {
             'native_nsexception.json',
             'native_signal.json',
             'native_anr.json',
-            'native_anr_metadata_at_read.json',
+            'native_anr_no_metadata.json',
           ])
             {
               'id': (jsonDecode(fixture(name)) as Map)['id'],
@@ -513,8 +513,8 @@ void main() {
         expect(queuedAtDelete, [5], reason: 'deleted after being stored');
         expect(printed.join('\n'), contains('not JSON'));
         expect(module.crashedLastRun, isTrue);
-        // The package of the app reading it marks the frames of an ANR
-        // whose metadata was read at launch.
+        // Without metadata, the reader's package (com.example.app here)
+        // marks the frames, so the com.example.shop classes are not in-app.
         final anr = ingest.items.last;
         expect(anr['app'], isNull);
         expect(anr['session_id'], isNull);
