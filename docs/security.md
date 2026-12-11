@@ -72,17 +72,18 @@ Write junk, within the limits:
 
 - **Made-up data.** Events, user properties, sessions, traces and crashes
   under install ids they make up. Each call holds at most 500 items and
-  1 MiB; each item is checked against the [limits](limits.md). Your counts,
+  2 MiB; each item is checked against the [limits](limits.md). Your counts,
   crash-free rates and percentiles can be skewed.
 - **Crashes in your issues.** The fingerprint is a hash of what a crash looks
   like (contract, section 6), so someone who reproduces it can add crashes to
-  an existing issue, and a closed issue that gets a crash becomes `regressed`.
+  an existing issue, and a closed issue that gets a crash dated after it was
+  closed (the date is theirs to choose) becomes `regressed`.
 - **One install's data, if they know its id.** Install ids are random and only
   admins and the service role see them, but whoever has one can change that install's user
   properties, device fields and `user_id` label, and use up its rate limit so
   its real uploads wait. They cannot touch its sessions: a session id sent
   from another install is never updated.
-- **Volume.** Each made-up install can send 60 calls of 1 MiB a minute by
+- **Volume.** Each made-up install can send 60 calls of 2 MiB a minute by
   default. Your database grows until pruning catches up.
 
 They cannot read anything, sign in as anyone, change an issue's status or
@@ -195,11 +196,12 @@ Admins can change an issue's status and notes, nothing else.
 ## On the device
 
 What the app recorded and has not sent yet is stored unencrypted on the
-device: the queue in `shared_preferences`, and native crash reports as JSON
-files in the app's private directory until the next launch sends them
-([Native crashes](native-crashes.md#where-reports-are-stored)). Anyone with
-access to the device's files can read them. Do not log secrets in custom keys
-or logs.
+device: the queue in `shared_preferences`, native crash reports as JSON files
+in the app's private directory until the next launch sends them
+([Native crashes](native-crashes.md#where-reports-are-stored)), and on Android
+the last custom keys and logs the native side received, for ANR reports.
+Anyone with access to the device's files can read them. Do not log secrets in
+custom keys or logs.
 
 Report a vulnerability privately, as
 [SECURITY.md](https://github.com/Franklyn-R-Silva/supabase_crashlytics/blob/main/SECURITY.md)

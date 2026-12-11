@@ -66,27 +66,20 @@ excluded from backups. On Android it is under the app's files directory, which
 Auto Backup includes unless your backup rules exclude
 `supabase_crashlytics/`.
 
+Custom keys and logs are kept in memory for the run, never in the queue.
+Android also keeps the last copy the native side received (install, session,
+user id, keys, logs, app version) in the plugin's own SharedPreferences file,
+`dev.devfrs.supabase_crashlytics`, so that an ANR read at the next launch
+carries the metadata of the run that hung.
+
 ## Retention
 
-`crashlytics_prune` deletes the events, traces, sessions and crashes older
-than `retention_days` (default 90), then the issues left with no crash. Where
-pg_cron is enabled it runs daily ([Database](database.md#retention)).
-
-It never deletes installs. An install's row (its `user_id`, `auth_user_id`,
-device fields and user properties) stays until you delete it. To delete the
-installs not seen for 90 days:
-
-```sql
-delete from public.crashlytics_installs where last_seen_at < now() - interval '90 days';
-```
-
-An install that comes back after that starts a new row, with no user
-properties until the app sets them again. To run it daily with pg_cron:
-
-```sql
-select cron.schedule('crashlytics_prune_installs', '27 3 * * *',
-  $$delete from public.crashlytics_installs where last_seen_at < now() - interval '90 days'$$);
-```
+`crashlytics_prune` deletes the installs not seen for `retention_days`
+(default 90), with their user properties, the sessions, events, traces and
+crashes older than that, then the issues left with no crash. Where pg_cron is
+enabled it runs daily ([Database](database.md#retention)). An install that
+comes back after its row was deleted starts a new one, with no user properties
+until the app sets them again.
 
 ## Deleting a user's data
 
@@ -114,23 +107,27 @@ begin
     union select c.install_id from public.crashlytics_crashes c where c.user_id = v_user_id
     union select v_install where v_install is not null);
 
+  -- In the order crashlytics_prune deletes, so neither waits on the other
+  -- forever: installs, sessions, issues by fingerprint, crashes.
+  delete from public.crashlytics_installs i where i.install_id = any (v_installs);
+  delete from public.crashlytics_sessions s where s.install_id = any (v_installs);
   delete from public.crashlytics_events e where e.install_id = any (v_installs);
   delete from public.crashlytics_traces t where t.install_id = any (v_installs);
-  delete from public.crashlytics_sessions s where s.install_id = any (v_installs);
-
-  -- As crashlytics_prune does it, so every issue's crash_count stays true.
+  perform 1 from public.crashlytics_issues s
+   where s.id in (select c.issue_id from public.crashlytics_crashes c where c.install_id = any (v_installs))
+   order by s.fingerprint
+     for update;
   with gone as (
     delete from public.crashlytics_crashes c where c.install_id = any (v_installs) returning c.issue_id
   )
   select array_agg(g.issue_id), array_agg(g.crashes) into v_issues, v_counts
     from (select gone.issue_id, count(*) as crashes from gone group by gone.issue_id) g;
-  perform 1 from public.crashlytics_issues s where s.id = any (v_issues) order by s.fingerprint for update;
+  -- Every issue's crash_count stays the number of its crashes.
   update public.crashlytics_issues s set crash_count = s.crash_count - u.crashes
     from unnest(v_issues, v_counts) as u(id, crashes)
    where s.id = u.id;
   delete from public.crashlytics_issues s where s.id = any (v_issues) and s.crash_count <= 0;
 
-  delete from public.crashlytics_installs i where i.install_id = any (v_installs);
   raise notice 'deleted the data of % install(s)', coalesce(array_length(v_installs, 1), 0);
 end
 $$;
@@ -157,20 +154,24 @@ What to know:
 ## Consent
 
 The client keeps a switch for each kind of data: crash reports, analytics
-(events, screen views, user properties) and performance (traces).
-Each starts as the option your app passes when it initializes the package,
-and a change is stored on the device and kept across launches (contract,
-section 4).
+(events, screen views, user properties and sessions) and performance
+(traces). Each starts as the option your app passes when it initializes the
+package, and a change is stored on the device and kept across launches
+(contract, section 4).
 
 - **Crash collection off:** crashes, native ones included, are still recorded
   and kept on the device, but not sent. The app can send them once, delete
   them, or check whether there are any, for example after asking the user.
 - **Analytics or performance off:** nothing of that kind is recorded, and what
-  is already queued of that kind is dropped.
+  is already queued of that kind is dropped. Sessions are analytics: with
+  analytics off, an install's crashes still arrive (if crash collection is
+  on), but it is left out of the crash-free numbers.
 
-The calls are in the client documentation ([README](../README.md)). If you
-need consent before collecting, start with the switches off and turn them on
-when the user agrees.
+The calls are in [Crash reporting](crash-reporting.md#consent-and-unsent-reports),
+[Analytics](analytics.md#consent) and [Performance](performance.md#consent).
+If you need consent before collecting, start with the options off and turn
+each kind on when the user agrees. To forget an install on the device, the
+analytics reset gives it a new install id ([Analytics](analytics.md#consent)).
 
 ## App Store privacy manifest
 
@@ -181,16 +182,17 @@ It declares:
 |---|---|
 | `NSPrivacyTracking` | `false`; no tracking domains |
 | `NSPrivacyAccessedAPITypes` | File timestamp APIs, reason `C617.1`: the native crash reports' modification dates, to send the oldest first and delete those older than 30 days |
-| `NSPrivacyCollectedDataTypes` | Crash Data, Performance Data and Product Interaction; each not linked to the user, not used for tracking, for App Functionality and Analytics |
+| `NSPrivacyCollectedDataTypes` | Crash Data, Performance Data and Product Interaction; each linked to the user, not used for tracking, for App Functionality and Analytics |
 
-Xcode merges it into your app's privacy report. Your app's answers in App
-Store Connect must reflect what your app actually sends:
+They are declared linked because the database stores `auth.uid()` of every
+call made while a user is signed in to Supabase Auth, whatever the app sets.
+Xcode merges the manifest into your app's privacy report. Your app's answers
+in App Store Connect must reflect what your app actually sends:
 
-- **Linked to the user.** The manifest says not linked, which holds only for
-  an app that never sets a user identifier and never calls
-  `crashlytics_ingest` while a user is signed in to Supabase Auth. If either
-  happens, the data is linked: `user_id` or `auth_user_id` ties it to the
-  person. Declare those categories as linked, and declare a User ID.
+- **What you turn off.** A kind you never enable (analytics, performance) is
+  not collected: leave it out of your answers.
+- **User ID.** If the app sets a user identifier, or users sign in, declare a
+  User ID, linked.
 - **Identifiers.** The install id identifies an install. Review Apple's
   Identifiers categories against it.
 - **What else your app puts in.** Custom keys, logs, event parameters and

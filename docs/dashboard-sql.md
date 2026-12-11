@@ -67,7 +67,7 @@ The Overview page.
 ```json
 {"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
  "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
- "dau": 2, "wau": 3, "mau": 5, "crashes": 8, "fatal_crashes": 2,
+ "dau": 2, "wau": 3, "mau": 4, "crashes": 8, "fatal_crashes": 2,
  "new_issues": 2, "regressed_issues": 1,
  "daily": [{"day": "2026-03-01", "active_users": 2, "users": 2, "crash_free_users": 1,
             "sessions": 2, "crash_free_sessions": 1, "crashes": 2}]}
@@ -80,17 +80,18 @@ The Overview page.
 | `crash_free_sessions.total` | Sessions that started in the range. |
 | `crash_free_sessions.crash_free` | Of those, the ones not marked `crashed` (no fatal crash of that session ever arrived). |
 | `rate` | `crash_free / total`, to six decimals; `null` when `total` is 0. |
-| `dau`, `wau`, `mau` | Installs with a session that started, or an event, in the 24 hours, 7 days or 30 days before `p_to`, whatever `p_from` is. |
+| `dau`, `wau`, `mau` | Installs with a session that started in the 24 hours, 7 days or 30 days before `p_to`, whatever `p_from` is. Events do not count: reading the events table for a 30-day MAU on every load would be the slowest query of the dashboard. |
 | `crashes`, `fatal_crashes` | Crashes in the range, and how many of them were fatal. |
 | `new_issues` | Issues with a crash in the range whose first crash ever was in the range. |
 | `regressed_issues` | Issues with a crash in the range whose status is `regressed` now. |
-| `daily[].active_users` | Installs with a session that started, or an event, that day (and in the range). |
+| `daily[].active_users` | Installs with a session that started that day (and in the range). |
 | `daily[].users`, `crash_free_users` | Installs with a session that started that day, and of those, the ones with no fatal crash that day. |
 | `daily[].sessions`, `crash_free_sessions` | Sessions that started that day, and of those, the ones not crashed. |
 | `daily[].crashes` | Crashes that day. |
 
 An install whose only activity in the range was a crash, with no session, is
-not among the users. Crash-free users of a range are not the sum of the days:
+not among the users. Sessions follow analytics consent, so an install with
+analytics off is in none of these user counts, as with Firebase Crashlytics. Crash-free users of a range are not the sum of the days:
 one fatal crash on any day makes the install not crash-free for the range.
 
 ## crashlytics_dash_issues
@@ -244,8 +245,8 @@ crashlytics_dash_user_properties(p_from timestamptz, p_to timestamptz,
                                  p_platform text default null, p_app_version text default null) returns jsonb
 ```
 
-The installs active in the range (a session that started in it, or an event)
-and their user properties.
+The installs active in the range (a session that started in it) and their
+user properties.
 
 ```json
 {"users": 3, "properties": [{"name": "plan", "users": 3,
@@ -255,7 +256,7 @@ and their user properties.
 The 25 most common properties, each with its 10 most common values. The
 properties are as they are now, not as they were during the range: an install
 keeps one set, the latest the app sent. The filters apply to the sessions and
-events that make an install active.
+sessions that make an install active.
 
 ## crashlytics_dash_performance
 
@@ -283,7 +284,7 @@ traces first, ties by kind and name.
 | `count` | Traces in the range. |
 | `p50`, `p90`, `p95` | Percentiles of `duration_ms`. |
 | `errors` | `http` only: traces whose `status` attribute is `0` (no response), `4xx` or `5xx`. `null` for other kinds. |
-| `frames_total`, `frames_slow`, `frames_frozen` | Sums of those metrics (screen traces). `null` when no trace has them. |
+| `frames_total`, `frames_slow`, `frames_frozen` | Sums of those metrics (screen traces), as `numeric`, so values near 1e308 add up without overflowing. `null` when no trace has them. |
 
 ## crashlytics_dash_trace
 
@@ -329,7 +330,7 @@ keep `retention_days` modest on a big project.
 |---|---|---|
 | `crashlytics_crash_free_daily` | `day`, `platform`, `app_version`, `users`, `crash_free_users`, `crash_free_users_rate`, `sessions`, `crash_free_sessions`, `crash_free_sessions_rate` | `crashlytics_dash_overview`'s crash-free numbers. Users had a session that started that day; crash-free ones had no fatal crash that day. Rates to six decimals. |
 | `crashlytics_top_issues` | `id`, `title`, `subtitle`, `kind`, `fatal`, `status`, `crashes` (`crash_count`, all time), `users` (all time), `first_seen_at`, `last_seen_at`, `first_version`, `last_version` | `crashlytics_dash_issues` over a range that holds every crash, in its order: most crashes, then most users, then latest seen. |
-| `crashlytics_dau` | `day`, `platform`, `app_version`, `active_users` | `dau` of the overview for that day: installs with a session that started, or an event. |
+| `crashlytics_dau` | `day`, `platform`, `app_version`, `active_users` | `dau` of the overview for that day: installs with a session that started. |
 | `crashlytics_event_counts_daily` | `day`, `name`, `platform`, `app_version`, `events`, `users` | `crashlytics_dash_event`'s `events` and `users`. |
 | `crashlytics_trace_percentiles_daily` | `day`, `kind`, `name`, `platform`, `app_version`, `count`, `p50`, `p90`, `p95` | `crashlytics_dash_trace`'s count and percentiles. |
 
@@ -381,5 +382,9 @@ day's, not the week's. The week's is `crashlytics_dash_trace` over the week.
   a day.
 - **DAU does not match the last day of `daily`.** `dau` is the 24 hours before
   `p_to`, which is not a UTC day unless `p_to` is midnight UTC.
+- **Events and Performance are slow on a long range.** `crashlytics_dash_events`,
+  `_event`, `_performance` and `_trace` read every event or trace of the range
+  through an index, so their cost grows with the traffic in it. Pick a
+  shorter range.
 - **New issues look low with a filter.** An issue is new when its first crash
   ever, on any platform and version, was in the range.
