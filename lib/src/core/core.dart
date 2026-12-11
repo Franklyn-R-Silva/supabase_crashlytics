@@ -436,12 +436,17 @@ class CrashlyticsCore {
     }
   }
 
-  /// Replaces the install id with a new one, kept from now on. Items
-  /// already queued are sent under the new one.
+  /// Replaces the install id with a new one, kept from now on, and starts a
+  /// new session for it ([CrashlyticsModule.onSessionStart]): the server
+  /// ignores a session sent again from another install. Items already
+  /// queued are sent under the new id.
   Future<void> resetInstallId() async {
     _installId = uuidV4(random);
+    final stored = _newSession();
     _metadataChanged();
+    _each('onSessionStart', (module) => module.onSessionStart(_session));
     await _prefs.setString(prefsKey('install_id'), _installId);
+    await stored;
   }
 
   /// The custom keys of this run, for crash items and native reports. Not

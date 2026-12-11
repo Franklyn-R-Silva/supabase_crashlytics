@@ -1405,6 +1405,31 @@ void main() {
       });
     });
 
+    test('resetInstallId starts a new session', () {
+      fakeAsync((async) {
+        final log = <String>[];
+        final core = startedCore(
+          async,
+          FakeIngest(),
+          modules: [LogModule('m', log)],
+        );
+        final before = core.session;
+        log.clear();
+
+        settle(async, core.resetInstallId());
+
+        expect(core.session.id, isNot(before.id));
+        expect(log, ['m session ${core.session.id}']);
+        expect(
+          jsonDecode(core.prefs.getString('supabase_crashlytics.session')!),
+          containsPair('id', core.session.id),
+        );
+        expect(record(async, core, 'event')['session_id'], core.session.id);
+        expect(core.metadata['session_id'], core.session.id);
+        finish(async, core);
+      });
+    });
+
     test('resetInstallId makes a new one for what is sent next', () {
       fakeAsync((async) {
         final ingest = FakeIngest();

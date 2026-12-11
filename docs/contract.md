@@ -303,6 +303,9 @@ and crashes last. An item recorded with the `id` of a queued one replaces it.
 Custom keys and logs are kept in memory only, for the run: they go into crash
 items and, through `setMetadata`, native reports, never into storage.
 
+A new `install_id` (`resetAnalyticsData()`) starts a new session too: the
+server ignores a `session` sent again under another install.
+
 Consent:
 
 - Crash collection off: crashes are still recorded and kept, but not sent.
