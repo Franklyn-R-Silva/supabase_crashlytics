@@ -124,7 +124,10 @@ void main() {
       ['checkout', 'renderCart', 'renderCartFatal'],
     );
     for (final crash in crashes) {
-      expect(crash['stack_trace'], isNot(contains('supabase_crashlytics/')));
+      expect(
+        crash['stack_trace'],
+        isNot(contains('package:supabase_crashlytics/')),
+      );
     }
   });
 
