@@ -9,12 +9,16 @@ bool _recorded = false;
 /// [firstFrameRasterized] completes.
 ///
 /// Pass null for [firstFrameRasterized] when the first frame was rasterized
-/// already: its time is unknown, so nothing is recorded.
+/// already: its time is unknown, so nothing is recorded. Nothing is recorded
+/// either when [leftForeground] says, once the frame is drawn, that the app
+/// was hidden or paused before it (a background launch, or the user leaving
+/// during the splash screen): that time is no cold start.
 Future<void> recordAppStart(
   TraceRecorder recorder,
   DateTime startedAt,
-  Future<void>? firstFrameRasterized,
-) async {
+  Future<void>? firstFrameRasterized, {
+  required bool Function() leftForeground,
+}) async {
   if (_recorded) return;
   _recorded = true;
   if (firstFrameRasterized == null) {
@@ -27,6 +31,15 @@ Future<void> recordAppStart(
     return;
   }
   await firstFrameRasterized;
+  if (leftForeground()) {
+    if (kDebugMode) {
+      debugPrint(
+        'supabase_crashlytics: no app start trace: the app was in the '
+        'background before its first frame.',
+      );
+    }
+    return;
+  }
   await recorder.record(
     kind: 'app_start',
     name: 'cold_start',

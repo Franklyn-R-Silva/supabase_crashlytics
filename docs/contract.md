@@ -171,7 +171,10 @@ most 36 characters, or `null` to remove it. At most 25 properties per install.
   700 ms).
 - `app_start`: `name` is `cold_start`; `duration_ms` is from the start of
   `main()` (the time `SupabaseCrashlytics.markAppStart()` was called, or
-  `initialize` if it was not) to the first rasterized frame.
+  `initialize` if it was not) to the first rasterized frame. A launch that is
+  not in the foreground until its first frame (the app is `hidden` or
+  `paused` before it: a background launch, or the user leaving during the
+  splash screen) records no `app_start` trace.
 
 ### 2.3 Validation and response
 

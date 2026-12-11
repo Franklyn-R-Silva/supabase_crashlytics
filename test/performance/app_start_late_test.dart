@@ -15,9 +15,19 @@ void main() {
       sink: (trace) async => traces.add(trace),
     );
 
-    await recordAppStart(recorder, DateTime.now(), null);
+    await recordAppStart(
+      recorder,
+      DateTime.now(),
+      null,
+      leftForeground: () => false,
+    );
     // Not even a later initialize: the cold start is gone.
-    await recordAppStart(recorder, DateTime.now(), Future.value());
+    await recordAppStart(
+      recorder,
+      DateTime.now(),
+      Future.value(),
+      leftForeground: () => false,
+    );
 
     expect(traces, isEmpty);
     expect(prints, [

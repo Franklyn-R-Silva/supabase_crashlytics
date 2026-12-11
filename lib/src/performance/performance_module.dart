@@ -18,6 +18,14 @@ import 'trace.dart';
 /// `CrashlyticsOptions.performanceSampleRate`. While they are not, or while
 /// performance collection is off, `CrashlyticsHttpClient` only forwards.
 class PerformanceModule extends CrashlyticsModule {
+  /// A module that times the app start to the binding's first rasterized
+  /// frame. [firstFrameRasterized] replaces that frame, for tests: the test
+  /// binding never rasterizes one.
+  PerformanceModule({Future<void>? firstFrameRasterized})
+    : _firstFrame = firstFrameRasterized;
+
+  final Future<void>? _firstFrame;
+  bool _leftForeground = false;
   late CrashlyticsCore _core;
   late final _screens = ScreenTracker(recorder);
   StreamSubscription<String?>? _routes;
@@ -30,9 +38,7 @@ class PerformanceModule extends CrashlyticsModule {
   Future<void> attach(CrashlyticsCore core) async {
     _core = core;
     final binding = WidgetsBinding.instance;
-    if (binding.lifecycleState case final state?) {
-      _screens.lifecycleChanged(state);
-    }
+    if (binding.lifecycleState case final state?) onLifecycleChange(state);
     _screens.routeChanged(core.currentRoute);
     _routes = core.routeChanges.listen(_screens.routeChanged);
     binding.addTimingsCallback(_onTimings);
@@ -40,9 +46,11 @@ class PerformanceModule extends CrashlyticsModule {
       recordAppStart(
         recorder,
         core.appStartedAt,
-        binding.firstFrameRasterized
-            ? null
-            : binding.waitUntilFirstFrameRasterized,
+        _firstFrame ??
+            (binding.firstFrameRasterized
+                ? null
+                : binding.waitUntilFirstFrameRasterized),
+        leftForeground: () => _leftForeground,
       ),
     );
   }
@@ -59,8 +67,15 @@ class PerformanceModule extends CrashlyticsModule {
   }
 
   @override
-  void onLifecycleChange(AppLifecycleState state) =>
-      _screens.lifecycleChanged(state);
+  void onLifecycleChange(AppLifecycleState state) {
+    _screens.lifecycleChanged(state);
+    // Read by the app start once the first frame is drawn, so only what
+    // happens before it counts.
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      _leftForeground = true;
+    }
+  }
 
   @override
   Future<void> dispose() async {
