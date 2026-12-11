@@ -1,0 +1,65 @@
+name: supabase_crashlytics
+description: >-
+  Crash reporting, analytics and performance monitoring for Flutter on
+  Supabase: Dart and native crashes, events and traces, and a web dashboard.
+version: 0.1.0
+homepage: https://devfrs.com
+repository: https://github.com/Franklyn-R-Silva/supabase_crashlytics
+issue_tracker: https://github.com/Franklyn-R-Silva/supabase_crashlytics/issues
+documentation: https://github.com/Franklyn-R-Silva/supabase_crashlytics/tree/main/docs
+funding:
+  - https://github.com/sponsors/Franklyn-R-Silva
+topics:
+  - supabase
+  - crash-reporting
+  - analytics
+  - performance
+  - monitoring
+
+environment:
+  sdk: ^3.9.0
+  flutter: ">=3.35.0"
+
+dependencies:
+  # The fingerprint that groups crashes into issues is a SHA-256
+  # (docs/contract.md section 6).
+  crypto: ^3.0.3
+  flutter:
+    sdk: flutter
+  # The web entry of the plugin. Part of the SDK.
+  flutter_web_plugins:
+    sdk: flutter
+  http: ^1.2.0
+  # 10.x needs Flutter 3.38; 8.3 and 9.x keep Flutter 3.35 apps resolving.
+  package_info_plus: ">=8.3.0 <11.0.0"
+  shared_preferences: ^2.3.0
+  # The pure Dart client: supabase_flutter apps pass Supabase.instance.client,
+  # which is this package's SupabaseClient.
+  supabase: ^2.2.4
+
+dev_dependencies:
+  fake_async: ^1.3.0
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+  shared_preferences_platform_interface: ^2.4.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.devfrs.supabase_crashlytics
+        pluginClass: SupabaseCrashlyticsPlugin
+      ios:
+        pluginClass: SupabaseCrashlyticsPlugin
+      # Dart only: errors, analytics and performance are captured from Dart,
+      # and the native bridge is skipped.
+      web:
+        pluginClass: SupabaseCrashlyticsWeb
+        fileName: supabase_crashlytics_web.dart
+      macos:
+        dartPluginClass: SupabaseCrashlytics
+      windows:
+        dartPluginClass: SupabaseCrashlytics
+      linux:
+        dartPluginClass: SupabaseCrashlytics

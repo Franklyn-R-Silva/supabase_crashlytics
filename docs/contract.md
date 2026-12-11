@@ -51,6 +51,12 @@ public.crashlytics_ingest(p_batch jsonb) returns jsonb
 - `platform` is one of `android`, `ios`, `web`, `macos`, `windows`, `linux`,
   and is required.
 - `model` and `manufacturer` are `null` where the platform does not give them.
+- On Android and iOS, `os_version`, `model` and `manufacturer` come from the
+  native `initialize` (section 5). Elsewhere `os_version` is what `dart:io`
+  reports on the desktops and the browser's user agent on the web, `model` and
+  `manufacturer` are `null`, and Fuchsia reports as `linux`. `app` comes from
+  package_info_plus (on the web, the `version.json` of `flutter build web`);
+  a field that cannot be read is `unknown`.
 - Every other `app` and `device` field is a string of at most 256 characters
   or `null`. A batch that breaks this is refused (`invalid app` /
   `invalid device`), so the client cuts these strings to 256 characters before
@@ -166,7 +172,7 @@ most 36 characters, or `null` to remove it. At most 25 properties per install.
 
 The function validates the batch first. A batch that is not an object, has no
 valid `install_id`, an unknown `v`, no items, more than 500 items or is larger
-than 1 MiB (`octet_length(p_batch::text)`) is refused with
+than 2 MiB (`octet_length(p_batch::text)`) is refused with
 
 ```sql
 raise exception 'crashlytics: <reason>' using errcode = '22023';
@@ -174,6 +180,11 @@ raise exception 'crashlytics: <reason>' using errcode = '22023';
 
 The client treats `22023` as permanent: it drops that batch and does not
 retry it.
+
+The size is measured on jsonb's text, which puts a space after every `:` and
+`,`: the client's 900 KiB of compact JSON (section 2.4) is at most about 1.5
+times larger there (one-digit array elements), so 2 MiB never refuses a batch
+the client split correctly.
 
 Inside a valid batch each item is validated on its own. An invalid item is
 skipped and reported; the others are stored. Items are inserted with
@@ -205,14 +216,21 @@ Timestamps: `at` values more than 24 hours in the future are stored as
 ### 2.4 Client sending rules
 
 - Items are persisted before any network call (section 4).
-- A flush sends at most 500 items and 900 KiB per call (the client splits).
+- A flush sends at most 500 items and 900 KiB of compact JSON per call, the
+  batch around them included (the client splits); the database allows 2 MiB
+  of jsonb text (section 2.3). One flush runs at a time.
 - Flush triggers: 30 seconds after the first unsent item (`flushInterval`),
   50 unsent items, the app going to `paused`/`hidden`, a fatal Dart crash, and
   `initialize` when the queue is not empty.
-- Network errors, timeouts (10 s) and HTTP 5xx: keep the items, retry with
-  exponential backoff from 5 s doubling to 10 minutes, with ±20% jitter.
+- Network errors, timeouts (10 s), HTTP 5xx and an answer that is not the
+  object above: keep the items, retry with exponential backoff from 5 s
+  doubling to 10 minutes, with ±20% jitter.
 - `22023`: drop the items of that call. Any other database error: keep them,
   back off.
+- `retry_after_s`: keep the items and wait that long, at least 1 s.
+- While a backoff or a `retry_after_s` wait is pending, every trigger waits
+  for it: the wait's timer sends what is queued.
+- Items listed in `rejected` are not sent again.
 - The ingest call itself is never measured by the HTTP metrics (section 7)
   and never reported as a crash, so a failing ingest cannot feed itself.
 
@@ -273,7 +291,11 @@ shared_preferences keys (prefix `supabase_crashlytics.`):
 | `crashed_last_run` | bool, set when a fatal Dart crash is queued |
 
 Queue limits: 1000 items or 2 MiB serialized. When full, drop the oldest
-`event` first, then the oldest `trace`, then `session`, and crashes last.
+`event` first, then the oldest `trace`, then `user_property`, then `session`,
+and crashes last. An item recorded with the `id` of a queued one replaces it.
+
+Custom keys and logs are kept in memory only, for the run: they go into crash
+items and, through `setMetadata`, native reports, never into storage.
 
 Consent:
 
@@ -282,6 +304,10 @@ Consent:
   `checkForUnsentReports()` says whether there are any.
 - Analytics or performance off: nothing of that kind is recorded, and what is
   already queued of that kind is dropped.
+- The kinds: `crash` items are crashes; `event`, `user_property` and `session`
+  are analytics; `trace` is performance. Sessions follow analytics consent, so
+  crash-free numbers only cover users with analytics on, as with Firebase
+  Crashlytics.
 
 ## 5. Native bridge
 
@@ -297,7 +323,10 @@ platforms the Dart side skips every call).
 | `crash` | `{"kind": "jvm" \| "nsexception" \| "signal" \| "anr"}` | never returns for a crash; for `anr`, blocks the main thread for 10 s. Test helper for the example app and the e2e tests |
 
 The Dart side calls `setMetadata` after `initialize` and then at most every
-250 ms while keys, logs, the user or the session change (trailing debounce).
+250 ms while keys, logs, the user or the session change. It is a throttle, not
+a trailing debounce: the first change starts a 250 ms timer, changes during it
+ride along, and the timer sends the latest values, so steady changes (a log
+line every 100 ms) never hold the copy back.
 
 Report files: Android `context.filesDir/supabase_crashlytics/reports/`, iOS
 `Library/Application Support/supabase_crashlytics/reports/`. Each report is

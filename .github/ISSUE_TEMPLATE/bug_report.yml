@@ -1,0 +1,53 @@
+name: 🐛 Bug report
+description: Something did not work as documented
+title: "[Bug]: "
+labels: ["bug"]
+type: Bug
+assignees: ["Franklyn-R-Silva"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Only the first box and the checkbox at the end are required.
+        Not sure it is a bug? Ask in [Discussions](https://github.com/Franklyn-R-Silva/supabase_crashlytics/discussions/categories/q-a).
+        For a security problem, do not open an issue: [report it privately](https://github.com/Franklyn-R-Silva/supabase_crashlytics/security/advisories/new).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you expected and what happened instead. If you'd like to send the fix yourself, say so.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Optional. What to do, in order, to see it happen.
+      placeholder: |
+        1. ...
+        2. ...
+        3. See the error
+  - type: input
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Optional. A link to a repository or gist that shows the problem; a minimal one makes the fix fast.
+      placeholder: "https://github.com/<you>/<repro>"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The error and stack trace, if you have them. Remove keys and secrets.
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Package, Flutter, platform and OS version, Supabase Cloud or self-hosted.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the [existing issues](https://github.com/Franklyn-R-Silva/supabase_crashlytics/issues?q=is%3Aissue) and this is not one of them.
+          required: true

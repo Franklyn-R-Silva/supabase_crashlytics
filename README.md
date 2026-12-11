@@ -1,3 +1,53 @@
 # supabase_crashlytics
 
-Crash reporting, analytics and performance monitoring for Flutter on Supabase. Work in progress: see [the plan](https://github.com/Franklyn-R-Silva/supabase_crashlytics/issues/1) and [the contract](docs/contract.md).
+<p>
+  <a href="https://pub.dev/packages/supabase_crashlytics"><img src="https://img.shields.io/pub/v/supabase_crashlytics" alt="pub version"></a>
+  <a href="https://pub.dev/packages/supabase_crashlytics/score"><img src="https://img.shields.io/pub/points/supabase_crashlytics?label=pub%20points&color=brightgreen" alt="pub points"></a>
+  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.35.0-blue" alt="Flutter SDK"></a>
+  <a href="https://github.com/Franklyn-R-Silva/supabase_crashlytics/actions/workflows/ci.yaml"><img src="https://github.com/Franklyn-R-Silva/supabase_crashlytics/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/Franklyn-R-Silva/supabase_crashlytics"><img src="https://api.scorecard.dev/projects/github.com/Franklyn-R-Silva/supabase_crashlytics/badge" alt="OpenSSF Scorecard"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+</p>
+
+**Crash reporting, analytics and performance monitoring for Flutter on
+Supabase, without Firebase.**
+
+Dart and Flutter errors, native crashes on Android (JVM exceptions, signals,
+ANRs) and iOS (NSExceptions, signals), analytics events and performance
+traces go to tables in your own Supabase project through one function,
+`crashlytics_ingest`, and a web dashboard shows them to your admins.
+
+> **Work in progress.** The first release is being built in the open: see
+> [the plan](https://github.com/Franklyn-R-Silva/supabase_crashlytics/issues/1)
+> and [the contract](https://github.com/Franklyn-R-Silva/supabase_crashlytics/blob/main/docs/contract.md)
+> between the client, the native handlers, the database and the dashboard.
+
+## Quick start
+
+```dart
+import 'package:supabase/supabase.dart';
+import 'package:supabase_crashlytics/supabase_crashlytics.dart';
+
+Future<void> main() async {
+  SupabaseCrashlytics.markAppStart();
+  final supabase = SupabaseClient('https://<project>.supabase.co', '<anon key>');
+  await SupabaseCrashlytics.initialize(supabase);
+  // runApp(...);
+}
+```
+
+With supabase_flutter, pass `Supabase.instance.client`.
+
+Items are queued on the device first and sent in batches, so nothing is lost
+offline or when the app is killed. Crashes, analytics and performance each
+have a consent switch that is kept across launches; `CrashlyticsOptions` sets
+their defaults.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security problems go
+[privately](SECURITY.md), not in an issue.
+
+## License
+
+[MIT](LICENSE)

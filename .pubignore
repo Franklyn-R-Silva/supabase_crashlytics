@@ -1,0 +1,70 @@
+# NOTE: when a .pubignore exists it REPLACES .gitignore for publishing, so this
+# file must list everything that should be kept out of the published archive.
+
+# Dart / Flutter build & tooling
+.dart_tool/
+.pub-cache/
+.pub/
+.flutter-plugins-dependencies
+build/
+coverage/
+doc/api/
+pubspec.lock
+migrate_working_dir/
+
+# Native build & tooling
+*.class
+*.pyc
+.build/
+.buildlog/
+.swiftpm/
+.cxx/
+.gradle/
+local.properties
+
+# IDE
+.idea/
+.vscode/
+.atom/
+*.iml
+*.ipr
+*.iws
+*.log
+*.swp
+.history
+
+# OS / VCS
+.DS_Store
+.svn/
+
+# The guides and the contract live on GitHub, where the README links to them.
+# Shipped, the folder would cost a pub warning: pub wants it named doc/.
+docs/
+
+# An index of the GitHub docs for AI assistants; the package already ships the
+# README it points to.
+llms.txt
+
+# Context7's indexing config for this repo.
+context7.json
+
+# Tooling and tests for working on this repo. supabase/crashlytics.sql is NOT
+# listed: apps run it on their database.
+/tool/
+/supabase/test/
+/android/src/test/
+/ios/Tests/
+
+# The dashboard is a separate web app, deployed to GitHub Pages; apps never
+# depend on it.
+example/dashboard/
+
+# Example: keep only the source (lib/, pubspec, README); drop generated
+# platform runners.
+example/.metadata
+example/android/
+example/ios/
+example/linux/
+example/macos/
+example/windows/
+example/web/
