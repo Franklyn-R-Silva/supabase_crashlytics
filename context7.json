@@ -1,0 +1,13 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "supabase_crashlytics",
+  "description": "Firebase Crashlytics, Analytics and Performance Monitoring for Flutter apps on Supabase: Dart, Flutter and native (Android JVM, signals, ANR; iOS NSException, signals) crashes, analytics events and performance traces are queued on the device and sent in batches to crashlytics_ingest(), a security definer function in the app's own Supabase project, and shown in a Flutter web dashboard.",
+  "folders": ["docs", "example", "lib", "supabase"],
+  "excludeFolders": ["supabase/test", "example/dashboard/test"],
+  "excludeFiles": ["CHANGELOG.md"],
+  "rules": [
+    "Run supabase/crashlytics.sql once, in the SQL editor or as a migration; it is re-runnable. Copy it from the vX.Y.Z tag of the package version the app depends on, not from main.",
+    "Call SupabaseCrashlytics.markAppStart() first in main(), then await SupabaseCrashlytics.initialize(client) with the app's SupabaseClient (Supabase.instance.client with supabase_flutter) before runApp.",
+    "docs/contract.md is the contract between the Dart client, the native handlers, the SQL and the dashboard: the ingest batch, the items, the method channel and the native report files."
+  ]
+}

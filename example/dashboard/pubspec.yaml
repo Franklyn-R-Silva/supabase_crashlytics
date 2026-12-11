@@ -1,0 +1,19 @@
+name: supabase_crashlytics_dashboard
+description: The supabase_crashlytics dashboard, a Flutter web app.
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.9.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
