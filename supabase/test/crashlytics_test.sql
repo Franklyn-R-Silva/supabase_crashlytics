@@ -511,7 +511,8 @@ begin
                                          'title', 'cart.dart - CartPage.build', 'subtitle', 'StateError: Bad state: No element',
                                          'obfuscated', false, 'build_id', null, 'keys', v_crash -> 'keys', 'logs', v_crash -> 'logs',
                                          'symbolicated_stack_trace', null, 'app_version', '1.4.0', 'app_build', '37',
-                                         'platform', 'android', 'os_version', '15 (API 35)', 'model', 'Pixel 8',
+                                         'app_package', 'com.example.app', 'platform', 'android',
+                                         'os_version', '15 (API 35)', 'model', 'Pixel 8',
                                          'occurred_at', now() - interval '2 minutes'),
                       'the crash');
   perform test.expect(to_jsonb(v_issue) - 'id',
@@ -1035,8 +1036,8 @@ begin
                                          'os_version', '18.2', 'model', 'iPhone15,2', 'manufacturer', 'Apple',
                                          'locale', 'en_US', 'app_version', '1.5.0', 'app_build', '40'),
                       'the install: the user of the latest valid item, the batch''s app');
-  perform test.expect((select row(app_version, app_build, user_id)::text from public.crashlytics_crashes),
-                      '(1.3.0,30,u-old)', 'the crash keeps its own app and user');
+  perform test.expect((select row(app_version, app_build, app_package, user_id)::text from public.crashlytics_crashes),
+                      '(1.3.0,30,,u-old)', 'the crash keeps its own app and user');
   perform test.expect((select row(first_version, last_version)::text from public.crashlytics_issues),
                       '(1.3.0,1.3.0)', 'so does its issue');
   perform test.expect((select string_agg(user_id || ':' || app_version, ' ' order by occurred_at) from public.crashlytics_events),
@@ -1402,7 +1403,7 @@ begin
                                          'stack_trace', v_one -> 'stack_trace', 'symbolicated_stack_trace', 'readable trace',
                                          'frames', v_frames, 'fingerprint', v_new, 'title', 'cart.cc - Cart::checkout()',
                                          'subtitle', 'SIGSEGV: SEGV_MAPERR', 'obfuscated', true, 'build_id', 'b1',
-                                         'app_version', '1.3.0', 'app_build', '30'),
+                                         'app_version', '1.3.0', 'app_build', '30', 'app_package', null),
                       'the symbolicated crash');
   perform test.expect(to_jsonb(test.issue(v_new)) - 'closed_at' - 'notes',
                       jsonb_build_object('id', v_issue, 'fingerprint', v_new, 'title', 'cart.cc - Cart::checkout()',
@@ -1485,6 +1486,26 @@ begin
   perform test.act_as('postgres');
   perform test.expect((select symbolicated_stack_trace from public.crashlytics_crashes where id = (v_one ->> 'id')::uuid),
                       'readable trace', 'a refused call changes nothing');
+end
+$$;
+
+\echo '== crashlytics_unsymbolicated gives the app package each crash was fingerprinted with'
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(
+    test.item('crash', '{"id": "00000000-0000-4000-8000-000000000001", "obfuscated": true}'),
+    test.item('crash', '{"id": "00000000-0000-4000-8000-000000000002", "obfuscated": true,
+                         "app": {"version": "1.3.0", "build": "30", "package": "com.example.old"}}'),
+    test.item('crash', '{"id": "00000000-0000-4000-8000-000000000003", "obfuscated": true,
+                         "app": {"version": "1.3.0", "build": "30"}}')));
+  perform test.act_as('service_role');
+  perform test.expect((select jsonb_object_agg(id, app_package) from public.crashlytics_unsymbolicated()),
+                      '{"00000000-0000-4000-8000-000000000001": "com.example.app",
+                        "00000000-0000-4000-8000-000000000002": "com.example.old",
+                        "00000000-0000-4000-8000-000000000003": null}',
+                      'the batch''s package, or that of the crash''s own app');
+  perform test.act_as('postgres');
 end
 $$;
 
@@ -1862,6 +1883,35 @@ begin
                       '(,,,crashlytics_crashes_unsymbolicated_page_idx)', 'the first version''s signatures and index replaced');
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
                          and proname like 'crashlytics\_%'), 30::bigint, 'functions after running the script again');
+end
+$$;
+
+\echo '== running the script on a table an earlier version made adds the columns it lacks, once'
+-- crashlytics_crashes as the first version made it, with a crash in it.
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(test.item('crash', '{"id": "00000000-0000-4000-8000-000000000001"}')));
+end
+$$;
+alter table public.crashlytics_crashes drop column app_package;
+\ir ../crashlytics.sql
+\ir ../crashlytics.sql
+do $$
+begin
+  perform test.expect((select count(*) from pg_attribute
+                        where attrelid = 'public.crashlytics_crashes'::regclass and attname = 'app_package'
+                          and not attisdropped),
+                      1::bigint, 'app_package added');
+  perform test.expect((select count(*) from pg_constraint
+                        where conrelid = 'public.crashlytics_crashes'::regclass and contype = 'c'
+                          and pg_get_constraintdef(oid) like '%app_package%'),
+                      1::bigint, 'with its check once');
+  perform test.expect_error(format('update public.crashlytics_crashes set app_package = %L', repeat('p', 257)), '23514');
+  perform test.expect((select app_package from public.crashlytics_crashes), null, 'null for a crash it did not keep');
+  perform test.ingest(jsonb_build_array(test.item('crash')));
+  perform test.expect((select array_agg(app_package) from public.crashlytics_crashes where id <> '00000000-0000-4000-8000-000000000001'),
+                      array['com.example.app'], 'kept for the next crash');
 end
 $$;
 

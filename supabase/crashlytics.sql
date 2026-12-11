@@ -168,6 +168,14 @@ create table if not exists public.crashlytics_crashes (
   occurred_at              timestamptz not null,
   received_at              timestamptz not null default now()
 );
+-- Columns added after the first version go here, not in create table, so
+-- that running this file again upgrades a table an earlier version made.
+
+-- The app package the client fingerprinted the crash with (its in-app
+-- frames), for the symbolize command to fingerprint it again the same way.
+alter table public.crashlytics_crashes
+  add column if not exists app_package text check (char_length(app_package) <= 256);
+
 create index if not exists crashlytics_crashes_issue_id_occurred_at_idx on public.crashlytics_crashes (issue_id, occurred_at);
 create index if not exists crashlytics_crashes_occurred_at_idx on public.crashlytics_crashes (occurred_at);
 -- For marking a session crashed when its row arrives after its fatal crash.
@@ -696,15 +704,15 @@ begin
     insert into public.crashlytics_crashes
            (id, issue_id, install_id, session_id, user_id, fatal, kind, exception_type, message, reason, stack_trace,
             frames, fingerprint, title, subtitle, obfuscated, build_id, keys, logs,
-            app_version, app_build, platform, os_version, model, occurred_at)
+            app_version, app_build, app_package, platform, os_version, model, occurred_at)
     select (c.e ->> 'id')::uuid, (v_issues ->> (c.e ->> 'fingerprint'))::bigint, v_install,
            (c.e ->> 'session_id')::uuid, c.e ->> 'user_id', (c.e ->> 'fatal')::boolean, c.e ->> 'kind',
            c.e ->> 'exception_type', c.e ->> 'message', c.e ->> 'reason', c.e ->> 'stack_trace',
            coalesce(nullif(c.e -> 'frames', 'null'), '[]'), c.e ->> 'fingerprint', c.e ->> 'title', c.e ->> 'subtitle',
            coalesce((c.e ->> 'obfuscated')::boolean, false), c.e ->> 'build_id',
            coalesce(nullif(c.e -> 'keys', 'null'), '{}'), coalesce(nullif(c.e -> 'logs', 'null'), '[]'),
-           c.app ->> 'version', c.app ->> 'build', v_device ->> 'platform', v_device ->> 'os_version',
-           v_device ->> 'model', public.crashlytics_at(c.e -> 'at')
+           c.app ->> 'version', c.app ->> 'build', c.app ->> 'package', v_device ->> 'platform',
+           v_device ->> 'os_version', v_device ->> 'model', public.crashlytics_at(c.e -> 'at')
       from (select i.e, case when jsonb_typeof(i.e -> 'app') = 'object' then i.e -> 'app' else v_app end as app
               from jsonb_array_elements(v_items) with ordinality as i(e, n)
              where v_ok[i.n::int] and i.e -> 'type' = '"crash"') c
