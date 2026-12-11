@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:url_launcher/link.dart';
 
 import 'backend.dart';
 import 'brand.dart';
@@ -28,6 +31,32 @@ class _CrashesPageState extends State<CrashesPage> {
   var _status = 'all';
   var _sort = 'crashes';
   var _offset = 0;
+  var _query = '';
+  Timer? _typing;
+  // Here, not in the field: the list builds the field lazily, and a field
+  // scrolled away would come back empty while the list stays filtered.
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _typing?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
+  // Asks once typing pauses, not on every key.
+  void _searchChanged(String text) {
+    _typing?.cancel();
+    _typing = Timer(const Duration(milliseconds: 400), () {
+      // The SQL function takes 200 characters, counted as code points.
+      final query = String.fromCharCodes(text.trim().runes.take(200));
+      if (query == _query) return;
+      setState(() {
+        _query = query;
+        _offset = 0;
+      });
+    });
+  }
 
   @override
   void didUpdateWidget(CrashesPage old) {
@@ -68,6 +97,18 @@ class _CrashesPageState extends State<CrashesPage> {
               _offset = 0;
             }),
           ),
+          SizedBox(
+            width: 320,
+            child: TextField(
+              controller: _search,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                labelText: 'Search',
+                hintText: 'Title, exception type or file',
+              ),
+              onChanged: _searchChanged,
+            ),
+          ),
         ],
       ),
       const SizedBox(height: 8),
@@ -80,12 +121,19 @@ class _CrashesPageState extends State<CrashesPage> {
           'p_sort': _sort,
           'p_limit': _pageSize,
           'p_offset': _offset,
+          // Only when searching: a project that has not run the script again
+          // has no p_query, and PostgREST matches arguments by name.
+          if (_query.isNotEmpty) 'p_query': _query,
         },
         builder: (context, d, reload) {
           final issues = (d['issues'] as List<dynamic>)
               .cast<Map<String, dynamic>>();
           if (issues.isEmpty) {
-            return const EmptyState('No crashes in this range.');
+            return EmptyState(
+              _query.isEmpty
+                  ? 'No crashes in this range.'
+                  : 'No issue matches "$_query" in this range.',
+            );
           }
           return Column(
             children: [
@@ -229,6 +277,26 @@ class _IssuePageState extends State<IssuePage> {
                       Chip(label: Text('$label')),
                   ],
                 ),
+                if (d['github_repo'] case final String repo) ...[
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Link(
+                      uri: githubIssueUrl(
+                        repo,
+                        d,
+                        widget.filter,
+                        widget.backend.magicLinkRedirect,
+                      ),
+                      target: LinkTarget.blank,
+                      builder: (context, follow) => OutlinedButton.icon(
+                        onPressed: follow,
+                        icon: const Icon(Icons.open_in_new),
+                        label: const Text('New GitHub issue'),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 IssueEditor(
                   key: ValueKey((issue['status'], issue['notes'])),
@@ -508,4 +576,76 @@ class _CrashDetailState extends State<CrashDetail> {
       ),
     );
   }
+}
+
+/// GitHub's new issue form in [repo] (`owner/name`), filled from an issue's
+/// page [d] (`crashlytics_dash_issue`) read with [filter]: what, where, how
+/// often, the top of its crash's trace, and [dashboard]'s address. The admin
+/// reviews it and submits it; no token. User ids, keys and logs stay out: the
+/// repository may be public.
+Uri githubIssueUrl(
+  String repo,
+  Map<String, dynamic> d,
+  DashFilter filter,
+  String dashboard,
+) {
+  // GitHub refuses longer addresses (about 8 KB); the trace is cut first.
+  const maxLength = 8000;
+  const maxFrames = 20;
+  final issue = d['issue'] as Map<String, dynamic>;
+  final crash = d['crash'] as Map<String, dynamic>?;
+  final trace =
+      '${crash?['symbolicated_stack_trace'] ?? crash?['stack_trace'] ?? ''}'
+          .split('\n')
+          .where((l) => l.trim().isNotEmpty)
+          .toList();
+  final platforms = (d['platforms'] as List<dynamic>)
+      .map((p) => (p as Map<String, dynamic>)['value'])
+      .nonNulls
+      .join(', ');
+  final scope = [
+    filter.label,
+    filter.platform,
+    filter.appVersion,
+  ].nonNulls.join(', ');
+
+  // frames -1 leaves the crash out, for when even its first line is too long.
+  Uri build(int frames) {
+    // Everything here comes from the apps: in a code block, so no Markdown,
+    // link or @mention of it is live.
+    final text = [
+      ?issue['subtitle'],
+      'First seen in ${issue['first_version'] ?? '—'}, last seen in '
+          '${issue['last_version'] ?? '—'}; ${issue['crash_count']} crashes '
+          'in all',
+      'In $scope: ${d['crashes']} crashes of ${d['users']} users, on '
+          '${platforms.isEmpty ? '—' : platforms}',
+      if (crash != null && frames >= 0) ...[
+        '',
+        'Crash at ${formatTime(crash['occurred_at'])}, app '
+            '${crash['app_version'] ?? '—'} (${crash['app_build'] ?? '—'}), '
+            '${[crash['platform'], crash['os_version'], crash['model']].nonNulls.join(' ')}',
+        ...trace.take(frames),
+        if (frames < trace.length) '…',
+      ],
+    ].join('\n');
+    final fence =
+        '`' *
+        RegExp('`+')
+            .allMatches(text)
+            .fold(3, (n, m) => m[0]!.length < n ? n : m[0]!.length + 1);
+    return Uri.https('github.com', '/$repo/issues/new', {
+      'title': issue['title'],
+      'body':
+          '$fence\n$text\n$fence\n\nDashboard: $dashboard (Crashes, search '
+          'for the title; issue ${issue['id']})\n',
+    });
+  }
+
+  var frames = trace.length < maxFrames ? trace.length : maxFrames;
+  var url = build(frames);
+  while (frames >= 0 && url.toString().length > maxLength) {
+    url = build(--frames);
+  }
+  return url;
 }

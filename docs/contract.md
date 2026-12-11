@@ -282,7 +282,7 @@ functions below. `service_role` can read every table.
 
 | Table | Key | Holds |
 |---|---|---|
-| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60) |
+| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60), `github_repo` (null; `owner/name`, where the dashboard opens prefilled GitHub issues) |
 | `crashlytics_installs` | `install_id uuid` | first/last seen, latest `user_id`, `auth_user_id`, platform, os_version, model, manufacturer, locale, app version/build, `properties jsonb`, rate-limit window |
 | `crashlytics_sessions` | `id uuid` | install, started/last seen, app version/build, platform, `user_id`, `crashed boolean` (set when a fatal crash of that session arrives) |
 | `crashlytics_events` | `id uuid` | install, session, name, params, user_id, app version, platform, occurred/received |
