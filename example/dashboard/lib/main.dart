@@ -1,3 +1,6 @@
+// shortcut: material.dart is deprecated after Flutter 3.47 for material_ui;
+// kept like the example's until the dashboard's own work moves it there.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 void main() => runApp(const DashboardApp());

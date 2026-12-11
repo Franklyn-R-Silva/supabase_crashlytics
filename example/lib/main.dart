@@ -1,3 +1,7 @@
+// shortcut: material.dart is deprecated after Flutter 3.47 for material_ui,
+// which Flutter 3.35 (the floor CI analyzes this file on) does not have; move
+// to material_ui when the floor does.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:supabase/supabase.dart';
 import 'package:supabase_crashlytics/supabase_crashlytics.dart';
