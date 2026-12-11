@@ -174,6 +174,24 @@ void main() {
       expect(backend.calls.first.$1, 'overview');
     });
 
+    testWidgets('offers to save the password only once it worked, and shows '
+        'it on request', (tester) async {
+      await start(tester);
+      bool saved() => tester.testTextInput.log.any(
+        (c) => c.method == 'TextInput.finishAutofillContext' && c.arguments,
+      );
+      final password = find.widgetWithText(TextField, 'Password');
+      expect(tester.widget<TextField>(password).obscureText, isTrue);
+      await tester.tap(find.byTooltip('Show password'));
+      await tester.pump();
+      expect(tester.widget<TextField>(password).obscureText, isFalse);
+
+      await signIn(tester, 'wrong');
+      expect(saved(), isFalse);
+      await signIn(tester, 'secret');
+      expect(saved(), isTrue);
+    });
+
     testWidgets('with a magic link, back to this page', (tester) async {
       await start(tester);
       expect(
@@ -278,6 +296,25 @@ void main() {
         _key: 'anon-key',
       });
       backend.userId = 'u-1';
+    });
+
+    testWidgets('on a phone, every page fits, with the pages at the bottom', (
+      tester,
+    ) async {
+      await start(tester);
+      // A layout overflow fails the test: the four pages must fit 390 px.
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(find.byType(NavigationRail), findsNothing);
+      for (final page in ['Crashes', 'Analytics', 'Performance', 'Overview']) {
+        await tester.tap(find.text(page).last);
+        await tester.pumpAndSettle();
+        if (page == 'Analytics') {
+          // The event rows used to be left out on a phone.
+          expect(find.text('4 events · 3 users'), findsOneWidget);
+        }
+      }
     });
 
     testWidgets('every page reads with the same range and filters', (
