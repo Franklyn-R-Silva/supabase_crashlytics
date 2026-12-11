@@ -66,8 +66,12 @@ excluded from backups. On Android it is under the app's files directory, which
 Auto Backup includes unless your backup rules exclude
 `supabase_crashlytics/`.
 
-Custom keys and logs are kept in memory for the run, never in the queue.
-Android also keeps the last copy the native side received (install, session,
+Custom keys and logs are kept in memory for the run, and copied into every
+crash recorded during it (up to 64 of each). So they are on the device with
+the crash: in the queue until it is sent or deleted (while crash collection
+is off, until the app sends or deletes the unsent reports), and in a native
+crash's report file until the next launch moves it into the queue. Android
+also keeps the last copy the native side received (install, session,
 user id, keys, logs, app version) in the plugin's own SharedPreferences file,
 `dev.devfrs.supabase_crashlytics`, so that an ANR read at the next launch
 carries the metadata of the run that hung.

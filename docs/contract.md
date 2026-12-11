@@ -343,8 +343,12 @@ Queue limits: 1000 items or 2 MiB serialized. When full, drop the oldest
 `event` first, then the oldest `trace`, then `user_property`, then `session`,
 and crashes last. An item recorded with the `id` of a queued one replaces it.
 
-Custom keys and logs are kept in memory only, for the run: they go into crash
-items and, through `setMetadata`, native reports, never into storage.
+Custom keys and logs are kept in memory for the run, never under keys of
+their own. They are copied into every crash item, which stays in the queue
+until it is sent or deleted (held while crash collection is off), and through
+`setMetadata` into native reports, which stay in their files until the next
+launch queues them. Android also keeps the last `setMetadata` payload in the
+plugin's own SharedPreferences, for an ANR read at the next launch.
 
 A new `install_id` (`resetAnalyticsData()`) starts a new session too: the
 server ignores a `session` sent again under another install.
