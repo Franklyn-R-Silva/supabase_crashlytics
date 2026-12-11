@@ -3,6 +3,7 @@ package dev.devfrs.supabase_crashlytics
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Writes a `jvm` report for an uncaught exception, synchronously because the process dies right
@@ -24,26 +25,41 @@ internal class JvmCrashHandler(
         if (previous != null) previous.uncaughtException(thread, error) else error.printStackTrace()
     }
 
-    private fun jvmReport(thread: Thread, error: Throwable, id: String) = report(
-        id = id,
-        kind = "jvm",
-        atMs = System.currentTimeMillis(),
-        exceptionType = error.javaClass.name,
-        message = error.message,
-        thread = thread.name,
-        stackTrace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString(),
-        frames = error.stackTrace.take(MAX_FRAMES).map {
-            javaFrame("${it.className}.${it.methodName}", it.fileName, it.lineNumber.takeIf { line -> line >= 0 })
-        },
-        metadata = metadata(),
-    )
+    private fun jvmReport(thread: Thread, error: Throwable, id: String): org.json.JSONObject {
+        // The innermost cause says what went wrong; wrappers such as RuntimeException("Unable to
+        // start activity", cause) would put unrelated crashes in one issue. The whole chain stays
+        // in stack_trace.
+        var root = error
+        for (i in 0 until MAX_CAUSES) root = root.cause ?: break
+        return report(
+            id = id,
+            kind = "jvm",
+            atMs = System.currentTimeMillis(),
+            exceptionType = root.javaClass.name,
+            message = root.message,
+            thread = thread.name,
+            stackTrace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString(),
+            frames = root.stackTrace.take(MAX_FRAMES).map {
+                javaFrame("${it.className}.${it.methodName}", it.fileName, it.lineNumber.takeIf { line -> line >= 0 })
+            },
+            metadata = metadata(),
+        )
+    }
 
     companion object {
-        /** Wraps the current default handler; a second call changes nothing. */
+        // A cause chain can loop (initCause on an ancestor); this many is deeper than any real one.
+        private const val MAX_CAUSES = 64
+        private val installed = AtomicBoolean(false)
+
+        /**
+         * Wraps the current default handler, once per process: a second engine, or another SDK that
+         * wrapped this handler since, must not get a second one in the chain (one report per crash).
+         */
         fun install(store: ReportStore, metadata: () -> String?) {
-            val current = Thread.getDefaultUncaughtExceptionHandler()
-            if (current is JvmCrashHandler) return
-            Thread.setDefaultUncaughtExceptionHandler(JvmCrashHandler(store, metadata, current))
+            if (!installed.compareAndSet(false, true)) return
+            Thread.setDefaultUncaughtExceptionHandler(
+                JvmCrashHandler(store, metadata, Thread.getDefaultUncaughtExceptionHandler()),
+            )
         }
     }
 }

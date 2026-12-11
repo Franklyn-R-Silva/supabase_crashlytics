@@ -2,7 +2,10 @@ group = "dev.devfrs.supabase_crashlytics"
 version = "1.0-SNAPSHOT"
 
 buildscript {
-    val kotlinVersion = "2.5.0"
+    // The newest Kotlin Gradle plugin that still supports what Flutter 3.35 (pubspec's minimum)
+    // accepts in an app: Gradle 8.3 and AGP 8.1.1. 2.3 needs AGP 8.2.2 and 2.5 Gradle 8.14;
+    // .github/dependabot.yml holds the bumps back.
+    val kotlinVersion = "2.2.21"
     repositories {
         google()
         mavenCentral()
@@ -48,6 +51,19 @@ android {
 
     compileSdk = 36
 
+    // The app's NDK (Flutter pins one per release; its root build script evaluates :app first):
+    // any other version is a second ~700 MB download for every app build.
+    rootProject.findProject(":app")?.extensions?.findByName("android")
+        ?.withGroovyBuilder { getProperty("ndkVersion") as String? }
+        ?.let { ndkVersion = it }
+
+    // libsupabase_crashlytics.so: the signal handler in ../src and its JNI glue.
+    externalNativeBuild {
+        cmake {
+            path = file("CMakeLists.txt")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -64,6 +80,7 @@ android {
 
     defaultConfig {
         minSdk = 21
+        consumerProguardFiles("consumer-rules.pro")
     }
 
     testOptions {

@@ -59,6 +59,11 @@ updates:
     directory: /android
     schedule:
       interval: monthly
+    # Kotlin Gradle plugin 2.3 needs AGP 8.2.2 and 2.5 Gradle 8.14, but apps on
+    # Flutter 3.35 (pubspec's minimum) may use AGP 8.1.1 and Gradle 8.3.
+    ignore:
+      - dependency-name: "org.jetbrains.kotlin:kotlin-gradle-plugin"
+        versions: [">= 2.3.0"]
     cooldown:
       default-days: 7
     commit-message:

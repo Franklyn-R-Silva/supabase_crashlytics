@@ -30,6 +30,10 @@
 #include <sys/syscall.h>
 #endif
 
+#if defined(__APPLE__)
+#include "sbc_apple.h"
+#endif
+
 // Unwinding strategy, chosen per architecture.
 //
 // arm64 (Android and Apple) walks the frame-record chain (x29) from the
@@ -55,7 +59,7 @@
 
 #define SBC_MAX_FRAMES 128
 #define SBC_MAX_IMAGES 1024
-#define SBC_METADATA_CAP (256 * 1024)
+#define SBC_METADATA_CAP (1024 * 1024)
 #define SBC_DIR_CAP 512
 // A frame pointer further than this above sp is not on this thread's stack.
 #define SBC_MAX_STACK ((uintptr_t)64 * 1024 * 1024)
@@ -74,6 +78,9 @@ static int g_installed;
 static char g_dir[SBC_DIR_CAP];
 static unsigned char g_seed[16];
 static struct sigaction g_previous[SBC_SIGNAL_COUNT];
+// Opened at install and closed first thing in the handler, so a process out
+// of descriptors still has one for the report and two for the unwinder's pipe.
+static atomic_int g_spare_fds[3] = {-1, -1, -1};
 
 // Set once a handler runs. Writers check it under g_lock and stop, so they
 // never overwrite the buffer the handler is reading: each writer fills the
@@ -162,6 +169,7 @@ int sbc_install(const char *reports_dir) {
       }
 
       sbc_snapshot_images_locked();
+      for (int i = 0; i < 3; i++) atomic_store(&g_spare_fds[i], open("/dev/null", O_RDONLY | O_CLOEXEC));
 
       size_t stack_size = (size_t)SIGSTKSZ * 4;
       if (stack_size < 64 * 1024) stack_size = 64 * 1024;
@@ -172,6 +180,11 @@ int sbc_install(const char *reports_dir) {
         ss.ss_size = stack_size;
         if (ss.ss_sp != NULL && sigaltstack(&ss, NULL) != 0) free(ss.ss_sp);
       }
+#if defined(__APPLE__)
+      // sigaltstack covers this thread only; the hook gives every thread
+      // started later one too, so a stack overflow there is reported.
+      sbc_apple_install_thread_altstacks();
+#endif
 
       struct sigaction sa;
       memset(&sa, 0, sizeof sa);
@@ -635,29 +648,35 @@ static void sbc_write_report(int sig, const siginfo_t *info, const uintptr_t *pc
   if (failed || rename(tmp_path, json_path) != 0) unlink(tmp_path);
 }
 
-static void sbc_restore(int sig) {
+// Restores the previous action of sig and hands it the signal with the
+// original siginfo (fault address, MTE and MCE codes, sender), delivered as
+// this handler returns and before the interrupted code runs again. Asynchronous
+// faults (SEGV_MTEAERR, BUS_MCEERR_AO) would not happen again by themselves,
+// and abort() or kill() never do.
+static void sbc_chain(int sig, siginfo_t *info) {
   for (int i = 0; i < SBC_SIGNAL_COUNT; i++) {
     if (g_signals[i] == sig) sigaction(sig, &g_previous[i], NULL);
   }
-}
-
-// A fault re-executes its instruction when the handler returns and so reaches
-// the previous handler with the original siginfo (fault address included);
-// anything sent by kill/abort, and traps whose pc is already past the
-// instruction, have to be sent again. The signal is blocked until this
-// handler returns, so the previous handler runs right after.
-static void sbc_resend(int sig, const siginfo_t *info) {
+#if defined(__linux__) || defined(__ANDROID__)
+  if (syscall(SYS_rt_tgsigqueueinfo, getpid(), (pid_t)syscall(SYS_gettid), sig, info) != 0) raise(sig);
+#else
+  // Darwin has no way to send a siginfo: a fault runs into the previous
+  // handler again when this one returns, anything else is raised.
   if (sig == SIGABRT || sig == SIGTRAP || sbc_from_kill(info)) raise(sig);
+#endif
 }
 
 static void sbc_handle(int sig, siginfo_t *info, void *context) {
   int saved_errno = errno;
   if (atomic_exchange(&g_handling, 1) != 0) {
     // A second signal, on this thread or another: straight to the previous handler.
-    sbc_restore(sig);
-    sbc_resend(sig, info);
+    sbc_chain(sig, info);
     errno = saved_errno;
     return;
+  }
+  for (int i = 0; i < 3; i++) {
+    int fd = atomic_exchange(&g_spare_fds[i], -1);
+    if (fd >= 0) close(fd);
   }
   const char *metadata = atomic_load(&g_metadata_current);
   const sbc_table *images = atomic_load(&g_images_current);
@@ -669,7 +688,10 @@ static void sbc_handle(int sig, siginfo_t *info, void *context) {
   int count = sbc_unwind(&regs, pcs);
   sbc_write_report(sig, info, pcs, count, metadata, images);
 
-  for (int i = 0; i < SBC_SIGNAL_COUNT; i++) sbc_restore(g_signals[i]);
-  sbc_resend(sig, info);
+  sbc_chain(sig, info);
+  // Normally the previous handler ends the process. One that recovers (or
+  // SIG_IGN) lets it go on: the other signals stay handled and metadata
+  // updates resume.
+  atomic_store(&g_handling, 0);
   errno = saved_errno;
 }

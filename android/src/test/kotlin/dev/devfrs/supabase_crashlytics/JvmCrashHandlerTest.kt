@@ -30,7 +30,14 @@ class JvmCrashHandlerTest {
         }
     }
 
-    private fun fail(): Nothing = throw IllegalStateException("cart is empty", IOException("disk gone"))
+    private fun readCart(): Nothing = throw IOException("disk gone")
+
+    private fun fail(): Nothing =
+        try {
+            readCart()
+        } catch (e: IOException) {
+            throw IllegalStateException("cart is empty", e)
+        }
 
     @Test
     fun writesTheReportAndThenCallsThePreviousHandler() {
@@ -51,12 +58,15 @@ class JvmCrashHandlerTest {
         assertEquals("jvm", report.getString("kind"))
         assertEquals(true, report.getBoolean("fatal"))
         assertTrue(report.getLong("at_ms") in before..System.currentTimeMillis())
-        assertEquals("java.lang.IllegalStateException", report.getString("exception_type"))
-        assertEquals("cart is empty", report.getString("message"))
+        // The root cause groups the crash; the whole chain stays in the trace.
+        assertEquals("java.io.IOException", report.getString("exception_type"))
+        assertEquals("disk gone", report.getString("message"))
         assertEquals("worker-7", report.getString("thread"))
-        assertTrue(report.getString("stack_trace").contains("Caused by: java.io.IOException: disk gone"))
+        val trace = report.getString("stack_trace")
+        assertTrue(trace.startsWith("java.lang.IllegalStateException: cart is empty"))
+        assertTrue(trace.contains("Caused by: java.io.IOException: disk gone"))
         val frame = report.getJSONArray("frames").getJSONObject(0)
-        assertEquals("dev.devfrs.supabase_crashlytics.JvmCrashHandlerTest.fail", frame.getString("symbol"))
+        assertEquals("dev.devfrs.supabase_crashlytics.JvmCrashHandlerTest.readCart", frame.getString("symbol"))
         assertEquals("JvmCrashHandlerTest.kt", frame.getString("file"))
         assertTrue(frame.getInt("line") > 0)
         assertTrue(frame.isNull("module") && frame.isNull("address") && frame.isNull("offset"))
@@ -90,18 +100,29 @@ class JvmCrashHandlerTest {
     }
 
     @Test
-    fun installingTwiceWrapsThePreviousHandlerOnce() {
-        val previous = Previous()
-        Thread.setDefaultUncaughtExceptionHandler(previous)
+    fun aCauseLoopEndsAtSomeCause() {
         val store = ReportStore(temp.root)
+        val a = RuntimeException("a")
+        val b = IllegalStateException("b", a)
+        a.initCause(b)
+
+        JvmCrashHandler(store, { null }, Previous()).uncaughtException(Thread.currentThread(), a)
+
+        val type = JSONObject(store.pending().single()["json"]!!).getString("exception_type")
+        assertTrue(type == "java.lang.RuntimeException" || type == "java.lang.IllegalStateException")
+    }
+
+    @Test
+    fun theHandlerIsInstalledOncePerProcessEvenWhenWrappedSince() {
+        val store = ReportStore(temp.root)
+        // Another test may have installed it already; either way at most one is in the chain.
+        JvmCrashHandler.install(store) { null }
+        // What another crash SDK installed later does: wrap whatever is there.
+        val wrapper = Previous()
+        Thread.setDefaultUncaughtExceptionHandler(wrapper)
 
         JvmCrashHandler.install(store) { null }
-        val installed = Thread.getDefaultUncaughtExceptionHandler()
-        JvmCrashHandler.install(store) { null }
 
-        assertSame(installed, Thread.getDefaultUncaughtExceptionHandler())
-        installed!!.uncaughtException(Thread.currentThread(), RuntimeException())
-        assertEquals(1, previous.calls.size)
-        assertEquals(1, store.pending().size)
+        assertSame(wrapper, Thread.getDefaultUncaughtExceptionHandler())
     }
 }

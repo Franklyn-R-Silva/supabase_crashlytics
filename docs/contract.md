@@ -360,6 +360,10 @@ Report files: Android `context.filesDir/supabase_crashlytics/reports/`, iOS
 written to `<id>.tmp` and renamed to `<id>.json`, so a half-written file is
 never read. Files older than 30 days are deleted at `initialize`.
 
+Android also keeps the last `setMetadata` JSON and the process id in the
+plugin's own SharedPreferences file (`dev.devfrs.supabase_crashlytics`), so an
+ANR read at the next launch gets the metadata of the run that hung.
+
 ### 5.1 Native report file
 
 ```json
@@ -393,15 +397,37 @@ never read. Files older than 30 days are deleted at `initialize`.
 - `kind`/`exception_type`: `jvm` with the exception class; `nsexception`
   with the exception name; `signal` with `SIGSEGV`, `SIGBUS`, `SIGABRT`,
   `SIGILL`, `SIGFPE` or `SIGTRAP`; `anr` with `ANR`.
-- `images` lists the loaded modules of a native crash, so the offset of each
-  frame can be symbolicated later; empty for `jvm` and `anr`.
+- `jvm`: `exception_type`, `message` and `frames` come from the root cause
+  (the innermost `Caused by`), so crashes group by what went wrong rather than
+  by the wrapper; `stack_trace` keeps the whole chain. Frames have `symbol`
+  `class.method`, `file`, `line` (null when unknown) and no module, address or
+  offset.
+- `signal`: `message` is the `si_code` name and, for a fault, the address
+  (`SEGV_MAPERR at 0x0000000000000010`, padded to the pointer width); a signal
+  sent by `kill`/`raise`/`abort` has the code alone (`SI_TKILL`). Frame 0 is
+  the pc of the interrupted code; the others are return addresses, not moved
+  back to the call instruction. `stack_trace` has one line per frame,
+  `#00 pc 0x<offset, pointer width>  <module> (BuildId: <id>)`, like a tombstone.
+- `anr` (Android 11+, from `ApplicationExitInfo` with `REASON_ANR`, read at the
+  next `initialize`): `at_ms` is when the process ended, `message` the exit's
+  description, `stack_trace` its trace (at most 128 KiB), `frames` the `at`
+  lines of the `"main"` thread. The `id` is derived from the install's
+  `lastUpdateTime`, the pid and the timestamp, so an exit read twice is one
+  crash on the server. `metadata` is the one kept from the process that hung
+  (same pid), `{}` otherwise. Exits from before the package was last updated
+  are skipped.
+- `images` lists the modules the frames point into, so the offset of each
+  frame can be symbolicated later; empty for `jvm` and `anr`. `build_id` is
+  null for a module without one.
 - The Dart side turns a report into a `crash` item: `id`, `kind`, `fatal`,
   `at` from `at_ms`, `user_id`/`session_id`/`keys`/`logs`/`app` from
   `metadata`, and `build_id` of the module of the first in-app frame.
   `obfuscated` is true when any native frame has no symbol, and for `jvm` and
   `anr` reports read by a release build (R8 may have renamed the classes;
-  `retrace` leaves readable names as they are). Native reports are not
-  truncated on the device: the Dart side applies the limits of section 2.2.
+  `retrace` leaves readable names as they are). The Dart side applies the
+  limits of section 2.2; on the device only Android's `jvm` and `anr` reports
+  are capped (stack trace 128 KiB, message 4 KiB, 256 frames), so a report
+  file stays bounded.
 - After an uncaught NSException, the iOS handler restores the previous
   SIGABRT action before chaining, so the `abort()` that follows does not
   produce a second report.
@@ -427,14 +453,25 @@ void sbc_refresh_images(void);                // re-snapshots loaded modules
   `close`, `rename`. No `malloc`, no `printf`, no locks. Strings that need
   escaping (module names, metadata) are escaped when they are captured, not
   in the handler.
-- After writing, restore the previous handler and re-raise the signal, so the
-  system crash report (tombstone, iOS crash log) still happens.
+- After writing, restore the previous action of that signal and send the
+  signal again with its original siginfo (`rt_tgsigqueueinfo` to the same
+  thread on Linux and Android), delivered as the handler returns, so the
+  system crash report (tombstone, iOS crash log) still happens with the real
+  fault address and code, asynchronous faults (`SEGV_MTEAERR`,
+  `BUS_MCEERR_AO`) included. Darwin cannot send a siginfo: a fault runs into
+  the previous handler again when the handler returns, any other signal is
+  raised. Should the previous handler recover, the process goes on with the
+  other signals still handled and metadata updates working.
 - A second signal while the handler runs goes straight to the previous
   handler.
+- Three descriptors on `/dev/null`, opened by `sbc_install` and closed first
+  thing in the handler, leave room for the report and the unwinder in a
+  process that ran out of descriptors.
 - The module table holds at least 1024 images (an iOS process has several
   hundred dyld images) with paths of up to 511 bytes; the metadata buffer holds
-  at least 256 KiB, which fits the largest payload the limits of section 2.2
-  allow, and is never cut in the middle of a JSON value.
+  1 MiB, more than the largest payload the limits of section 2.2 allow, and
+  is never cut in the middle of a JSON value: a longer one is replaced by
+  `{"truncated":true}`.
 - On Apple platforms a thread's alternate stack is its own, so `sbc_install`
   also calls `sbc_apple_install_thread_altstacks()` (`src/sbc_apple.h`): a
   libpthread introspection hook gives every thread that starts afterwards a
