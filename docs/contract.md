@@ -368,7 +368,9 @@ never read. Files older than 30 days are deleted at `initialize`.
   (`dl_iterate_phdr`, dyld), so section 6 can tell the app's code from the
   system's. Fingerprints and titles use only the file name, which is the same
   on every install. Addresses, offsets and bases are `0x` plus lowercase hex
-  without padding; `build_id` is lowercase hex (Mach-O UUIDs without dashes).
+  without padding; `build_id` is lowercase hex (Mach-O UUIDs without dashes),
+  or `null` for a module without one. `metadata` is `{}` until the first
+  `setMetadata`.
 
 - `kind`/`exception_type`: `jvm` with the exception class; `nsexception`
   with the exception name; `signal` with `SIGSEGV`, `SIGBUS`, `SIGABRT`,

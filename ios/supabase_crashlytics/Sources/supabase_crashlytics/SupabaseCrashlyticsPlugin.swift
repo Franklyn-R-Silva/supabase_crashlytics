@@ -3,9 +3,6 @@ import UIKit
 
 /// The `supabase_crashlytics` method channel of docs/contract.md section 5.
 public class SupabaseCrashlyticsPlugin: NSObject, FlutterPlugin {
-  /// The last `setMetadata` payload, which the crash handlers copy into reports.
-  private(set) var metadata: [String: Any]?
-
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(
       name: "supabase_crashlytics", binaryMessenger: registrar.messenger())
@@ -13,24 +10,38 @@ public class SupabaseCrashlyticsPlugin: NSObject, FlutterPlugin {
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    let arguments = call.arguments as? [String: Any]
     switch call.method {
     case "initialize":
+      do {
+        try NativeCrash.install(
+          reportsDirName: arguments?["reports_dir_name"] as? String ?? "supabase_crashlytics")
+      } catch {
+        // The device info is still worth having without the crash handlers.
+        NSLog("supabase_crashlytics: the crash handlers were not installed: %@", "\(error)")
+      }
       result([
         "os_version": UIDevice.current.systemVersion,
         "model": Self.machine(),
         "manufacturer": "Apple",
       ])
     case "setMetadata":
-      metadata = call.arguments as? [String: Any]
-      result(nil)
+      result(
+        NativeCrash.setMetadata(call.arguments)
+          ? nil
+          : FlutterError(
+            code: "invalid-argument", message: "setMetadata takes a JSON object", details: nil))
     case "pendingReports":
-      // [{"id", "json"}], oldest first.
-      result([[String: String]]())
+      result(NativeCrash.store?.pending() ?? [])
     case "deleteReports":
+      NativeCrash.store?.delete(ids: arguments?["ids"] as? [String] ?? [])
       result(nil)
     case "crash":
+      let kind = arguments?["kind"] as? String ?? ""
       result(
-        FlutterError(code: "unimplemented", message: "crash is not implemented yet", details: nil))
+        NativeCrash.crashForTest(kind: kind)
+          ? nil
+          : FlutterError(code: "unsupported", message: "iOS has no \(kind) crash", details: nil))
     default:
       result(FlutterMethodNotImplemented)
     }

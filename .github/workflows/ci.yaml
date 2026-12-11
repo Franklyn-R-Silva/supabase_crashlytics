@@ -269,7 +269,7 @@ jobs:
   ios:
     name: ios
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -280,9 +280,29 @@ jobs:
           channel: stable
           cache: true
 
+      # The macOS host's dyld and libpthread are iOS's, so the module table and
+      # the per-thread alternate stacks are tested here, with the real ones.
+      - name: Test the Apple C
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -o "$RUNNER_TEMP/images_test" ios/Tests/sbc_images_apple_test.c
+          "$RUNNER_TEMP/images_test"
+
       - name: Build the example app
         working-directory: example
         run: flutter build ios --debug --no-codesign
+
+      # The plugin's XCTests live in the example's RunnerTests target. A
+      # simulator build signs ad hoc, so no team is needed.
+      - name: Run the XCTests
+        working-directory: example
+        run: |
+          flutter build ios --simulator --debug --config-only
+          udid="$(xcrun simctl list --json devices available | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for r in runtimes if ".iOS-" in r for d in runtimes[r] if d["name"].startswith("iPhone")))
+          ')"
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination "id=$udid"
 
   # The web dashboard: its own package, analyzed, tested and built the way the
   # pages workflow deploys it.

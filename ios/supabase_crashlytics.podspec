@@ -6,7 +6,14 @@ Pod::Spec.new do |s|
   s.license          = { :file => '../LICENSE' }
   s.author           = { 'Franklyn R. Silva' => 'https://devfrs.com' }
   s.source           = { :path => '.' }
-  s.source_files = 'supabase_crashlytics/Sources/supabase_crashlytics/**/*'
+  # The Swift package's two targets in one pod: the Swift, and the C shared
+  # with Android through forwarder files, since a pod only takes files inside
+  # its folder.
+  s.source_files = 'supabase_crashlytics/Sources/**/*.{swift,c,h}'
+  s.public_header_files = 'supabase_crashlytics/Sources/supabase_crashlytics_native/include/*.h'
+  s.resource_bundles = {
+    'supabase_crashlytics_privacy' => ['supabase_crashlytics/Sources/supabase_crashlytics/PrivacyInfo.xcprivacy']
+  }
   s.dependency 'Flutter'
   s.platform = :ios, '13.0'
 

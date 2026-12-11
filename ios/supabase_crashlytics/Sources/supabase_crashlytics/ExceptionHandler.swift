@@ -12,11 +12,11 @@ enum ExceptionHandler {
   private static var previous: (@convention(c) (NSException) -> Void)?
   private static var previousAbort = sigaction()
   private static let lock = NSLock()
-  private static var lastMetadata: [String: Any]?
+  private static var lastMetadata: [String: Any] = [:]
 
-  /// The last `setMetadata` payload, copied into every report. It is set on the
-  /// main thread and read on whichever thread threw.
-  static var metadata: [String: Any]? {
+  /// The last `setMetadata` payload, copied into every report, `{}` before the
+  /// first one. It is set on the main thread and read on whichever thread threw.
+  static var metadata: [String: Any] {
     get {
       lock.lock()
       defer { lock.unlock() }
@@ -90,16 +90,13 @@ enum ExceptionHandler {
         "symbol": none, "file": none, "line": none,
       ])
       if seen.insert(base).inserted {
-        var uuid = [UInt8](repeating: 0, count: 16)
-        let buildId =
-          sbc_macho_uuid(header, &uuid) != 0
-          ? uuid.map { String(format: "%02x", $0) }.joined() : ""
-        images.append(["name": module, "base": hex(base), "build_id": buildId])
+        images.append([
+          "name": module, "base": hex(base), "build_id": buildId(ofImageAt: header),
+        ])
       }
     }
     let thread: String = Thread.isMainThread ? "main" : (Thread.current.name ?? "")
     let message: Any = exception.reason ?? none
-    let metadata: Any = self.metadata ?? none
     return [
       "v": 1,
       "id": id,
@@ -114,6 +111,15 @@ enum ExceptionHandler {
       "images": images,
       "metadata": metadata,
     ]
+  }
+
+  /// The image's LC_UUID as 32 lowercase hex characters, or null without one.
+  static func buildId(ofImageAt header: UnsafeRawPointer) -> Any {
+    var uuid = [UInt8](repeating: 0, count: 16)
+    if sbc_macho_uuid(header, &uuid) == 0 {
+      return NSNull()
+    }
+    return uuid.map { String(format: "%02x", $0) }.joined()
   }
 
   private static func hex(_ value: UInt) -> String {
