@@ -4,14 +4,19 @@ publish_to: none
 version: 0.1.0+1
 
 environment:
-  sdk: ^3.9.0
+  sdk: ^3.11.0
 
+# Pinned: an app deployed from main, so a new release reaches the site only
+# through a reviewed bump.
 dependencies:
+  fl_chart: 1.3.2
   flutter:
     sdk: flutter
+  shared_preferences: 2.5.6
+  supabase_flutter: 2.18.4
 
 dev_dependencies:
-  flutter_lints: ^6.0.0
+  flutter_lints: 6.0.0
   flutter_test:
     sdk: flutter
 

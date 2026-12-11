@@ -1,0 +1,107 @@
+import 'dart:async';
+
+import 'package:fl_chart/fl_chart.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_crashlytics_dashboard/src/overview.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
+
+import 'fake_backend.dart';
+import 'support.dart';
+
+void main() {
+  late FakeBackend backend;
+
+  setUp(() => backend = FakeBackend(userId: 'u-1'));
+
+  testWidgets('shows crash-free rates, active users, crashes, issues and '
+      'charts per day', (tester) async {
+    await pumpPage(tester, OverviewPage(backend: backend, filter: march));
+
+    expect(backend.last('overview'), march.params);
+    for (final text in [
+      '33.33%',
+      '1 of 3',
+      '66.67%',
+      '4 of 6',
+      '8',
+      '2 fatal',
+    ]) {
+      expect(find.text(text), findsOneWidget, reason: text);
+    }
+    expect(find.text('Active users, 30 days'), findsOneWidget);
+    expect(find.text('Regressed issues'), findsOneWidget);
+    expect(find.byType(LineChart), findsNWidgets(2));
+    expect(find.byType(BarChart), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(
+        RegExp('Crashes from 2026-03-01 to 2026-03-03: 2, 5, 1'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Nothing was recorded'), findsNothing);
+  });
+
+  testWidgets('a spinner while it loads', (tester) async {
+    final answer = Completer<Map<String, dynamic>>();
+    backend.answers['overview'] = answer.future;
+    useLargeWindow(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: OverviewPage(backend: backend, filter: march),
+        ),
+      ),
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    answer.complete(fixtures()['overview']! as Map<String, dynamic>);
+    await tester.pumpAndSettle();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('33.33%'), findsOneWidget);
+  });
+
+  testWidgets('an error, and retry', (tester) async {
+    backend.answers['overview'] = const PostgrestException(
+      message: 'crashlytics: not an admin',
+      code: '42501',
+    );
+    await pumpPage(tester, OverviewPage(backend: backend, filter: march));
+    expect(find.text('crashlytics: not an admin (42501)'), findsOneWidget);
+
+    backend.answers['overview'] = fixtures()['overview']!;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('33.33%'), findsOneWidget);
+    expect(backend.calls, hasLength(2));
+  });
+
+  testWidgets('nothing in the range: says so, and no rates', (tester) async {
+    backend.answers['overview'] = {
+      'crash_free_users': {'total': 0, 'crash_free': 0, 'rate': null},
+      'crash_free_sessions': {'total': 0, 'crash_free': 0, 'rate': null},
+      'dau': 0,
+      'wau': 0,
+      'mau': 0,
+      'crashes': 0,
+      'fatal_crashes': 0,
+      'new_issues': 0,
+      'regressed_issues': 0,
+      'daily': [
+        {
+          'day': '2026-03-01',
+          'active_users': 0,
+          'users': 0,
+          'crash_free_users': 0,
+          'sessions': 0,
+          'crash_free_sessions': 0,
+          'crashes': 0,
+        },
+      ],
+    };
+    await pumpPage(tester, OverviewPage(backend: backend, filter: march));
+    expect(find.textContaining('Nothing was recorded'), findsOneWidget);
+    expect(find.text('—'), findsNWidgets(2));
+  });
+}

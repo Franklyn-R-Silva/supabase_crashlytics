@@ -3,8 +3,46 @@
 A Flutter web app that shows what supabase_crashlytics collected, through the
 `crashlytics_dash_*` functions of `supabase/crashlytics.sql`
 ([contract](../../docs/contract.md#9-dashboard)). It is deployed to GitHub
-Pages from `main`.
+Pages from `main`: https://franklyn-r-silva.github.io/supabase_crashlytics/.
+
+- **Overview**: crash-free users and sessions, active users (1, 7 and 30 days),
+  crashes, new and regressed issues, and charts per day.
+- **Crashes**: issues by crashes or users, by status; an issue's versions,
+  devices and OS versions, its crashes with the symbolicated trace when there
+  is one, keys and logs, and its status and notes.
+- **Analytics**: events per day and by name, each event's parameters, and the
+  user properties of the users with a session in the range.
+- **Performance**: app start, HTTP requests, screens and custom traces with
+  p50, p90 and p95, HTTP errors and slow frames; per trace, per day, version,
+  attribute and metric.
+
+Every page reads the same range (whole UTC days, at most 400) and the same
+platform and app version filters. Long ranges are slower on big projects.
+
+## Using it
+
+1. Run `supabase/crashlytics.sql` in the project.
+2. Open the dashboard and enter the project URL and anon key (Project Settings
+   › API). They are kept in this browser only.
+3. Sign in with e-mail and password, or with a link sent by e-mail. For the
+   link, add the dashboard's address to Authentication › URL Configuration ›
+   Redirect URLs. The link signs in existing users only.
+4. The first time, the dashboard shows the SQL that makes you an admin:
+
+   ```sql
+   insert into crashlytics_admins (user_id) values ('<your auth.users id>');
+   ```
+
+Only the users in `crashlytics_admins` see any data; the functions refuse
+everyone else.
+
+## Working on it
 
 ```sh
+flutter test
 flutter run -d chrome
+flutter build web --release --base-href /supabase_crashlytics/
 ```
+
+The widget tests run every page against a fake backend (`test/fake_backend.dart`)
+that answers in the shapes the SQL functions return.
