@@ -1,0 +1,128 @@
+/*
+ * Tests of src/sbc_images_apple.c, run on the macOS host, whose dyld is the
+ * same as iOS's:
+ *   clang -std=c11 -Wall -Wextra -Werror -o images_test ios/Tests/sbc_images_apple_test.c
+ *   ./images_test
+ * The source is included to reach its static helpers.
+ */
+#include "../../src/sbc_images_apple.c"
+
+#include <stdio.h>
+
+static int failures = 0;
+
+#define CHECK(condition)                                         \
+  do {                                                           \
+    if (!(condition)) {                                          \
+      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
+      failures++;                                                \
+    }                                                            \
+  } while (0)
+
+/* A 64-bit Mach-O header followed by an LC_UUID and a __TEXT segment. */
+static union {
+  uint64_t align;
+  uint8_t bytes[sizeof(struct mach_header_64) + sizeof(struct uuid_command) +
+                sizeof(struct segment_command_64)];
+} image;
+
+static void build_image(void) {
+  struct mach_header_64 header = {0};
+  struct uuid_command uuid = {0};
+  struct segment_command_64 text = {0};
+  int i;
+
+  header.magic = MH_MAGIC_64;
+  header.ncmds = 2;
+  header.sizeofcmds = sizeof uuid + sizeof text;
+  uuid.cmd = LC_UUID;
+  uuid.cmdsize = sizeof uuid;
+  for (i = 0; i < 16; i++) uuid.uuid[i] = (uint8_t)(0xa0 + i);
+  text.cmd = LC_SEGMENT_64;
+  text.cmdsize = sizeof text;
+  strcpy(text.segname, SEG_TEXT);
+  text.vmsize = 0x4000;
+  memcpy(image.bytes, &header, sizeof header);
+  memcpy(image.bytes + sizeof header, &uuid, sizeof uuid);
+  memcpy(image.bytes + sizeof header + sizeof uuid, &text, sizeof text);
+}
+
+static void test_macho_read(void) {
+  uint8_t uuid[16];
+  uint64_t size;
+  struct mach_header_64 *header = (struct mach_header_64 *)image.bytes;
+
+  build_image();
+  CHECK(sbc_macho_read((const struct mach_header *)image.bytes, uuid, &size) == 1);
+  CHECK(uuid[0] == 0xa0 && uuid[15] == 0xaf);
+  CHECK(size == 0x4000);
+
+  /* A load command of size 0 would loop forever: the walk stops instead. */
+  ((struct load_command *)(image.bytes + sizeof *header))->cmdsize = 0;
+  CHECK(sbc_macho_read((const struct mach_header *)image.bytes, uuid, &size) == 0);
+
+  build_image();
+  header->magic = MH_MAGIC;
+  CHECK(sbc_macho_read((const struct mach_header *)image.bytes, uuid, &size) == 0);
+  CHECK(sbc_macho_uuid(NULL, uuid) == 0);
+}
+
+static void test_json_basename(void) {
+  char out[256];
+
+  sbc_json_basename("/usr/lib/libobjc.A.dylib", out, sizeof out);
+  CHECK(strcmp(out, "libobjc.A.dylib") == 0);
+  sbc_json_basename("App", out, sizeof out);
+  CHECK(strcmp(out, "App") == 0);
+  sbc_json_basename("/x/a\"b\\c\x01", out, sizeof out);
+  CHECK(strcmp(out, "a\\\"b\\\\c\\u0001") == 0);
+
+  /* Cut before an escape that does not fit, and never inside one. */
+  sbc_json_basename("/x/ab\"", out, 4);
+  CHECK(strcmp(out, "ab") == 0);
+  /* Cut before a multibyte character that does not fit, not inside it. */
+  sbc_json_basename("/x/a\xc3\xa9", out, 3);
+  CHECK(strcmp(out, "a") == 0);
+  sbc_json_basename("/x/a\xc3\xa9", out, 4);
+  CHECK(strcmp(out, "a\xc3\xa9") == 0);
+}
+
+static void test_snapshot(const char *argv0) {
+  static sbc_image images[4096];
+  uintptr_t code = (uintptr_t)&test_snapshot;
+  const char *slash = strrchr(argv0, '/');
+  const char *name = slash != NULL ? slash + 1 : argv0;
+  int count = sbc_images_snapshot(images, 4096);
+  int found = 0;
+  int i;
+
+  CHECK(count > 1);
+  for (i = 0; i < count; i++) {
+    size_t id_length = strlen(images[i].build_id);
+    CHECK(images[i].base < images[i].end);
+    CHECK(id_length == 0 || id_length == 32);
+    if (images[i].base <= code && code < images[i].end) {
+      uint8_t uuid[16];
+      char hex[33];
+      int j;
+      found++;
+      CHECK(strcmp(images[i].name_json, name) == 0);
+      CHECK(sbc_macho_uuid((const void *)images[i].base, uuid) == 1);
+      for (j = 0; j < 16; j++) snprintf(hex + 2 * j, 3, "%02x", uuid[j]);
+      CHECK(strcmp(images[i].build_id, hex) == 0);
+    }
+  }
+  CHECK(found == 1);
+
+  CHECK(sbc_images_snapshot(images, 1) == 1);
+  CHECK(sbc_images_snapshot(images, 0) == 0);
+}
+
+int main(int argc, char **argv) {
+  (void)argc;
+  test_macho_read();
+  test_json_basename();
+  test_snapshot(argv[0]);
+  if (failures == 0) printf("sbc_images_apple: all tests passed\n");
+  return failures == 0 ? 0 : 1;
+}

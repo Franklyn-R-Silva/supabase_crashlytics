@@ -1,0 +1,142 @@
+/*
+ * The Apple side of the module table (sbc_images.h): dyld's loaded images,
+ * with the Mach-O LC_UUID as their build ID. Runs off the signal path only.
+ *
+ * Images loaded after the last snapshot are picked up by the next
+ * sbc_refresh_images(), which the Swift side calls on every setMetadata.
+ * There is no _dyld_register_func_for_add_image callback: it runs under
+ * dyld's lock once per image already loaded and again for every later one,
+ * so re-snapshotting from it would be quadratic at start and calls back into
+ * dyld from inside dyld. Every image of a Flutter app (Runner, Flutter, App,
+ * the plugin frameworks) is loaded before any Dart code runs, so it is already
+ * in the first snapshot, which sbc_install takes when Dart calls initialize.
+ */
+#if defined(__APPLE__)
+
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "sbc_images.h"
+
+static const char sbc_hex_digits[] = "0123456789abcdef";
+
+/* Reads LC_UUID and the size of __TEXT from a 64-bit Mach-O image mapped at
+   `header`. Returns 1 when the image has a UUID. */
+static int sbc_macho_read(const struct mach_header *header, uint8_t uuid[16],
+                          uint64_t *text_size) {
+  const struct mach_header_64 *header64 = (const struct mach_header_64 *)header;
+  const uint8_t *cursor;
+  const uint8_t *end;
+  int found = 0;
+  uint32_t i;
+
+  *text_size = 0;
+  if (header == NULL || header->magic != MH_MAGIC_64) return 0;
+  cursor = (const uint8_t *)(header64 + 1);
+  end = cursor + header64->sizeofcmds;
+  for (i = 0; i < header64->ncmds; i++) {
+    const struct load_command *command = (const struct load_command *)cursor;
+    if (command->cmdsize < sizeof *command ||
+        command->cmdsize > (size_t)(end - cursor)) {
+      break;
+    }
+    if (command->cmd == LC_UUID &&
+        command->cmdsize >= sizeof(struct uuid_command)) {
+      memcpy(uuid, ((const struct uuid_command *)cursor)->uuid, 16);
+      found = 1;
+    } else if (command->cmd == LC_SEGMENT_64 &&
+               command->cmdsize >= sizeof(struct segment_command_64)) {
+      const struct segment_command_64 *segment =
+          (const struct segment_command_64 *)cursor;
+      if (strncmp(segment->segname, SEG_TEXT, sizeof segment->segname) == 0) {
+        *text_size = segment->vmsize;
+      }
+    }
+    cursor += command->cmdsize;
+  }
+  return found;
+}
+
+/* Writes the JSON-escaped base name of `path` into out[cap]. A name that does
+   not fit is cut at a character boundary, so the report stays valid UTF-8. */
+static void sbc_json_basename(const char *path, char *out, size_t cap) {
+  const char *slash = strrchr(path, '/');
+  const unsigned char *p =
+      (const unsigned char *)(slash != NULL ? slash + 1 : path);
+  size_t n = 0;
+
+  for (; *p != '\0'; p++) {
+    char escaped[6];
+    size_t length = 0;
+    if (*p == '"' || *p == '\\') {
+      escaped[length++] = '\\';
+      escaped[length++] = (char)*p;
+    } else if (*p < 0x20) {
+      escaped[length++] = '\\';
+      escaped[length++] = 'u';
+      escaped[length++] = '0';
+      escaped[length++] = '0';
+      escaped[length++] = sbc_hex_digits[*p >> 4];
+      escaped[length++] = sbc_hex_digits[*p & 15];
+    } else {
+      escaped[length++] = (char)*p;
+    }
+    if (n + length >= cap) {
+      if ((*p & 0xC0) == 0x80) {
+        while (n > 0 && ((unsigned char)out[n - 1] & 0xC0) == 0x80) n--;
+        if (n > 0) n--;
+      }
+      break;
+    }
+    memcpy(out + n, escaped, length);
+    n += length;
+  }
+  out[n] = '\0';
+}
+
+int sbc_images_snapshot(sbc_image *out, int max) {
+  int n = 0;
+  uint32_t i;
+
+  /* The count is read on every step because dyld can add images meanwhile;
+     an index that went past the end returns NULL and is skipped. */
+  for (i = 0; i < _dyld_image_count() && n < max; i++) {
+    const struct mach_header *header = _dyld_get_image_header(i);
+    const char *path = _dyld_get_image_name(i);
+    sbc_image *image = &out[n];
+    uint8_t uuid[16];
+    uint64_t text_size;
+    int j;
+
+    if (header == NULL || path == NULL) continue;
+    /* The header is the first byte of __TEXT, so it already is the load
+       address: no _dyld_get_image_vmaddr_slide arithmetic is needed. */
+    image->base = (uintptr_t)header;
+    image->build_id[0] = '\0';
+    if (sbc_macho_read(header, uuid, &text_size)) {
+      for (j = 0; j < 16; j++) {
+        image->build_id[2 * j] = sbc_hex_digits[uuid[j] >> 4];
+        image->build_id[2 * j + 1] = sbc_hex_digits[uuid[j] & 15];
+      }
+      image->build_id[32] = '\0';
+    }
+    image->end = image->base + (uintptr_t)text_size;
+    sbc_json_basename(path, image->name_json, sizeof image->name_json);
+    n++;
+  }
+  return n;
+}
+
+/* For the Swift NSException path, which finds images with dladdr. */
+int sbc_macho_uuid(const void *header, uint8_t uuid[16]) {
+  uint64_t text_size;
+  return sbc_macho_read((const struct mach_header *)header, uuid, &text_size);
+}
+
+#else
+/* ISO C refuses an empty translation unit, and Android may build every src/ file. */
+typedef int sbc_images_apple_unused;
+#endif
