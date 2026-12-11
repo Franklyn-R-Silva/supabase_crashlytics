@@ -37,6 +37,8 @@
 - `first_open_done` and `last_app_version` are stored only once their event is queued (#53, #62).
 - The dashboard labels the y axis of a flat chart (#52, #55).
 - The dashboard says what to do when a sign-in link is opened in another browser (#58).
+- The dashboard fits phones, with the pages in a bottom bar below 600 px (#71, #91).
+- The dashboard is readable by screen readers from the start, and lets password managers save the sign-in (#72, #91).
 - Symbolicate regresses a closed issue when it moves a crash from after the fix into it (#56, #60).
 
 ### Documentation
