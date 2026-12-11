@@ -214,16 +214,20 @@ begin
     test.dash_http('2026-02-20T00:00:00Z', 10000, '200', 9000),
     test.dash_property('plan', 'free')));
 
-  -- Issue 3 closed from the dashboard, then a new crash of it.
+  -- Issue 3 closed from the dashboard, then a new crash of it. Closed on
+  -- 02-20, between z1 and z2, as if the fixture ran then: a crash from
+  -- before closed_at would leave it closed.
   perform test.as_admin();
   v_closed := public.crashlytics_dash_set_issue(test.issue_id('3'), 'closed');
   perform test.act_as('postgres');
   perform test.expect(v_closed ->> 'status', 'closed', 'issue 3 closed');
+  update public.crashlytics_issues set closed_at = '2026-02-20T00:00:00Z' where id = test.issue_id('3');
   perform test.dash_ingest('B', 'android', '1.4.0', 'Pixel 7', '14 (API 34)', jsonb_build_array(
     test.dash_crash('z2', 's4', '2026-03-01T11:30:00Z', '3', false)));
   perform test.expect(row((test.issue(repeat('3', 64))).status, (test.issue(repeat('3', 64))).closed_at,
                           (test.issue(repeat('3', 64))).crash_count)::text,
-                      row('regressed', now(), 2)::text, 'issue 3 regressed, still saying when it was closed');
+                      row('regressed', '2026-02-20T00:00:00Z'::timestamptz, 2)::text,
+                      'issue 3 regressed, still saying when it was closed');
 
   -- As the symbolize command does it; the fingerprint stays, so does the issue.
   perform public.crashlytics_symbolicate(md5('k2')::uuid, 'readable trace', '[]', repeat('1', 64), 'issue 1', null);

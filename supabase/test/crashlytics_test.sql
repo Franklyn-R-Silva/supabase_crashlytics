@@ -1138,7 +1138,7 @@ begin
 end
 $$;
 
-\echo '== a closed issue regresses on a new crash, a muted one stays muted, a duplicate changes neither'
+\echo '== a closed issue regresses on a new crash from since it was closed, a muted one stays muted, a duplicate changes neither'
 do $$
 declare
   v_crash jsonb := test.item('crash');
@@ -1149,17 +1149,30 @@ begin
   perform test.ingest(jsonb_build_array(v_crash));
   perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count)::text,
                       '(closed,1)', 'a duplicate');
-  perform test.ingest(jsonb_build_array(test.item('crash')));
+  -- New here, but from before the issue was closed.
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('at', test.iso(now() - interval '25 hours'))),
+                                        test.item('crash', jsonb_build_object('at', test.iso(now() - interval '1 day 1 second')))));
+  perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count)::text,
+                      '(closed,3)', 'new crashes from before it was closed, counted');
+  -- One from before and one from exactly when it was closed.
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('at', test.iso(now() - interval '2 days'))),
+                                        test.item('crash', jsonb_build_object('at', test.iso(now() - interval '1 day')))));
   perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count,
                           (test.issue(repeat('a', 64))).closed_at)::text,
-                      row('regressed', 2, now() - interval '1 day')::text, 'a new crash');
+                      row('regressed', 5, now() - interval '1 day')::text, 'a crash from since it was closed');
   perform test.ingest(jsonb_build_array(test.item('crash')));
   perform test.expect((test.issue(repeat('a', 64))).status, 'regressed', 'regressed stays regressed');
+
+  -- Closed with no closed_at (by hand): any new crash regresses it.
+  update public.crashlytics_issues set status = 'closed', closed_at = null;
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('at', test.iso(now() - interval '30 days')))));
+  perform test.expect((test.issue(repeat('a', 64))).status, 'regressed', 'closed without closed_at');
 
   update public.crashlytics_issues set status = 'muted';
   perform test.ingest(jsonb_build_array(test.item('crash', '{"fatal": true}')));
   perform test.expect(row((test.issue(repeat('a', 64))).status, (test.issue(repeat('a', 64))).crash_count)::text,
-                      '(muted,4)', 'muted, counted');
+                      '(muted,8)', 'muted, counted');
+  perform test.expect_counts_true();
 end
 $$;
 

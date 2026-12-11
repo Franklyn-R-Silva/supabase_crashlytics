@@ -268,8 +268,10 @@ Issue rules, applied by `crashlytics_ingest` for each crash:
   subtitle and kind.
 - Bump `crash_count`, `last_seen_at`, `last_version`; set `fatal` if the crash
   is fatal.
-- A `closed` issue that gets a new crash becomes `regressed`. A `muted` issue
-  stays muted.
+- A `closed` issue that gets a new crash that happened at or after its
+  `closed_at` (any new crash when `closed_at` is null) becomes `regressed`; a
+  crash from before it was closed (a native report read late, a batch kept
+  offline) is counted and leaves it closed. A `muted` issue stays muted.
 
 Other functions (all `set search_path = ''`):
 

@@ -691,7 +691,10 @@ begin
            first_version = case when c.first_at < s.first_seen_at then c.first_version else s.first_version end,
            last_seen_at = greatest(s.last_seen_at, c.last_at),
            last_version = case when c.last_at >= s.last_seen_at then c.last_version else s.last_version end,
-           status = case when s.status = 'closed' then 'regressed' else s.status end
+           -- Not for crashes from before it was closed (a native report read
+           -- late, a batch kept offline): the fix may well be in.
+           status = case when s.status = 'closed' and coalesce(c.last_at >= s.closed_at, true) then 'regressed'
+                         else s.status end
       from counted c
      where s.id = c.issue_id
   ), marked as (
