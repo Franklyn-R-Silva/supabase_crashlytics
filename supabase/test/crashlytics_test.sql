@@ -617,6 +617,9 @@ begin
     (test.item('event', '{"at": "0000-12-11T10:00:00Z"}'), 'at'),
     (test.item('event', '{"at": "2026-12-11T10:00:00+15:00"}'), 'at'),
     (test.item('event', '{"at": "2026-12-11T10:00:00.1234567890Z"}'), 'at'),
+    (test.item('event', '{"at": "\u0662\u0660\u0662\u0666-12-11T10:00:00Z"}'), 'at'),
+    (test.item('event', '{"at": "2026-12-11T10:00:00+\u0660\u0663:00"}'), 'at'),
+    (test.item('event', '{"at": "\uff12\uff10\uff12\uff16-12-11T10:00:00Z"}'), 'at'),
     (test.item('event', '{"user_id": 42}'), 'user_id'),
     (test.item('event', '{"user_id": {"id": 42}}'), 'user_id'),
     (test.item('event', jsonb_build_object('user_id', repeat('u', 257))), 'user_id'),
@@ -799,6 +802,47 @@ begin
                         where id::text like '00000000-0000-4000-8000-00000000000%' and id::text not like '%5'),
                       array[now(), '2026-02-28T09:59:59.123457Z', '2024-02-29T03:30:00Z', '0001-01-01T00:00:00+05']::timestamptz[],
                       'times with offsets, nanoseconds, a leap day, year 1');
+end
+$$;
+
+\echo '== crashlytics_at reads the times the app sends, ASCII digits only, and never raises'
+do $$
+declare
+  c record;
+begin
+  -- Which one this pass runs on: ICU's \d also matches other scripts' digits.
+  perform test.expect((select datlocprovider in ('i', 'c') from pg_database where datname = current_database()), true,
+                      'a known locale provider');
+  for c in select * from (values
+    ('"2026-12-11T14:03:07Z"'::jsonb, '2026-12-11T14:03:07Z'::timestamptz),
+    ('"2026-12-11T14:03:07.123456789+05:30"', '2026-12-11T08:33:07.123457Z'),
+    ('"2026-12-11T14:03:07-0330"', '2026-12-11T17:33:07Z'),
+    ('"2026-12-11T14:03:07+14"', '2026-12-11T00:03:07Z'),
+    ('"2024-02-29T23:59:59Z"', '2024-02-29T23:59:59Z'),
+    ('"2026-02-29T00:00:00Z"', null),
+    ('"2026-04-31T00:00:00Z"', null),
+    ('"2026-12-11T24:00:00Z"', null),
+    ('"2026-12-11T23:60:00Z"', null),
+    ('"2026-12-11T23:00:60Z"', null),
+    ('"0000-01-01T00:00:00Z"', null),
+    ('"0001-01-01T00:00:00+14:00"', '0001-01-01T00:00:00+14:00'),
+    ('"2026-12-11T14:03:07z"', null),
+    ('"2026-12-11t14:03:07Z"', null),
+    ('"2026-12-11T14:03:07+15:00"', null),
+    ('"2026-12-11T14:03:07"', null),
+    ('"٢٠٢٦-12-11T14:03:07Z"', null),
+    ('"2026-١٢-11T14:03:07Z"', null),
+    ('"２０２６-12-11T14:03:07Z"', null),
+    ('"2026-12-11T14:03:07.١Z"', null),
+    ('" 2026-12-11T14:03:07Z"', null),
+    ('"2026-12-11T14:03:07Z\n"', null),
+    ('1765459200', null),
+    ('null', null),
+    (null, null)
+  ) t(at, expected) loop
+    perform test.expect(public.crashlytics_at(c.at), c.expected, format('crashlytics_at(%s)', c.at));
+  end loop;
+  perform test.expect(public.crashlytics_at('"9999-12-31T23:59:59-14:00"'), now(), 'the far future');
 end
 $$;
 

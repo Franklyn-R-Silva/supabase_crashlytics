@@ -265,6 +265,9 @@ $$;
 -- An ISO 8601 time with an offset, as the app sends it
 -- ("2026-12-11T14:03:07.123456Z", "...-03:00"), or null when it is anything
 -- else. A time more than 24 hours ahead of the server's clock is now().
+-- [0-9], never \d: in an ICU database \d also matches the digits of other
+-- scripts, which the casts below raise on. The match fixes where each field
+-- is, so substr reads them; a regexp_match per call cost about 1 ms.
 create or replace function public.crashlytics_at(p_value jsonb)
 returns timestamptz
 language sql
@@ -272,17 +275,23 @@ stable
 set search_path = ''
 as $$
   select case
-    when m is null then null
+    when jsonb_typeof(p_value) is distinct from 'string' then null
+    when not (p_value #>> '{}')
+             ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-](0[0-9]|1[0-4])(:?[0-5][0-9])?)$'
+      then null
     -- Checked before the cast, which raises on them.
-    when m[1]::int = 0 or m[2]::int not between 1 and 12 or m[4]::int > 23 or m[5]::int > 59 or m[6]::int > 59 then null
-    when m[3]::int not between 1 and extract(day from make_date(m[1]::int, m[2]::int, 1) + interval '1 month - 1 day') then null
+    when substr(p_value #>> '{}', 1, 4)::int = 0
+      or substr(p_value #>> '{}', 6, 2)::int not between 1 and 12
+      or substr(p_value #>> '{}', 12, 2)::int > 23
+      or substr(p_value #>> '{}', 15, 2)::int > 59
+      or substr(p_value #>> '{}', 18, 2)::int > 59 then null
+    when substr(p_value #>> '{}', 9, 2)::int
+           not between 1 and extract(day from make_date(substr(p_value #>> '{}', 1, 4)::int,
+                                                       substr(p_value #>> '{}', 6, 2)::int, 1)
+                                               + interval '1 month - 1 day') then null
     when (p_value #>> '{}')::timestamptz > now() + interval '24 hours' then now()
     else (p_value #>> '{}')::timestamptz
   end
-    from (select case when jsonb_typeof(p_value) = 'string'
-                      then regexp_match(p_value #>> '{}',
-                                        '^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d{1,9})?(?:Z|[+-](?:0\d|1[0-4])(?::?[0-5]\d)?)$')
-                 end as m) x
 $$;
 
 -- A flat JSON object (or null, or nothing) of at most p_max_keys keys, each

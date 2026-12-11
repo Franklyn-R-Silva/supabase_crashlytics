@@ -23,9 +23,16 @@ for _ in $(seq 60); do
 done
 
 # Each pass in a new database: with the default grants of older Supabase
-# projects, then without, like new projects.
+# projects, then without, like new projects. The first database uses ICU and
+# the second libc, whose regular expressions differ (\d matches the digits of
+# other scripts under ICU).
 for grants in on off; do
-  docker exec "$name" createdb -h 127.0.0.1 -U postgres "grants_$grants"
+  if [ "$grants" = on ]; then
+    locale=(--template=template0 --locale-provider=icu --icu-locale=und --locale=C.UTF-8)
+  else
+    locale=()
+  fi
+  docker exec "$name" createdb -h 127.0.0.1 -U postgres "${locale[@]}" "grants_$grants"
   for test in crashlytics_test crashlytics_dashboard_test; do
     docker exec "$name" psql -X -q -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
       -v default_grants="$grants" -d "grants_$grants" -f "/work/test/$test.sql"
