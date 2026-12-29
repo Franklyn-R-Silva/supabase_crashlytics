@@ -2,10 +2,6 @@
 
 <!-- Absolute URLs: pub.dev shows this README, and only the pubspec
      screenshots ship in the package (see .pubignore). -->
-<p align="center">
-  <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/screenshots/banner.png" alt="supabase_crashlytics: crash reporting, analytics and performance monitoring for Flutter on Supabase" width="720">
-</p>
-
 <p>
   <a href="https://pub.dev/packages/supabase_crashlytics"><img src="https://img.shields.io/pub/v/supabase_crashlytics" alt="pub version"></a>
   <a href="https://pub.dev/packages/supabase_crashlytics/score"><img src="https://img.shields.io/pub/points/supabase_crashlytics?label=pub%20points&color=brightgreen" alt="pub points"></a>
