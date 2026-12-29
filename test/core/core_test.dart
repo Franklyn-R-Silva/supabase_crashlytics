@@ -636,6 +636,34 @@ void main() {
       });
     });
 
+    test('sourceRevision is app.revision, also in the native metadata', () {
+      final sha = 'a1b2' * 16;
+      for (final (given, sent) in [
+        ('0123abc', {'revision': '0123abc'}),
+        (sha, {'revision': sha}),
+        // String.fromEnvironment in a build without the define.
+        ('', <String, String>{}),
+        // Ingest would refuse the whole batch.
+        ('${sha}0', <String, String>{}),
+      ]) {
+        fakeAsync((async) {
+          final ingest = FakeIngest();
+          final core = startedCore(
+            async,
+            ingest,
+            options: CrashlyticsOptions(sourceRevision: given),
+          );
+          record(async, core, 'event', {'name': 'purchase'});
+          settle(async, core.flush());
+
+          final app = {...testApp.toJson(), ...sent};
+          expect(ingest.batches.single['app'], app);
+          expect(core.metadata['app'], app);
+          finish(async, core);
+        });
+      }
+    });
+
     test('splits by count', () {
       fakeAsync((async) {
         SharedPreferences.setMockInitialValues({

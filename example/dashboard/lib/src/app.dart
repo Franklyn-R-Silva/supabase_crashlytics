@@ -4,7 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'package:supabase_flutter/supabase_flutter.dart' show OAuthProvider;
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show AuthRetryableFetchException, OAuthProvider;
 
 import 'backend.dart';
 import 'brand.dart';
@@ -54,7 +55,11 @@ class _DashboardAppState extends State<DashboardApp> {
       _auth = backend.authChanges.listen(
         (_) => setState(() => _error = null),
         // A magic link that expired or was used already.
-        onError: (Object e) => setState(() => _error = describeError(e)),
+        onError: (Object e) {
+          setState(() => _error = describeError(e));
+          // After a network or server failure the code may still work on a reload.
+          if (e is! AuthRetryableFetchException) backend.clearReturnUrl();
+        },
       );
       if (mounted) setState(() => _backend = backend);
     } on Object catch (e) {

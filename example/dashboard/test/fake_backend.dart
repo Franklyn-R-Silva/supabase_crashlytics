@@ -23,6 +23,7 @@ class FakeBackend implements Backend {
   final magicLinks = <String>[];
   final oauthSignIns = <OAuthProvider>[];
   var closed = false;
+  var returnUrlCleared = false;
   final _auth = StreamController<void>.broadcast();
 
   /// The arguments of the latest call of [name].
@@ -44,6 +45,9 @@ class FakeBackend implements Backend {
 
   @override
   Stream<void> get authChanges => _auth.stream;
+
+  @override
+  void clearReturnUrl() => returnUrlCleared = true;
 
   @override
   Future<void> signInWithPassword(String email, String password) async {
@@ -117,8 +121,7 @@ Map<String, Object> fixtures() => {
      "last_seen_at": "2026-03-01T11:30:00+00:00", "first_version": "1.3.0", "last_version": "1.4.0",
      "crash_count": 2, "closed_at": "2026-03-01T00:00:00+00:00", "notes": null, "crashes": 1, "users": 1}]}''',
   ),
-  'issue': _json(
-    '''{
+  'issue': _json('''{
     "issue": {"id": 1, "fingerprint": "${'1' * 64}", "title": "cart.dart - CartPage.build",
       "subtitle": "StateError: Bad state: No element", "kind": "dart", "fatal": true, "status": "open",
       "first_seen_at": "2026-03-01T10:30:00+00:00", "last_seen_at": "2026-03-03T08:10:00+00:00",
@@ -137,8 +140,8 @@ Map<String, Object> fixtures() => {
       "keys": {"screen": "cart"}, "logs": [{"at": "2026-03-03T08:09:00Z", "message": "tapped checkout"}],
       "symbolicated_stack_trace": "#0 CartPage.build (package:shop/cart.dart:42:7)",
       "app_version": "1.4.0", "app_build": "37", "platform": "android", "os_version": "14 (API 34)",
-      "model": "Pixel 7", "occurred_at": "2026-03-03T08:10:00+00:00", "received_at": "2026-03-03T08:11:00+00:00"}}''',
-  ),
+      "model": "Pixel 7", "occurred_at": "2026-03-03T08:10:00+00:00", "received_at": "2026-03-03T08:11:00+00:00"},
+    "github_repo": null}'''),
   'issue_crashes': _json('''{"total": 3, "crashes": [
     {"id": "k2", "occurred_at": "2026-03-03T08:10:00+00:00", "fatal": true, "kind": "dart",
      "exception_type": "StateError", "message": "Bad state: No element", "app_version": "1.4.0", "app_build": "37",
@@ -149,6 +152,10 @@ Map<String, Object> fixtures() => {
      "platform": "android", "os_version": "15 (API 35)", "model": "Pixel 8", "install_id": "install-a",
      "session_id": "s2", "user_id": null, "symbolicated": false}]}'''),
   'set_issue': _json(_issueTwo),
+  'settings': _json(
+    '''{"retention_days": 90, "max_calls_per_minute": 60,
+    "source_url_template": "https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}"}''',
+  ),
   'events': _json(
     '''{"events": 7, "users": 3,
     "daily": [{"day": "2026-03-01", "events": 2, "users": 2}, {"day": "2026-03-02", "events": 3, "users": 2},

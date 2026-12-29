@@ -8,17 +8,24 @@ Pages from `main`: https://franklyn-r-silva.github.io/supabase_crashlytics/.
 - **Overview**: crash-free users and sessions, active users (1, 7 and 30 days),
   crashes, new and regressed issues, charts per day, and users, sessions and
   crash-free users per country.
-- **Crashes**: issues by crashes or users, by status; an issue's versions,
-  devices and OS versions, its crashes with the symbolicated trace when there
-  is one, keys and logs, and its status and notes.
+- **Crashes**: issues by crashes or users, by status, searched by title,
+  exception type or file; an issue's versions, devices and OS versions, its
+  crashes with the symbolicated trace when there is one, its frames linked to
+  the source, keys and logs, and its status and notes. With a repository set
+  (`update crashlytics_settings set github_repo = 'owner/name';`), an issue
+  opens a GitHub issue prefilled with its title, versions, counts and the top
+  of its trace; review it before you submit, the repository may be public.
 - **Analytics**: events per day and by name, each event's parameters, and the
   user properties of the users with a session in the range.
 - **Performance**: app start, HTTP requests, screens and custom traces with
   p50, p90 and p95, HTTP errors and slow frames; per trace, per day, version,
   attribute and metric.
+- **Settings**: the address in your repository that frames link to
+  ([source links](../../docs/dashboard.md#source-links)).
 
-Every page reads the same range (whole UTC days, at most 400) and the same
-platform and app version filters. Long ranges are slower on big projects.
+Every page but Settings reads the same range (whole UTC days, at most 400) and
+the same platform and app version filters. Long ranges are slower on big
+projects.
 
 ## Using it
 

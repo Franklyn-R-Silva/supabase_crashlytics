@@ -31,6 +31,11 @@
 --
 -- Settings, one row:
 --   update crashlytics_settings set retention_days = 30, max_calls_per_minute = 120;
+-- With github_repo ('owner/name'), an issue's page opens a GitHub issue
+-- prefilled from it in that repository:
+--   update crashlytics_settings set github_repo = 'acme/shop';
+-- source_url_template, which links stack frames to your repository, is set on
+-- the dashboard's Settings page.
 --
 -- Symbolication: `dart run supabase_crashlytics:symbolize`, with the service
 -- role key, reads crashlytics_unsymbolicated() and hands each readable trace
@@ -182,6 +187,23 @@ create table if not exists public.crashlytics_crashes (
 -- frames), for the symbolize command to fingerprint it again the same way.
 alter table public.crashlytics_crashes
   add column if not exists app_package text check (char_length(app_package) <= 256);
+
+-- The repository the dashboard opens a prefilled GitHub issue in, 'owner/name'
+-- by GitHub's rules for both; null hides the button.
+alter table public.crashlytics_settings
+  add column if not exists github_repo text
+    check (github_repo ~ '^[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}$' and split_part(github_repo, '/', 2) not in ('.', '..'));
+
+-- The commit the app was built from (CrashlyticsOptions.sourceRevision).
+alter table public.crashlytics_crashes
+  add column if not exists app_revision text check (char_length(app_revision) <= 64);
+
+-- Where the dashboard links a stack frame to, such as
+-- https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}. The host
+-- holds no placeholder: crashes fill them, and must not choose the site.
+alter table public.crashlytics_settings
+  add column if not exists source_url_template text
+    check (source_url_template ~ '^https://[^/?#{}[:space:]]+/' and char_length(source_url_template) <= 2048);
 
 create index if not exists crashlytics_crashes_issue_id_occurred_at_idx on public.crashlytics_crashes (issue_id, occurred_at);
 create index if not exists crashlytics_crashes_occurred_at_idx on public.crashlytics_crashes (occurred_at);
@@ -385,7 +407,7 @@ as $$
   end
 $$;
 
--- An app object: version, build and package, each a string or null.
+-- An app object: version, build, package and revision, each a string or null.
 create or replace function public.crashlytics_app_ok(p_app jsonb)
 returns boolean
 language sql
@@ -397,6 +419,7 @@ as $$
     else public.crashlytics_str_ok(p_app -> 'version', 256)
      and public.crashlytics_str_ok(p_app -> 'build', 256)
      and public.crashlytics_str_ok(p_app -> 'package', 256)
+     and public.crashlytics_str_ok(p_app -> 'revision', 64)
   end
 $$;
 
@@ -753,15 +776,15 @@ begin
     insert into public.crashlytics_crashes
            (id, issue_id, install_id, session_id, user_id, fatal, kind, exception_type, message, reason, stack_trace,
             frames, fingerprint, title, subtitle, obfuscated, build_id, keys, logs,
-            app_version, app_build, app_package, platform, os_version, model, occurred_at)
+            app_version, app_build, app_package, app_revision, platform, os_version, model, occurred_at)
     select (c.e ->> 'id')::uuid, (v_issues ->> (c.e ->> 'fingerprint'))::bigint, v_install,
            (c.e ->> 'session_id')::uuid, c.e ->> 'user_id', (c.e ->> 'fatal')::boolean, c.e ->> 'kind',
            c.e ->> 'exception_type', c.e ->> 'message', c.e ->> 'reason', c.e ->> 'stack_trace',
            coalesce(nullif(c.e -> 'frames', 'null'), '[]'), c.e ->> 'fingerprint', c.e ->> 'title', c.e ->> 'subtitle',
            coalesce((c.e ->> 'obfuscated')::boolean, false), c.e ->> 'build_id',
            coalesce(nullif(c.e -> 'keys', 'null'), '{}'), coalesce(nullif(c.e -> 'logs', 'null'), '[]'),
-           c.app ->> 'version', c.app ->> 'build', c.app ->> 'package', v_device ->> 'platform',
-           v_device ->> 'os_version', v_device ->> 'model', public.crashlytics_at(c.e -> 'at')
+           c.app ->> 'version', c.app ->> 'build', c.app ->> 'package', c.app ->> 'revision',
+           v_device ->> 'platform', v_device ->> 'os_version', v_device ->> 'model', public.crashlytics_at(c.e -> 'at')
       from (select i.e, case when jsonb_typeof(i.e -> 'app') = 'object' then i.e -> 'app' else v_app end as app
               from jsonb_array_elements(v_items) with ordinality as i(e, n)
              where v_ok[i.n::int] and i.e -> 'type' = '"crash"') c
@@ -1079,12 +1102,13 @@ $install$;
 
 -- What example/dashboard reads, for the signed-in users in crashlytics_admins;
 -- anyone else gets 42501. Each crashlytics_dash_* function but
--- crashlytics_dash_set_issue takes a range [p_from, p_to) of at most 400 days
--- (22023 otherwise) and the optional filters p_platform and p_app_version,
--- which every row matches by its own platform and app version. Users are
--- installs. Days are UTC days, and a daily series has an entry for every day
--- the range touches. Lists take p_limit (capped at 200) and p_offset, and
--- "total" is their length before paging. Each comment names the index its
+-- crashlytics_dash_set_issue, _settings and _set_settings takes a range
+-- [p_from, p_to) of at most 400 days (22023 otherwise) and the optional
+-- filters p_platform and p_app_version, which every row matches by its own
+-- platform and app version. Users are installs. Days are UTC days, and a
+-- daily series has an entry for every day the range touches. Lists take
+-- p_limit (capped at 200) and p_offset, and "total" is their length before
+-- paging. Each comment names the index its
 -- queries read through; the platform and version filters are checked on the
 -- rows found. Active users are installs with a session that started then:
 -- the events table is the largest, and reading it for a 30-day MAU on every
@@ -1279,14 +1303,20 @@ $$;
 -- closed, regressed, muted) or all, sorted by p_sort: 'crashes' (most crashes
 -- in the range first, then most users) or 'users' (the other way round),
 -- then the latest seen. Each is the issue's row with crashes and users in the
--- range; crash_count is of all time.
+-- range; crash_count is of all time. p_query (at most 200 characters, blank
+-- for none) keeps the issues whose title (`<file> - <symbol>`) or subtitle
+-- (`<exception_type>: <message>`) contains it, case-insensitively and with
+-- % and _ taken literally.
 -- {"total": 3, "issues": [{"id": 2, "fingerprint": "…", "title": "…", "subtitle": "…", "kind": "dart", "fatal": false,
 --   "status": "open", "first_seen_at": "…", "last_seen_at": "…", "first_version": "1.5.0", "last_version": "1.5.0",
 --   "crash_count": 4, "closed_at": null, "notes": null, "crashes": 4, "users": 1}, ...]}
+-- The signature before p_query: replaced, not overloaded.
+drop function if exists public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer);
 create or replace function public.crashlytics_dash_issues(p_from timestamptz, p_to timestamptz,
                                                           p_platform text default null, p_app_version text default null,
                                                           p_status text default null, p_sort text default 'crashes',
-                                                          p_limit integer default 50, p_offset integer default 0)
+                                                          p_limit integer default 50, p_offset integer default 0,
+                                                          p_query text default null)
 returns jsonb
 language plpgsql
 stable
@@ -1296,6 +1326,7 @@ set timezone = 'UTC'
 as $$
 declare
   v_limit integer;
+  v_query text := nullif(btrim(p_query), '');
 begin
   perform public.crashlytics_require_admin();
   perform public.crashlytics_check_range(p_from, p_to);
@@ -1304,7 +1335,11 @@ begin
     raise exception 'crashlytics: invalid status' using errcode = '22023';
   elsif p_sort is null or p_sort not in ('crashes', 'users') then
     raise exception 'crashlytics: invalid sort' using errcode = '22023';
+  elsif char_length(v_query) > 200 then
+    raise exception 'crashlytics: query longer than 200 characters' using errcode = '22023';
   end if;
+  -- A LIKE pattern: ! escapes, so the query's own !, % and _ match themselves.
+  v_query := '%' || replace(replace(replace(v_query, '!', '!!'), '%', '!%'), '_', '!_') || '%';
   return (
     with counted as (
       -- crashlytics_crashes_occurred_at_idx, then the issues by their key.
@@ -1321,7 +1356,8 @@ begin
                                          i.last_seen_at desc, i.id desc) as n
         from counted c
         join public.crashlytics_issues i on i.id = c.issue_id
-       where p_status is null or i.status = p_status
+       where (p_status is null or i.status = p_status)
+         and (v_query is null or i.title ilike v_query escape '!' or i.subtitle ilike v_query escape '!')
     )
     select jsonb_build_object('total', count(*),
                               'issues', coalesce(jsonb_agg(l.issue order by l.n)
@@ -1336,10 +1372,11 @@ $$;
 -- and platforms. crash is the crash p_crash_id (of this issue, at any time)
 -- or else the latest in the range, null when there is none: every column,
 -- with its keys, logs and symbolicated_stack_trace (null until symbolicated).
--- P0002 for an issue that does not exist, or a crash not of it.
+-- github_repo is crashlytics_settings.github_repo. P0002 for an issue that
+-- does not exist, or a crash not of it.
 -- {"issue": {…the issue's row…}, "crashes": 3, "users": 2, "daily": [{"day": "2026-03-01", "crashes": 1}, ...],
 --  "versions": [{"value": "1.4.0", "crashes": 3}], "devices": [{"value": "Pixel 8", "crashes": 2}, ...],
---  "os_versions": [...], "platforms": [...], "crash": {…the crash's row…}}
+--  "os_versions": [...], "platforms": [...], "crash": {…the crash's row…}, "github_repo": "acme/shop"}
 create or replace function public.crashlytics_dash_issue(p_issue_id bigint, p_from timestamptz, p_to timestamptz,
                                                          p_platform text default null, p_app_version text default null,
                                                          p_crash_id uuid default null)
@@ -1391,7 +1428,8 @@ begin
              'daily', (select jsonb_agg(jsonb_build_object('day', d.day, 'crashes', coalesce(n.crashes, 0)) order by d.day)
                          from public.crashlytics_days(p_from, p_to) d(day)
                          left join (select c.day, count(*) as crashes from crashes c group by c.day) n using (day)),
-             'crash', v_crash)
+             'crash', v_crash,
+             'github_repo', (select s.github_repo from public.crashlytics_settings s))
         || '{"versions": [], "devices": [], "os_versions": [], "platforms": []}'
         || coalesce((select jsonb_object_agg(b.key, b.items)
                        from (select b.key, jsonb_agg(jsonb_build_object('value', b.value, 'crashes', b.crashes) order by b.n) as items
@@ -1490,6 +1528,68 @@ begin
     raise exception 'crashlytics: no issue %', p_issue_id using errcode = 'P0002';
   end if;
   return v_issue;
+end;
+$$;
+
+-- The settings, for every admin to read: a secret never goes in here.
+-- {"retention_days": 90, "max_calls_per_minute": 60, "source_url_template": null}
+create or replace function public.crashlytics_dash_settings()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform public.crashlytics_require_admin();
+  return (select jsonb_build_object('retention_days', s.retention_days, 'max_calls_per_minute', s.max_calls_per_minute,
+                                    'source_url_template', s.source_url_template)
+            from public.crashlytics_settings s);
+end;
+$$;
+
+-- Changes the settings p_settings has, and returns them all as
+-- crashlytics_dash_settings does. Only source_url_template: retention_days
+-- deletes data and max_calls_per_minute shapes ingest, so those two are
+-- changed in SQL. '' clears it. 22023 for any other key, and for a template
+-- that is not https, has no {path} or {line}, or has an unknown placeholder.
+create or replace function public.crashlytics_dash_set_settings(p_settings jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_key text;
+  v_template text;
+begin
+  perform public.crashlytics_require_admin();
+  if jsonb_typeof(p_settings) is distinct from 'object' then
+    raise exception 'crashlytics: settings is not an object' using errcode = '22023';
+  end if;
+  select k into v_key from jsonb_object_keys(p_settings) k where k <> 'source_url_template' limit 1;
+  if found then
+    raise exception 'crashlytics: setting "%" cannot be changed here', v_key using errcode = '22023';
+  end if;
+  if p_settings ? 'source_url_template' then
+    if jsonb_typeof(p_settings -> 'source_url_template') <> 'string' then
+      raise exception 'crashlytics: source_url_template is not a string' using errcode = '22023';
+    end if;
+    -- Null, which passes every check below, when it is cleared.
+    v_template := nullif(p_settings ->> 'source_url_template', '');
+    if v_template !~ '^https://[^/?#{}[:space:]]+/' then
+      raise exception 'crashlytics: source_url_template must start with https://, a host and /' using errcode = '22023';
+    elsif char_length(v_template) > 2048 then
+      raise exception 'crashlytics: source_url_template longer than 2048 characters' using errcode = '22023';
+    elsif strpos(v_template, '{path}') = 0 or strpos(v_template, '{line}') = 0 then
+      raise exception 'crashlytics: source_url_template needs {path} and {line}' using errcode = '22023';
+    elsif regexp_replace(v_template, '\{(version|build|package|path|line|revision)\}', '', 'g') ~ '[{}]' then
+      raise exception 'crashlytics: source_url_template takes only {version}, {build}, {package}, {path}, {line} and {revision}'
+        using errcode = '22023';
+    end if;
+    update public.crashlytics_settings s set source_url_template = v_template where s.id;
+  end if;
+  return public.crashlytics_dash_settings();
 end;
 $$;
 
@@ -1861,10 +1961,12 @@ revoke all on function
   public.crashlytics_days(timestamptz, timestamptz),
   public.crashlytics_percentiles(double precision[]),
   public.crashlytics_dash_overview(timestamptz, timestamptz, text, text),
-  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer),
+  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer, text),
   public.crashlytics_dash_issue(bigint, timestamptz, timestamptz, text, text, uuid),
   public.crashlytics_dash_issue_crashes(bigint, timestamptz, timestamptz, text, text, integer, integer),
   public.crashlytics_dash_set_issue(bigint, text, text),
+  public.crashlytics_dash_settings(),
+  public.crashlytics_dash_set_settings(jsonb),
   public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer),
   public.crashlytics_dash_event(text, timestamptz, timestamptz, text, text),
   public.crashlytics_dash_user_properties(timestamptz, timestamptz, text, text),
@@ -1873,10 +1975,12 @@ revoke all on function
   from public, anon, authenticated, service_role;
 grant execute on function
   public.crashlytics_dash_overview(timestamptz, timestamptz, text, text),
-  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer),
+  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer, text),
   public.crashlytics_dash_issue(bigint, timestamptz, timestamptz, text, text, uuid),
   public.crashlytics_dash_issue_crashes(bigint, timestamptz, timestamptz, text, text, integer, integer),
   public.crashlytics_dash_set_issue(bigint, text, text),
+  public.crashlytics_dash_settings(),
+  public.crashlytics_dash_set_settings(jsonb),
   public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer),
   public.crashlytics_dash_event(text, timestamptz, timestamptz, text, text),
   public.crashlytics_dash_user_properties(timestamptz, timestamptz, text, text),

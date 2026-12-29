@@ -11,6 +11,13 @@ String uuidV4(Random random) {
       '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
 }
 
+/// [value] as `app.revision` (docs/contract.md section 2.1): null unless it
+/// is a string of 1 to 64 characters. Empty is what `String.fromEnvironment`
+/// gives a build without the define; a longer one names no commit, and
+/// ingest would refuse the whole batch for it.
+String? appRevision(Object? value) =>
+    value is String && value.isNotEmpty && value.length <= 64 ? value : null;
+
 /// [time] in ISO 8601 with its offset, `2026-12-11T09:30:00.123-03:00`, or
 /// with `Z` in UTC: the `at` of every item.
 ///

@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:url_launcher/link.dart';
 
 import 'backend.dart';
 import 'brand.dart';
 import 'filter.dart';
+import 'source_links.dart';
 import 'widgets.dart';
 
 const _pageSize = 50;
@@ -12,13 +16,22 @@ const _pageSize = 50;
 /// The issues with crashes in the range (`crashlytics_dash_issues`).
 class CrashesPage extends StatefulWidget {
   /// The issues of [backend] for [filter].
-  const CrashesPage({super.key, required this.backend, required this.filter});
+  const CrashesPage({
+    super.key,
+    required this.backend,
+    required this.filter,
+    this.sourceUrlTemplate,
+  });
 
   /// The project.
   final Backend backend;
 
   /// The range and filters.
   final DashFilter filter;
+
+  /// Reads the setting that links frames to the source, for each issue
+  /// opened; null for no links.
+  final Future<String?> Function()? sourceUrlTemplate;
 
   @override
   State<CrashesPage> createState() => _CrashesPageState();
@@ -28,6 +41,32 @@ class _CrashesPageState extends State<CrashesPage> {
   var _status = 'all';
   var _sort = 'crashes';
   var _offset = 0;
+  var _query = '';
+  Timer? _typing;
+  // Here, not in the field: the list builds the field lazily, and a field
+  // scrolled away would come back empty while the list stays filtered.
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _typing?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
+  // Asks once typing pauses, not on every key.
+  void _searchChanged(String text) {
+    _typing?.cancel();
+    _typing = Timer(const Duration(milliseconds: 400), () {
+      // The SQL function takes 200 characters, counted as code points.
+      final query = String.fromCharCodes(text.trim().runes.take(200));
+      if (query == _query) return;
+      setState(() {
+        _query = query;
+        _offset = 0;
+      });
+    });
+  }
 
   @override
   void didUpdateWidget(CrashesPage old) {
@@ -68,6 +107,18 @@ class _CrashesPageState extends State<CrashesPage> {
               _offset = 0;
             }),
           ),
+          SizedBox(
+            width: 320,
+            child: TextField(
+              controller: _search,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                labelText: 'Search',
+                hintText: 'Title, exception type or file',
+              ),
+              onChanged: _searchChanged,
+            ),
+          ),
         ],
       ),
       const SizedBox(height: 8),
@@ -80,12 +131,19 @@ class _CrashesPageState extends State<CrashesPage> {
           'p_sort': _sort,
           'p_limit': _pageSize,
           'p_offset': _offset,
+          // Only when searching: a project that has not run the script again
+          // has no p_query, and PostgREST matches arguments by name.
+          if (_query.isNotEmpty) 'p_query': _query,
         },
         builder: (context, d, reload) {
           final issues = (d['issues'] as List<dynamic>)
               .cast<Map<String, dynamic>>();
           if (issues.isEmpty && _offset == 0) {
-            return const EmptyState('No crashes in this range.');
+            return EmptyState(
+              _query.isEmpty
+                  ? 'No crashes in this range.'
+                  : 'No issue matches "$_query" in this range.',
+            );
           }
           return Column(
             children: [
@@ -108,12 +166,14 @@ class _CrashesPageState extends State<CrashesPage> {
                       textAlign: TextAlign.end,
                     ),
                     onTap: () async {
+                      final template = widget.sourceUrlTemplate?.call();
                       await Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => IssuePage(
                             backend: widget.backend,
                             filter: widget.filter,
                             issueId: issue['id'] as int,
+                            sourceUrlTemplate: template,
                           ),
                         ),
                       );
@@ -164,6 +224,7 @@ class IssuePage extends StatefulWidget {
     required this.backend,
     required this.filter,
     required this.issueId,
+    this.sourceUrlTemplate,
   });
 
   /// The project.
@@ -175,12 +236,17 @@ class IssuePage extends StatefulWidget {
   /// `crashlytics_issues.id`.
   final int issueId;
 
+  /// The setting that links frames to the source; null for no links.
+  final Future<String?>? sourceUrlTemplate;
+
   @override
   State<IssuePage> createState() => _IssuePageState();
 }
 
 class _IssuePageState extends State<IssuePage> {
   String? _crashId;
+  // Kept from one crash to the next.
+  var _raw = false;
   var _offset = 0;
 
   @override
@@ -229,6 +295,26 @@ class _IssuePageState extends State<IssuePage> {
                       Chip(label: Text('$label')),
                   ],
                 ),
+                if (d['github_repo'] case final String repo) ...[
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Link(
+                      uri: githubIssueUrl(
+                        repo,
+                        d,
+                        widget.filter,
+                        widget.backend.magicLinkRedirect,
+                      ),
+                      target: LinkTarget.blank,
+                      builder: (context, follow) => OutlinedButton.icon(
+                        onPressed: follow,
+                        icon: const Icon(Icons.open_in_new),
+                        label: const Text('New GitHub issue'),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 IssueEditor(
                   key: ValueKey((issue['status'], issue['notes'])),
@@ -273,7 +359,13 @@ class _IssuePageState extends State<IssuePage> {
                 if (crash == null)
                   const EmptyState('No crash of this issue in this range.')
                 else
-                  CrashDetail(key: ValueKey(crash['id']), crash: crash),
+                  CrashDetail(
+                    key: ValueKey(crash['id']),
+                    crash: crash,
+                    sourceUrlTemplate: widget.sourceUrlTemplate,
+                    raw: _raw,
+                    onRaw: (raw) => setState(() => _raw = raw),
+                  ),
               ],
             );
           },
@@ -425,10 +517,25 @@ class _IssueEditorState extends State<IssueEditor> {
 /// and logs.
 class CrashDetail extends StatefulWidget {
   /// Shows [crash], a `crashlytics_crashes` row.
-  const CrashDetail({super.key, required this.crash});
+  const CrashDetail({
+    super.key,
+    required this.crash,
+    required this.raw,
+    required this.onRaw,
+    this.sourceUrlTemplate,
+  });
 
   /// The crash's row.
   final Map<String, dynamic> crash;
+
+  /// The setting that links frames to the source; null for no links.
+  final Future<String?>? sourceUrlTemplate;
+
+  /// Whether the trace is shown as text, not as frames.
+  final bool raw;
+
+  /// Frames or Raw was chosen.
+  final ValueChanged<bool> onRaw;
 
   @override
   State<CrashDetail> createState() => _CrashDetailState();
@@ -447,6 +554,10 @@ class _CrashDetailState extends State<CrashDetail> {
     final keys = (c['keys'] as Map<String, dynamic>?) ?? const {};
     final logs = ((c['logs'] as List<dynamic>?) ?? const [])
         .cast<Map<String, dynamic>>();
+    final frames = ((c['frames'] as List<dynamic>?) ?? const [])
+        .cast<Map<String, dynamic>>();
+    // Frames are the symbolicated ones once there are.
+    final raw = widget.raw || frames.isEmpty;
     const mono = TextStyle(fontFamily: monoFont, fontSize: 12);
     return Section(
       title: 'Crash at ${formatTime(c['occurred_at'])}',
@@ -470,17 +581,28 @@ class _CrashDetailState extends State<CrashDetail> {
             ].join(' · '),
           ),
           const SizedBox(height: 12),
-          Row(
+          Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
                 symbolicated == null
                     ? 'Stack trace'
-                    : _original
+                    : raw && _original
                     ? 'Stack trace, as sent'
                     : 'Stack trace, symbolicated',
                 style: Theme.of(context).textTheme.titleSmall,
               ),
-              if (symbolicated != null)
+              if (frames.isNotEmpty)
+                SegmentedButton(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('Frames')),
+                    ButtonSegment(value: true, label: Text('Raw')),
+                  ],
+                  selected: {widget.raw},
+                  onSelectionChanged: (s) => widget.onRaw(s.single),
+                ),
+              if (symbolicated != null && raw)
                 TextButton(
                   onPressed: () => setState(() => _original = !_original),
                   child: Text(_original ? 'Show symbolicated' : 'Show as sent'),
@@ -492,7 +614,23 @@ class _CrashDetailState extends State<CrashDetail> {
               'Obfuscated: run `dart run supabase_crashlytics:symbolize` '
               'to read it.',
             ),
-          SelectableText(trace ?? 'No stack trace.', style: mono),
+          if (raw)
+            SelectableText(trace ?? 'No stack trace.', style: mono)
+          else
+            FutureBuilder(
+              future: widget.sourceUrlTemplate,
+              builder: (context, template) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final (i, frame) in frames.indexed)
+                    _FrameLine(
+                      '#$i  ${frameText(frame)}',
+                      inApp: frame['in_app'] == true,
+                      url: sourceUrl(template.data ?? '', frame, c),
+                    ),
+                ],
+              ),
+            ),
           const SizedBox(height: 12),
           Text('Keys', style: Theme.of(context).textTheme.titleSmall),
           if (keys.isEmpty) const Text('—'),
@@ -510,4 +648,130 @@ class _CrashDetailState extends State<CrashDetail> {
       ),
     );
   }
+}
+
+/// A frame of a crash as one line: its symbol and where it is, in a source
+/// file or, without one, in a library.
+String frameText(Map<String, dynamic> frame) => [
+  ?frame['symbol'],
+  if (frame['file'] != null)
+    [frame['file'], frame['line'], frame['column']].nonNulls.join(':')
+  else ...[
+    ?frame['module'],
+    ?(frame['offset'] ?? frame['address']),
+  ],
+].join('  ');
+
+/// One line of the Frames view, a link when it has a [url].
+class _FrameLine extends StatelessWidget {
+  const _FrameLine(this.text, {required this.inApp, required this.url});
+
+  final String text;
+  final bool inApp;
+  final String? url;
+
+  @override
+  Widget build(BuildContext context) {
+    final uri = switch (url) {
+      final url? => Uri.tryParse(url),
+      _ => null,
+    };
+    final line = Padding(
+      // A link is tall enough to click, and on a phone to tap.
+      padding: EdgeInsets.symmetric(
+        vertical: uri == null
+            ? 2
+            : MediaQuery.sizeOf(context).width < 600
+            ? 16
+            : 4,
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontFamily: monoFont,
+          fontSize: 12,
+          color: inApp ? null : Theme.of(context).colorScheme.onSurfaceVariant,
+          decoration: uri == null ? null : TextDecoration.underline,
+        ),
+      ),
+    );
+    if (uri == null) return line;
+    return Link(
+      uri: uri,
+      target: LinkTarget.blank,
+      builder: (context, follow) => InkWell(onTap: follow, child: line),
+    );
+  }
+}
+
+/// GitHub's new issue form in [repo] (`owner/name`), filled from an issue's
+/// page [d] (`crashlytics_dash_issue`) read with [filter]: what, where, how
+/// often, the top of its crash's trace, and [dashboard]'s address. The admin
+/// reviews it and submits it; no token. User ids, keys and logs stay out: the
+/// repository may be public.
+Uri githubIssueUrl(
+  String repo,
+  Map<String, dynamic> d,
+  DashFilter filter,
+  String dashboard,
+) {
+  // GitHub refuses longer addresses (about 8 KB); the trace is cut first.
+  const maxLength = 8000;
+  const maxFrames = 20;
+  final issue = d['issue'] as Map<String, dynamic>;
+  final crash = d['crash'] as Map<String, dynamic>?;
+  final trace =
+      '${crash?['symbolicated_stack_trace'] ?? crash?['stack_trace'] ?? ''}'
+          .split('\n')
+          .where((l) => l.trim().isNotEmpty)
+          .toList();
+  final platforms = (d['platforms'] as List<dynamic>)
+      .map((p) => (p as Map<String, dynamic>)['value'])
+      .nonNulls
+      .join(', ');
+  final scope = [
+    filter.label,
+    filter.platform,
+    filter.appVersion,
+  ].nonNulls.join(', ');
+
+  // frames -1 leaves the crash out, for when even its first line is too long.
+  Uri build(int frames) {
+    // Everything here comes from the apps: in a code block, so no Markdown,
+    // link or @mention of it is live.
+    final text = [
+      ?issue['subtitle'],
+      'First seen in ${issue['first_version'] ?? '—'}, last seen in '
+          '${issue['last_version'] ?? '—'}; ${issue['crash_count']} crashes '
+          'in all',
+      'In $scope: ${d['crashes']} crashes of ${d['users']} users, on '
+          '${platforms.isEmpty ? '—' : platforms}',
+      if (crash != null && frames >= 0) ...[
+        '',
+        'Crash at ${formatTime(crash['occurred_at'])}, app '
+            '${crash['app_version'] ?? '—'} (${crash['app_build'] ?? '—'}), '
+            '${[crash['platform'], crash['os_version'], crash['model']].nonNulls.join(' ')}',
+        ...trace.take(frames),
+        if (frames < trace.length) '…',
+      ],
+    ].join('\n');
+    final fence =
+        '`' *
+        RegExp('`+')
+            .allMatches(text)
+            .fold(3, (n, m) => m[0]!.length < n ? n : m[0]!.length + 1);
+    return Uri.https('github.com', '/$repo/issues/new', {
+      'title': issue['title'],
+      'body':
+          '$fence\n$text\n$fence\n\nDashboard: $dashboard (Crashes, search '
+          'for the title; issue ${issue['id']})\n',
+    });
+  }
+
+  var frames = trace.length < maxFrames ? trace.length : maxFrames;
+  var url = build(frames);
+  while (frames >= 0 && url.toString().length > maxLength) {
+    url = build(--frames);
+  }
+  return url;
 }

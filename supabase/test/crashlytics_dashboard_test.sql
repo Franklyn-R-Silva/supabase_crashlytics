@@ -84,7 +84,8 @@ create function test.as_admin() returns void language sql as $$
   select test.act_as('authenticated', md5('alice')::uuid)
 $$;
 
--- A call of every dash function over [%1$L, %2$L), on issue %3$s.
+-- A call of every dash function, those that take them over [%1$L, %2$L) and
+-- on issue %3$s.
 create function test.dash_calls() returns text[] language sql as $$
   select array[
     'select public.crashlytics_dash_overview(%1$L, %2$L)',
@@ -92,6 +93,8 @@ create function test.dash_calls() returns text[] language sql as $$
     'select public.crashlytics_dash_issue(%3$s, %1$L, %2$L)',
     'select public.crashlytics_dash_issue_crashes(%3$s, %1$L, %2$L)',
     'select public.crashlytics_dash_set_issue(%3$s, null, null)',
+    'select public.crashlytics_dash_settings()',
+    'select public.crashlytics_dash_set_settings(''{}'')',
     'select public.crashlytics_dash_events(%1$L, %2$L)',
     'select public.crashlytics_dash_event(''purchase'', %1$L, %2$L)',
     'select public.crashlytics_dash_user_properties(%1$L, %2$L)',
@@ -293,7 +296,7 @@ declare
 begin
   perform test.as_admin();
   foreach v_call in array test.dash_calls() loop
-    continue when v_call like '%set_issue%';
+    continue when v_call like '%set_issue%' or v_call like '%settings%';
     execute format(v_call, v_from, v_from + interval '400 days', v_issue);
     perform test.expect_error(format(v_call, v_from, v_from + interval '400 days 1 second', v_issue), '22023');
     perform test.expect_error(format(v_call, null, v_from, v_issue), '22023');
@@ -474,6 +477,23 @@ begin
   -- D2: k3 of issue 1, k4..k7 of issue 2.
   perform test.expect(test.issue_list(public.crashlytics_dash_issues(v_from + interval '1 day', v_from + interval '2 days')),
                       '2:4/1 1:1/1', 'D2');
+  -- Search: every issue's subtitle is 'StateError: Bad state: No element'.
+  perform test.expect(test.issue_list(public.crashlytics_dash_issues(v_from, v_to, p_query => 'ISSUE 1')), '1:3/2',
+                      'search by title, any case');
+  perform test.expect(test.issue_list(public.crashlytics_dash_issues(v_from, v_to, p_query => 'stateerror')),
+                      '2:4/1 1:3/2 3:1/1', 'search by exception type, in the subtitle');
+  v := public.crashlytics_dash_issues(v_from, v_to, p_limit => 1, p_query => 'issue');
+  perform test.expect(row(v ->> 'total', test.issue_list(v))::text, '(3,2:4/1)', 'a search pages');
+  perform test.expect(test.issue_list(public.crashlytics_dash_issues(v_from, v_to, p_status => 'regressed', p_query => 'issue')),
+                      '3:1/1', 'a search within a status');
+  perform test.expect(test.issue_list(public.crashlytics_dash_issues(v_from, v_to, p_query => 'issue_1')), '',
+                      '_ is literal');
+  perform test.expect(test.issue_list(public.crashlytics_dash_issues(v_from, v_to, p_query => '%')), '', '% is literal');
+  perform test.expect(test.issue_list(public.crashlytics_dash_issues(v_from, v_to, p_query => '!')), '', '! is literal');
+  perform test.expect(test.issue_list(public.crashlytics_dash_issues(v_from, v_to, p_query => ' ')), '2:4/1 1:3/2 3:1/1',
+                      'a blank search is none');
+  perform test.expect_error(format('select public.crashlytics_dash_issues(%L, %L, p_query => %L)', v_from, v_to,
+                                   repeat('x', 201)), '22023');
   perform test.act_as('postgres');
 end
 $$;
@@ -494,7 +514,7 @@ begin
     "versions": [{"value": "1.4.0", "crashes": 3}],
     "devices": [{"value": "Pixel 8", "crashes": 2}, {"value": "Pixel 7", "crashes": 1}],
     "os_versions": [{"value": "15 (API 35)", "crashes": 2}, {"value": "14 (API 34)", "crashes": 1}],
-    "platforms": [{"value": "android", "crashes": 3}]}'::jsonb, 'issue 1 in R');
+    "platforms": [{"value": "android", "crashes": 3}], "github_repo": null}'::jsonb, 'issue 1 in R');
   perform test.act_as('postgres');
   perform test.expect(v -> 'issue', to_jsonb(test.issue(repeat('1', 64))), 'its row');
   perform test.expect(v -> 'crash', (select to_jsonb(c) from public.crashlytics_crashes c where c.id = md5('k2')::uuid),
@@ -522,8 +542,19 @@ begin
   -- None in the range.
   v := public.crashlytics_dash_issue(v_one, '2026-02-01T00:00:00Z', '2026-02-02T00:00:00Z');
   perform test.expect(v - 'issue', '{"crashes": 0, "users": 0, "daily": [{"day": "2026-02-01", "crashes": 0}],
-                                     "versions": [], "devices": [], "os_versions": [], "platforms": [], "crash": null}'::jsonb,
+                                     "versions": [], "devices": [], "os_versions": [], "platforms": [], "crash": null,
+                                     "github_repo": null}'::jsonb,
                       'issue 1 when it had no crash');
+  perform test.act_as('postgres');
+  update public.crashlytics_settings set github_repo = 'acme/shop';
+  perform test.expect_error('update public.crashlytics_settings set github_repo = ''acme/shop/issues''', '23514');
+  perform test.expect_error('update public.crashlytics_settings set github_repo = ''acme/..''', '23514');
+  perform test.expect_error('update public.crashlytics_settings set github_repo = ''a_b/shop''', '23514');
+  perform test.as_admin();
+  perform test.expect(public.crashlytics_dash_issue(v_one, v_from, v_to) ->> 'github_repo', 'acme/shop', 'the GitHub repository');
+  perform test.act_as('postgres');
+  update public.crashlytics_settings set github_repo = null;
+  perform test.as_admin();
 
   -- Newest first: k2, k3, k1.
   v := public.crashlytics_dash_issue_crashes(v_one, v_from, v_to);
@@ -587,6 +618,63 @@ begin
   perform test.act_as('postgres');
   perform test.expect(to_jsonb(test.issue(repeat('2', 64))), v_before, 'issue 2 after the refused calls');
   perform test.expect_counts_true();
+end
+$$;
+
+-- =============================================================================
+-- Settings
+-- =============================================================================
+
+\echo '== the source link template is saved and cleared; anything else is refused'
+do $$
+declare
+  v_url text := 'https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}';
+  v_all text := 'https://git.acme.dev/{package}/{revision}/{version}+{build}/{path}?plain=1#lines-{line}';
+  v_long text := 'https://github.com/{path}#L{line}';
+  v_before jsonb;
+  v jsonb;
+begin
+  perform test.act_as('postgres');
+  update public.crashlytics_settings set retention_days = 90, max_calls_per_minute = 60, source_url_template = null;
+  perform test.as_admin();
+  v_before := public.crashlytics_dash_settings();
+  perform test.expect(v_before, '{"retention_days": 90, "max_calls_per_minute": 60, "source_url_template": null}'::jsonb,
+                      'the settings');
+  v := public.crashlytics_dash_set_settings(jsonb_build_object('source_url_template', v_all));
+  perform test.expect(v, v_before || jsonb_build_object('source_url_template', v_all), 'every placeholder');
+  v_long := v_long || repeat('x', 2048 - char_length(v_long));
+  v := public.crashlytics_dash_set_settings(jsonb_build_object('source_url_template', v_long));
+  perform test.expect(v ->> 'source_url_template', v_long, '2048 characters');
+  v := public.crashlytics_dash_set_settings(jsonb_build_object('source_url_template', v_url));
+  perform test.expect(v ->> 'source_url_template', v_url, 'saved');
+
+  foreach v in array array[
+    'null', '[]', '"source_url_template"',
+    '{"source_url_template": null}', '{"source_url_template": 1}',
+    '{"source_url_template": "http://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}"}',
+    '{"source_url_template": "javascript:alert(1)//{path}{line}"}',
+    '{"source_url_template": "https://{package}.acme.dev/{path}#L{line}"}',
+    '{"source_url_template": "https://github.com{path}/#L{line}"}',
+    '{"source_url_template": "https:///{path}#L{line}"}',
+    '{"source_url_template": "https://github.com/acme/shop/blob/v{version}#L{line}"}',
+    '{"source_url_template": "https://github.com/acme/shop/blob/v{version}/lib/{path}"}',
+    '{"source_url_template": "https://github.com/acme/shop/blob/v{verison}/lib/{path}#L{line}"}',
+    '{"source_url_template": "https://github.com/acme/shop/blob/v{}/lib/{path}#L{line}"}',
+    '{"source_url_template": "https://github.com/acme/shop/blob/{version/lib/{path}#L{line}"}',
+    '{"source_url_templat": ""}', '{"retention_days": 1}', '{"max_calls_per_minute": 1}',
+    '{"source_url_template": "", "retention_days": 1}']::jsonb[]
+    || jsonb_build_object('source_url_template', v_long || 'x') loop
+    perform test.expect_error(format('select public.crashlytics_dash_set_settings(%L)', v), '22023');
+  end loop;
+  perform test.expect_error('select public.crashlytics_dash_set_settings(null)', '22023');
+  perform test.expect(public.crashlytics_dash_set_settings('{}'), v_before || jsonb_build_object('source_url_template', v_url),
+                      'nothing changed by the refused calls, nor by no key');
+  perform test.expect(public.crashlytics_dash_set_settings('{"source_url_template": ""}'), v_before, 'cleared');
+
+  -- By hand too, a template cannot leave https or let a crash name the host.
+  perform test.act_as('postgres');
+  perform test.expect_error('update public.crashlytics_settings set source_url_template = ''http://github.com/''', '23514');
+  perform test.expect_error('update public.crashlytics_settings set source_url_template = ''https://{package}/''', '23514');
 end
 $$;
 

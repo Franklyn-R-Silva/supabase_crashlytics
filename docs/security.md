@@ -191,7 +191,9 @@ the anon key in the browser, never the service role key.
 
 An admin sees everything: user ids, custom keys, logs, event parameters. Make
 admins only of people who may see that ([Database](database.md#dashboard-admins)).
-Admins can change an issue's status and notes, nothing else.
+Admins can change an issue's status and notes, and the address that the frames
+of a crash link to, which every admin shares
+([Source links](dashboard.md#source-links)); nothing else.
 
 ## On the device
 
