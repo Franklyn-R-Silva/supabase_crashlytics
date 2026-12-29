@@ -5,7 +5,7 @@ import 'backend.dart';
 import 'filter.dart';
 import 'widgets.dart';
 
-/// Crash-free users and sessions, active users, crashes and issues
+/// Crash-free users and sessions, active users, crashes, issues and key events
 /// (`crashlytics_dash_overview`).
 class OverviewPage extends StatelessWidget {
   /// The overview of [backend] for [filter].
@@ -27,6 +27,9 @@ class OverviewPage extends StatelessWidget {
       final sessions = d['crash_free_sessions'] as Map<String, dynamic>;
       final daily = d['daily'] as List<dynamic>;
       final days = daysOf(daily);
+      // Null from a project that has not run the script again.
+      final keyEvents = ((d['key_events'] as List<dynamic>?) ?? const [])
+          .cast<Map<String, dynamic>>();
       // Per day, in percent; none on a day without any.
       List<num?> crashFree(String part, String total) => [
         for (final day in daily.cast<Map<String, dynamic>>())
@@ -64,6 +67,18 @@ class OverviewPage extends StatelessWidget {
             StatTile('New issues', '${d['new_issues']}'),
             StatTile('Regressed issues', '${d['regressed_issues']}'),
           ]),
+          if (keyEvents.isNotEmpty)
+            Section(
+              title: 'Key events, by share of the active users',
+              child: Stats([
+                for (final k in keyEvents)
+                  StatTile(
+                    k['name'] as String,
+                    percent(k['rate']),
+                    caption: '${k['events']} events · ${k['users']} users',
+                  ),
+              ]),
+            ),
           Section(
             title: 'Active users per day',
             child: DailyChart(

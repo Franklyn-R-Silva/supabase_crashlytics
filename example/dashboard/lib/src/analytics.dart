@@ -9,7 +9,8 @@ import 'widgets.dart';
 const _pageSize = 50;
 
 /// Events per day and per name, and user properties
-/// (`crashlytics_dash_events`, `crashlytics_dash_user_properties`).
+/// (`crashlytics_dash_events`, `crashlytics_dash_set_key_event`,
+/// `crashlytics_dash_user_properties`).
 class AnalyticsPage extends StatefulWidget {
   /// The analytics of [backend] for [filter].
   const AnalyticsPage({super.key, required this.backend, required this.filter});
@@ -26,6 +27,8 @@ class AnalyticsPage extends StatefulWidget {
 
 class _AnalyticsPageState extends State<AnalyticsPage> {
   var _offset = 0;
+  var _keyOnly = false;
+  var _marking = false;
 
   @override
   void didUpdateWidget(AnalyticsPage old) {
@@ -33,10 +36,42 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
     if (!mapEquals(old.filter.params, widget.filter.params)) _offset = 0;
   }
 
+  Future<void> _toggleKeyEvent(Map<String, dynamic> event) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final key = event['key_event'] != true;
+    setState(() => _marking = true);
+    try {
+      await widget.backend.dash('set_key_event', {
+        'p_name': event['name'],
+        'p_key': key,
+      });
+      // In place: reading the events again is slow, and loses the scroll.
+      event['key_event'] = key;
+    } on Object catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(describeError(e))));
+    } finally {
+      if (mounted) setState(() => _marking = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(16),
     children: [
+      // Outside DashData: it stays on screen to be turned off when the read
+      // fails.
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: FilterChip(
+          label: const Text('List key events only'),
+          selected: _keyOnly,
+          onSelected: (only) => setState(() {
+            _keyOnly = only;
+            _offset = 0;
+          }),
+        ),
+      ),
+      const SizedBox(height: 8),
       DashData(
         backend: widget.backend,
         name: 'events',
@@ -44,6 +79,9 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
           ...widget.filter.params,
           'p_limit': _pageSize,
           'p_offset': _offset,
+          // Only when on: a project that has not run the script again has no
+          // p_key_only, and PostgREST matches arguments by name.
+          if (_keyOnly) 'p_key_only': true,
         },
         builder: (context, d, _) {
           final daily = d['daily'] as List<dynamic>;
@@ -66,19 +104,35 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
               Section(
                 title: 'Events by name',
                 child: names.isEmpty && _offset == 0
-                    ? const EmptyState(
-                        'No events in this range. Apps log them with '
-                        'SupabaseAnalytics.instance.logEvent.',
+                    ? EmptyState(
+                        _keyOnly
+                            ? 'No key events yet. The star of an event marks '
+                                  'it as one.'
+                            : 'No events in this range. Apps log them with '
+                                  'SupabaseAnalytics.instance.logEvent.',
                       )
                     : Column(
                         children: [
                           for (final n in names)
                             ListTile(
                               title: Text(n['name'] as String),
-                              // Not trailing: on a phone it took the
+                              // Not trailing: on a phone the text took the
                               // whole row and the list was not drawn.
                               subtitle: Text(
                                 '${n['events']} events · ${n['users']} users',
+                              ),
+                              trailing: IconButton(
+                                tooltip: n['key_event'] == true
+                                    ? 'Unmark as a key event'
+                                    : 'Mark as a key event',
+                                icon: Icon(
+                                  n['key_event'] == true
+                                      ? Icons.star
+                                      : Icons.star_border,
+                                ),
+                                onPressed: _marking
+                                    ? null
+                                    : () => _toggleKeyEvent(n),
                               ),
                               onTap: () => Navigator.of(context).push(
                                 MaterialPageRoute<void>(

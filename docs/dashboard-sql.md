@@ -1,6 +1,6 @@
 # Dashboard SQL
 
-`supabase/crashlytics.sql` ends with what the dashboard reads: twelve
+`supabase/crashlytics.sql` ends with what the dashboard reads: thirteen
 `crashlytics_dash_*` functions, for the signed-in users in
 `crashlytics_admins`, and five views for Supabase Studio, for you in the SQL
 editor. The functions are meant for the dashboard app; the views are meant for
@@ -13,7 +13,8 @@ Studio. Both give the same numbers.
   otherwise, before it looks at its arguments. `anon` and `service_role`
   cannot call them at all.
 - **A range `[p_from, p_to)`.** Every function but `crashlytics_dash_set_issue`,
-  `crashlytics_dash_settings` and `crashlytics_dash_set_settings` takes
+  `crashlytics_dash_settings`, `crashlytics_dash_set_settings` and
+  `crashlytics_dash_set_key_event` takes
   `p_from timestamptz, p_to timestamptz`: `p_from` is included, `p_to` is
   not. Both are required, `p_from` must be before `p_to`, and the range is
   at most 400 days. Otherwise `22023` (`crashlytics: invalid range`,
@@ -72,7 +73,8 @@ The Overview page.
  "new_issues": 2, "regressed_issues": 1,
  "daily": [{"day": "2026-03-01", "active_users": 2, "users": 2, "crash_free_users": 1,
             "sessions": 2, "crash_free_sessions": 1, "crashes": 2}],
- "countries": [{"country": "US", "users": 2, "crash_free_users": 0, "sessions": 5}]}
+ "countries": [{"country": "US", "users": 2, "crash_free_users": 0, "sessions": 5}],
+ "key_events": [{"name": "purchase", "events": 4, "users": 3, "rate": 1.000000}]}
 ```
 
 | Key | What it counts |
@@ -92,6 +94,8 @@ The Overview page.
 | `daily[].crashes` | Crashes that day. |
 | `countries[].country` | The [country](database.md#countries) of the install as of its latest call, `null` when unknown. Every country, most users first. |
 | `countries[].users`, `crash_free_users`, `sessions` | `crash_free_users.total`, `crash_free_users.crash_free` and `crash_free_sessions.total`, of that country's installs. |
+| `key_events[].events`, `users` | Per [key event](#crashlytics_dash_set_key_event), most events first: how many in the range, and the installs that sent them. |
+| `key_events[].rate` | The conversion rate: of the active installs of the range (`crash_free_users.total`), the share with the event in it, to six decimals; `null` when there are none. An install with the event and no session in the range is in `users`, not in the rate, which never passes 1. |
 
 An install whose only activity in the range was a crash, with no session, is
 not among the users. Sessions follow analytics consent, so an install with
@@ -240,12 +244,24 @@ Changes the settings that are keys of `p_settings`, and returns them all, as
   `max_calls_per_minute` are changed only [in SQL](database.md#settings): one
   deletes data, the other shapes ingest.
 
+## crashlytics_dash_set_key_event
+
+```sql
+crashlytics_dash_set_key_event(p_name text, p_key boolean) returns jsonb
+```
+
+Marks an event as a key event, one that counts as a conversion, or unmarks it
+(`p_key` false), and returns them all: `{"key_events": ["purchase"]}`. No
+range. `22023` for a name no event can have and for a null `p_key`. The name
+need not have been sent yet.
+
 ## crashlytics_dash_events
 
 ```sql
 crashlytics_dash_events(p_from timestamptz, p_to timestamptz,
                         p_platform text default null, p_app_version text default null,
-                        p_limit integer default 50, p_offset integer default 0) returns jsonb
+                        p_limit integer default 50, p_offset integer default 0,
+                        p_key_only boolean default false) returns jsonb
 ```
 
 The Analytics page: the events in the range.
@@ -253,12 +269,14 @@ The Analytics page: the events in the range.
 ```json
 {"events": 7, "users": 3,
  "daily": [{"day": "2026-03-01", "events": 2, "users": 2}],
- "total": 2, "names": [{"name": "purchase", "events": 4, "users": 3},
-                       {"name": "screen_view", "events": 3, "users": 3}]}
+ "total": 2, "names": [{"name": "purchase", "events": 4, "users": 3, "key_event": true},
+                       {"name": "screen_view", "events": 3, "users": 3, "key_event": false}]}
 ```
 
 `names` is paged, most events first, ties by name. `total` is the number of
-names.
+names. With `p_key_only`, `names` and `total` are of the
+[key events](#crashlytics_dash_set_key_event) alone, also those with no event
+in the range; `events`, `users` and `daily` still count every event.
 
 ## crashlytics_dash_event
 
@@ -428,6 +446,7 @@ day's, not the week's. The week's is `crashlytics_dash_trace` over the week.
 - **Events and Performance are slow on a long range.** `crashlytics_dash_events`,
   `_event`, `_performance` and `_trace` read every event or trace of the range
   through an index, so their cost grows with the traffic in it. Pick a
-  shorter range.
+  shorter range. The Overview reads the key events the same way: marking a
+  very frequent one, such as `screen_view`, slows it down.
 - **New issues look low with a filter.** An issue is new when its first crash
   ever, on any platform and version, was in the range.

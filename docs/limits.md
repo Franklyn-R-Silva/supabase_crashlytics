@@ -133,3 +133,4 @@ or `null`: they are stored empty.
 | `max_calls_per_minute` | 60 | At least 1 |
 | `github_repo` | `null` | `owner/name`, by GitHub's rules for both |
 | `source_url_template` | `null` | An `https://` address of at most 2048 characters |
+| `key_events` | `{}` | Event names |

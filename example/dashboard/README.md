@@ -6,8 +6,8 @@ A Flutter web app that shows what supabase_crashlytics collected, through the
 Pages from `main`: https://franklyn-r-silva.github.io/supabase_crashlytics/.
 
 - **Overview**: crash-free users and sessions, active users (1, 7 and 30 days),
-  crashes, new and regressed issues, charts per day, and users, sessions and
-  crash-free users per country.
+  crashes, new and regressed issues, each key event with its conversion rate,
+  charts per day, and users, sessions and crash-free users per country.
 - **Crashes**: issues by crashes or users, by status, searched by title,
   exception type or file; an issue's versions, devices and OS versions, its
   crashes with the symbolicated trace when there is one, its frames linked to
@@ -15,7 +15,8 @@ Pages from `main`: https://franklyn-r-silva.github.io/supabase_crashlytics/.
   (`update crashlytics_settings set github_repo = 'owner/name';`), an issue
   opens a GitHub issue prefilled with its title, versions, counts and the top
   of its trace; review it before you submit, the repository may be public.
-- **Analytics**: events per day and by name, each event's parameters, and the
+- **Analytics**: events per day and by name, each event's parameters, the star
+  that marks one as a [key event](../../docs/dashboard.md#key-events), and the
   user properties of the users with a session in the range.
 - **Performance**: app start, HTTP requests, screens and custom traces with
   p50, p90 and p95, HTTP errors and slow frames; per trace, per day, version,

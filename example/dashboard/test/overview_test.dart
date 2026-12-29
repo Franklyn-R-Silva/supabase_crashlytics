@@ -5,6 +5,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_crashlytics_dashboard/src/overview.dart';
+import 'package:supabase_crashlytics_dashboard/src/widgets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import 'fake_backend.dart';
@@ -29,6 +30,14 @@ void main() {
       '2 fatal',
     ]) {
       expect(find.text(text), findsOneWidget, reason: text);
+    }
+    final purchase = find.widgetWithText(StatTile, 'purchase');
+    for (final text in ['100.00%', '4 events · 3 users']) {
+      expect(
+        find.descendant(of: purchase, matching: find.text(text)),
+        findsOneWidget,
+        reason: text,
+      );
     }
     expect(find.text('Active users, 30 days'), findsOneWidget);
     expect(find.text('Regressed issues'), findsOneWidget);
@@ -161,5 +170,6 @@ void main() {
     await pumpPage(tester, OverviewPage(backend: backend, filter: march));
     expect(find.textContaining('Nothing was recorded'), findsOneWidget);
     expect(find.text('—'), findsNWidgets(2));
+    expect(find.textContaining('Key events'), findsNothing);
   });
 }

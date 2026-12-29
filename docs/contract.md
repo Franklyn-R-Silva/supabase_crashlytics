@@ -294,7 +294,7 @@ functions below. `service_role` can read every table.
 
 | Table | Key | Holds |
 |---|---|---|
-| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60), `github_repo` (null; `owner/name`, where the dashboard opens prefilled GitHub issues), `source_url_template` (null; where the dashboard links stack frames to, section 9) |
+| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60), `github_repo` (null; `owner/name`, where the dashboard opens prefilled GitHub issues), `source_url_template` (null; where the dashboard links stack frames to, section 9), `key_events` (`text[]`, empty; the event names that count as a conversion, section 9) |
 | `crashlytics_installs` | `install_id uuid` | first/last seen, latest `user_id`, `auth_user_id`, platform, os_version, model, manufacturer, locale, `country` (ISO 3166-1 alpha-2, of the latest call), app version/build, `properties jsonb`, rate-limit window |
 | `crashlytics_sessions` | `id uuid` | install, started/last seen, app version/build, platform, `user_id`, `crashed boolean` (set when a fatal crash of that session arrives) |
 | `crashlytics_events` | `id uuid` | install, session, name, params, user_id, app version, platform, occurred/received |
@@ -655,8 +655,15 @@ table, the largest, for a 30-day MAU on every Overview would be the slowest
 query of the dashboard. Sessions follow analytics consent (section 4), as the
 crash-free numbers do.
 
+The events in the setting `key_events` are the key events:
+`crashlytics_dash_set_key_event` marks and unmarks one, and the Overview gives
+each its count, its users and its conversion rate: of the installs active in
+the range, the share with the event in the range. An install with the event
+and no session in the range counts as a user of it, not in the rate.
+
 The Events and Performance functions (`crashlytics_dash_events`, `_event`,
 `_performance`, `_trace`) read every event or trace of the range through an
-index, so their cost grows with the traffic in the range. Daily rollup tables
+index, so their cost grows with the traffic in the range, and so does the
+Overview's with that of the key events. Daily rollup tables
 are future work. Sums of metrics are numeric, so values near 1e308, which
 ingest accepts, add up without overflowing; percentiles are doubles.
