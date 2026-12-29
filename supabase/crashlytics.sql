@@ -27,6 +27,9 @@
 --
 -- Settings, one row:
 --   update crashlytics_settings set retention_days = 30, max_calls_per_minute = 120;
+-- With github_repo ('owner/name'), an issue's page opens a GitHub issue
+-- prefilled from it in that repository:
+--   update crashlytics_settings set github_repo = 'acme/shop';
 --
 -- Symbolication: `dart run supabase_crashlytics:symbolize`, with the service
 -- role key, reads crashlytics_unsymbolicated() and hands each readable trace
@@ -175,6 +178,12 @@ create table if not exists public.crashlytics_crashes (
 -- frames), for the symbolize command to fingerprint it again the same way.
 alter table public.crashlytics_crashes
   add column if not exists app_package text check (char_length(app_package) <= 256);
+
+-- The repository the dashboard opens a prefilled GitHub issue in, 'owner/name'
+-- by GitHub's rules for both; null hides the button.
+alter table public.crashlytics_settings
+  add column if not exists github_repo text
+    check (github_repo ~ '^[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}$' and split_part(github_repo, '/', 2) not in ('.', '..'));
 
 create index if not exists crashlytics_crashes_issue_id_occurred_at_idx on public.crashlytics_crashes (issue_id, occurred_at);
 create index if not exists crashlytics_crashes_occurred_at_idx on public.crashlytics_crashes (occurred_at);
@@ -1216,14 +1225,20 @@ $$;
 -- closed, regressed, muted) or all, sorted by p_sort: 'crashes' (most crashes
 -- in the range first, then most users) or 'users' (the other way round),
 -- then the latest seen. Each is the issue's row with crashes and users in the
--- range; crash_count is of all time.
+-- range; crash_count is of all time. p_query (at most 200 characters, blank
+-- for none) keeps the issues whose title (`<file> - <symbol>`) or subtitle
+-- (`<exception_type>: <message>`) contains it, case-insensitively and with
+-- % and _ taken literally.
 -- {"total": 3, "issues": [{"id": 2, "fingerprint": "…", "title": "…", "subtitle": "…", "kind": "dart", "fatal": false,
 --   "status": "open", "first_seen_at": "…", "last_seen_at": "…", "first_version": "1.5.0", "last_version": "1.5.0",
 --   "crash_count": 4, "closed_at": null, "notes": null, "crashes": 4, "users": 1}, ...]}
+-- The signature before p_query: replaced, not overloaded.
+drop function if exists public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer);
 create or replace function public.crashlytics_dash_issues(p_from timestamptz, p_to timestamptz,
                                                           p_platform text default null, p_app_version text default null,
                                                           p_status text default null, p_sort text default 'crashes',
-                                                          p_limit integer default 50, p_offset integer default 0)
+                                                          p_limit integer default 50, p_offset integer default 0,
+                                                          p_query text default null)
 returns jsonb
 language plpgsql
 stable
@@ -1233,6 +1248,7 @@ set timezone = 'UTC'
 as $$
 declare
   v_limit integer;
+  v_query text := nullif(btrim(p_query), '');
 begin
   perform public.crashlytics_require_admin();
   perform public.crashlytics_check_range(p_from, p_to);
@@ -1241,7 +1257,11 @@ begin
     raise exception 'crashlytics: invalid status' using errcode = '22023';
   elsif p_sort is null or p_sort not in ('crashes', 'users') then
     raise exception 'crashlytics: invalid sort' using errcode = '22023';
+  elsif char_length(v_query) > 200 then
+    raise exception 'crashlytics: query longer than 200 characters' using errcode = '22023';
   end if;
+  -- A LIKE pattern: ! escapes, so the query's own !, % and _ match themselves.
+  v_query := '%' || replace(replace(replace(v_query, '!', '!!'), '%', '!%'), '_', '!_') || '%';
   return (
     with counted as (
       -- crashlytics_crashes_occurred_at_idx, then the issues by their key.
@@ -1258,7 +1278,8 @@ begin
                                          i.last_seen_at desc, i.id desc) as n
         from counted c
         join public.crashlytics_issues i on i.id = c.issue_id
-       where p_status is null or i.status = p_status
+       where (p_status is null or i.status = p_status)
+         and (v_query is null or i.title ilike v_query escape '!' or i.subtitle ilike v_query escape '!')
     )
     select jsonb_build_object('total', count(*),
                               'issues', coalesce(jsonb_agg(l.issue order by l.n)
@@ -1273,10 +1294,11 @@ $$;
 -- and platforms. crash is the crash p_crash_id (of this issue, at any time)
 -- or else the latest in the range, null when there is none: every column,
 -- with its keys, logs and symbolicated_stack_trace (null until symbolicated).
--- P0002 for an issue that does not exist, or a crash not of it.
+-- github_repo is crashlytics_settings.github_repo. P0002 for an issue that
+-- does not exist, or a crash not of it.
 -- {"issue": {…the issue's row…}, "crashes": 3, "users": 2, "daily": [{"day": "2026-03-01", "crashes": 1}, ...],
 --  "versions": [{"value": "1.4.0", "crashes": 3}], "devices": [{"value": "Pixel 8", "crashes": 2}, ...],
---  "os_versions": [...], "platforms": [...], "crash": {…the crash's row…}}
+--  "os_versions": [...], "platforms": [...], "crash": {…the crash's row…}, "github_repo": "acme/shop"}
 create or replace function public.crashlytics_dash_issue(p_issue_id bigint, p_from timestamptz, p_to timestamptz,
                                                          p_platform text default null, p_app_version text default null,
                                                          p_crash_id uuid default null)
@@ -1328,7 +1350,8 @@ begin
              'daily', (select jsonb_agg(jsonb_build_object('day', d.day, 'crashes', coalesce(n.crashes, 0)) order by d.day)
                          from public.crashlytics_days(p_from, p_to) d(day)
                          left join (select c.day, count(*) as crashes from crashes c group by c.day) n using (day)),
-             'crash', v_crash)
+             'crash', v_crash,
+             'github_repo', (select s.github_repo from public.crashlytics_settings s))
         || '{"versions": [], "devices": [], "os_versions": [], "platforms": []}'
         || coalesce((select jsonb_object_agg(b.key, b.items)
                        from (select b.key, jsonb_agg(jsonb_build_object('value', b.value, 'crashes', b.crashes) order by b.n) as items
@@ -1798,7 +1821,7 @@ revoke all on function
   public.crashlytics_days(timestamptz, timestamptz),
   public.crashlytics_percentiles(double precision[]),
   public.crashlytics_dash_overview(timestamptz, timestamptz, text, text),
-  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer),
+  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer, text),
   public.crashlytics_dash_issue(bigint, timestamptz, timestamptz, text, text, uuid),
   public.crashlytics_dash_issue_crashes(bigint, timestamptz, timestamptz, text, text, integer, integer),
   public.crashlytics_dash_set_issue(bigint, text, text),
@@ -1810,7 +1833,7 @@ revoke all on function
   from public, anon, authenticated, service_role;
 grant execute on function
   public.crashlytics_dash_overview(timestamptz, timestamptz, text, text),
-  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer),
+  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer, text),
   public.crashlytics_dash_issue(bigint, timestamptz, timestamptz, text, text, uuid),
   public.crashlytics_dash_issue_crashes(bigint, timestamptz, timestamptz, text, text, integer, integer),
   public.crashlytics_dash_set_issue(bigint, text, text),
