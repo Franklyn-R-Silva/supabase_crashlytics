@@ -20,6 +20,12 @@ Version of this contract: **1** (`"v": 1` on the wire and in report files).
 The server also stores `auth.uid()` (as `auth_user_id`) when the caller is
 signed in. It never trusts a `user_id` for authorization.
 
+It also stores the install's `country`, which the client does not send:
+`crashlytics_ingest` looks up the request's `cf-connecting-ip` header, set by
+the Supabase Platform, in `crashlytics_geoip`. With no such header, no range
+that holds the IP or a range of `ZZ`, the country is the region of the
+device's `locale` (`pt_BR` is `BR`), or `null`. The IP itself is never stored.
+
 ## 2. Ingest: client to database
 
 One function, called with the anon or authenticated key:
@@ -285,13 +291,14 @@ functions below. `service_role` can read every table.
 | Table | Key | Holds |
 |---|---|---|
 | `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60) |
-| `crashlytics_installs` | `install_id uuid` | first/last seen, latest `user_id`, `auth_user_id`, platform, os_version, model, manufacturer, locale, app version/build, `properties jsonb`, rate-limit window |
+| `crashlytics_installs` | `install_id uuid` | first/last seen, latest `user_id`, `auth_user_id`, platform, os_version, model, manufacturer, locale, `country` (ISO 3166-1 alpha-2, of the latest call), app version/build, `properties jsonb`, rate-limit window |
 | `crashlytics_sessions` | `id uuid` | install, started/last seen, app version/build, platform, `user_id`, `crashed boolean` (set when a fatal crash of that session arrives) |
 | `crashlytics_events` | `id uuid` | install, session, name, params, user_id, app version, platform, occurred/received |
 | `crashlytics_issues` | `id bigint identity`, unique `fingerprint` | title, subtitle, kind, `fatal` (any fatal occurrence), `status` (`open`, `closed`, `regressed`, `muted`), first/last seen, first/last version, `crash_count`, `closed_at`, `notes` |
 | `crashlytics_crashes` | `id uuid` | issue, install, session, user_id, every field of the crash item, `symbolicated_stack_trace`, app version/build and `app_package` (of the item's own `app` when it has one, so the symbolize command fingerprints with the package the client used), platform, os_version, model, occurred/received |
 | `crashlytics_traces` | `id uuid` | install, session, kind, name, duration, attributes, metrics, app version, platform, occurred/received |
 | `crashlytics_admins` | `user_id uuid references auth.users on delete cascade` | who may use the dashboard |
+| `crashlytics_geoip` | `ip_from inet` | `ip_to`, `country`: the country of each range of IP addresses, both ends included, no two overlapping. Empty until the project loads a country database |
 
 Issue rules, applied by `crashlytics_ingest` for each crash, and by
 `crashlytics_symbolicate` for a crash it moves to another issue:

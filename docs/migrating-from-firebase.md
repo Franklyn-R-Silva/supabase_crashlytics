@@ -85,7 +85,7 @@ completed, so await it before `runApp`.
 | iOS hangs (MetricKit) | Not in this version. Android ANRs are reported. |
 | Analytics events attached to crashes as breadcrumbs | Not automatic. Use `log`, or join events and crashes on `session_id` ([SQL](analytics.md#sessions)). |
 | Crashlytics alerts (new issue, regression, velocity) by email, Slack or Jira | No built-in alerts. A Database Webhook on `crashlytics_issues` can call your own function. |
-| Automatic demographics and location | Not collected. The device locale is. |
+| Automatic demographics and location | The [country](database.md#countries) of each install only: from the request's IP once you load a country database, from the device's locale before that. |
 | Symbol upload at build time | Symbolication runs after the crash arrives ([symbolication](symbolication.md)). |
 
 ## Switching

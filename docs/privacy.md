@@ -21,6 +21,7 @@ say.
 | Device model | installs, crashes | Such as `Pixel 8`; `null` where the platform does not give one. |
 | Manufacturer | installs | Such as `Google`; `null` where the platform does not give one. |
 | Locale | installs | Such as `pt_BR`. |
+| Country | `crashlytics_installs.country` | Such as `BR`, of the latest call. From the request's IP if you load a [country database](database.md#countries), otherwise the region of the locale. |
 | App version, build and package | `app_version` on every table, `app_build` on installs, sessions and crashes, `app_package` on crashes | The package name (`com.example.app`) is stored with each crash so that the [symbolize command](symbolication.md) can group it again; the other tables do not keep it. |
 | Times | `occurred_at`, `started_at`, `last_seen_at`, `received_at` | When it happened (the device's clock) and when the server got it. |
 
@@ -47,9 +48,11 @@ of them.
 
 ## What is never collected
 
-The SQL has no column for an IP address, an advertising identifier or a
-location, and `crashlytics_ingest` reads none of the request's headers. The
-package reads no contacts, no files and no device identifier: the install id
+The SQL stores no IP address, no advertising identifier and no location finer
+than the country. `crashlytics_ingest` reads the client's IP from one header
+of the request, `cf-connecting-ip`, to look up its country in your own
+database: only the country is stored, and the IP is sent nowhere. The package
+reads no contacts, no files and no device identifier: the install id
 is its own random UUID.
 
 Supabase's own request logs are separate from these tables: see Supabase's
@@ -203,6 +206,9 @@ in App Store Connect must reflect what your app actually sends:
   User ID, linked.
 - **Identifiers.** The install id identifies an install. Review Apple's
   Identifiers categories against it.
+- **Location.** The database stores a country, never coordinates. If you load
+  a [country database](database.md#countries), it comes from the IP address:
+  review Apple's Coarse Location against it.
 - **What else your app puts in.** Custom keys, logs, event parameters and
   user properties that hold contact details, purchases or other personal data
   are those data types too.
@@ -216,6 +222,9 @@ data types that may apply are:
   performance data (crashes and traces).
 - **App activity**: app interactions (events and screen views).
 - **Device or other IDs**: the install id.
+- **Location, approximate location**: if you load a
+  [country database](database.md#countries), the country comes from the IP
+  address. Review Play's definition against it.
 - **Personal info, user IDs**: when your app sets a user identifier, or
   calls with a signed-in Supabase user.
 - Anything personal your app puts in keys, logs, parameters or properties.

@@ -16,14 +16,15 @@ set timezone = 'UTC';
 
 -- Sends p_items as install p_install (md5 of the name) on that device and app,
 -- and fails unless every item is accepted.
-create function test.dash_ingest(p_install text, p_platform text, p_version text, p_model text, p_os text, p_items jsonb)
+create function test.dash_ingest(p_install text, p_platform text, p_version text, p_model text, p_os text, p_items jsonb,
+                                 p_locale text default 'en_US')
 returns void language plpgsql as $$
 begin
   perform test.expect(public.crashlytics_ingest(jsonb_build_object(
                         'v', 1, 'install_id', md5(p_install)::uuid,
                         'app', jsonb_build_object('version', p_version, 'build', '1', 'package', 'com.example.app'),
                         'device', jsonb_build_object('platform', p_platform, 'os_version', p_os, 'model', p_model,
-                                                     'manufacturer', null, 'locale', 'en_US'),
+                                                     'manufacturer', null, 'locale', p_locale),
                         'items', p_items)),
                       test.answer(jsonb_array_length(p_items), 0), format('the batch of %s', p_install));
 end
@@ -151,6 +152,7 @@ $$;
 --   B: http 300 ms D1 "404" 3000 B, http 500 ms D3 "200" 5000 B, custom checkout 70, 90, 110 ms D3
 --   C: http 400 ms D2 "0" (no response, no bytes), screen /cart 3000 ms D2 (frames 180/9/1)
 --   F: http 10000 ms 02-20, outside R.
+-- Countries, from the locale: C is BR, D has none, the others are US.
 -- User properties: A plan=pro level=3, B plan=free, C plan=pro, D plan=pro, F plan=free.
 -- Issue 3 is closed before z2 arrives, so it is regressed. k2 is symbolicated.
 \echo '== the fixture, sent through crashlytics_ingest'
@@ -200,11 +202,11 @@ begin
     test.dash_crash('k7', 's6', '2026-03-02T14:08:00Z', '2', false),
     test.dash_http('2026-03-02T14:03:00Z', 400, '0', null),
     test.dash_trace('2026-03-02T14:04:00Z', 'screen', '/cart', 3000, '{"frames_total": 180, "frames_slow": 9, "frames_frozen": 1}'),
-    test.dash_property('plan', 'pro')));
+    test.dash_property('plan', 'pro')), 'pt_BR');
   perform test.dash_ingest('D', 'android', '1.4.0', 'Pixel 6', '13 (API 33)', jsonb_build_array(
     test.dash_session('s7', '2026-02-10T10:00:00Z'),
     test.dash_crash('z1', 's7', '2026-02-15T10:00:00Z', '3', false, '{"app": {"version": "1.3.0", "build": "30"}}'),
-    test.dash_property('plan', 'pro')));
+    test.dash_property('plan', 'pro')), 'pt');
   perform test.dash_ingest('E', 'android', '1.4.0', 'Pixel 6', '13 (API 33)', jsonb_build_array(
     test.dash_session('s8', '2026-03-04T00:00:00Z'),
     test.dash_event(null, '2026-02-01T23:59:59Z', 'purchase', '{"value": 1, "currency": "BRL"}'),
@@ -352,7 +354,7 @@ begin
   -- k1 and k2 fatal. New: issues 1 and 2 (issue 3 was first seen on 02-15).
   -- Regressed: issue 3.
   v := public.crashlytics_dash_overview(v_from, v_to);
-  perform test.expect(v - 'daily', '{"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
+  perform test.expect(v - 'daily' - 'countries', '{"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
                                      "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
                                      "dau": 2, "wau": 3, "mau": 4, "crashes": 8, "fatal_crashes": 2,
                                      "new_issues": 2, "regressed_issues": 1}'::jsonb, 'overview of R');
@@ -367,19 +369,27 @@ begin
     {"day": "2026-03-02", "active_users": 2, "users": 2, "crash_free_users": 2, "sessions": 2, "crash_free_sessions": 2, "crashes": 5},
     {"day": "2026-03-03", "active_users": 2, "users": 2, "crash_free_users": 1, "sessions": 2, "crash_free_sessions": 1, "crashes": 1}
   ]'::jsonb, 'overview of R, per day');
+  -- US: A with s1..s3 and B with s4, s5, each with a fatal crash. BR: C with s6.
+  perform test.expect(v -> 'countries', '[
+    {"country": "US", "users": 2, "crash_free_users": 0, "sessions": 5},
+    {"country": "BR", "users": 1, "crash_free_users": 1, "sessions": 1}
+  ]'::jsonb, 'overview of R, per country');
+  -- D alone, whose country is unknown.
+  perform test.expect(public.crashlytics_dash_overview('2026-02-10T00:00:00Z', '2026-02-11T00:00:00Z') -> 'countries',
+                      '[{"country": null, "users": 1, "crash_free_users": 1, "sessions": 1}]'::jsonb, 'an unknown country');
 
   -- Android: users A, B, both with a fatal crash: 0/2; sessions s1..s5,
   -- crash-free s2, s3, s4: 3/5. dau A, B; wau A, B; mau A, B, D. Crashes
   -- k1, k2, k3, z2. New: issue 1 (issue 2 is iOS only). Regressed: issue 3.
   v := public.crashlytics_dash_overview(v_from, v_to, 'android');
-  perform test.expect(v - 'daily', '{"crash_free_users": {"total": 2, "crash_free": 0, "rate": 0},
+  perform test.expect(v - 'daily' - 'countries', '{"crash_free_users": {"total": 2, "crash_free": 0, "rate": 0},
                                      "crash_free_sessions": {"total": 5, "crash_free": 3, "rate": 0.6},
                                      "dau": 2, "wau": 2, "mau": 3, "crashes": 4, "fatal_crashes": 2,
                                      "new_issues": 1, "regressed_issues": 1}'::jsonb,
                       'overview of R on android');
   -- 1.5.0: C alone, crash-free, active on D2 only.
   v := public.crashlytics_dash_overview(v_from, v_to, null, '1.5.0');
-  perform test.expect(v - 'daily', '{"crash_free_users": {"total": 1, "crash_free": 1, "rate": 1},
+  perform test.expect(v - 'daily' - 'countries', '{"crash_free_users": {"total": 1, "crash_free": 1, "rate": 1},
                                      "crash_free_sessions": {"total": 1, "crash_free": 1, "rate": 1},
                                      "dau": 0, "wau": 1, "mau": 1, "crashes": 4, "fatal_crashes": 0,
                                      "new_issues": 1, "regressed_issues": 0}'::jsonb, 'overview of R for 1.5.0');
@@ -388,7 +398,7 @@ begin
   perform test.expect(v, '{"crash_free_users": {"total": 0, "crash_free": 0, "rate": null},
                            "crash_free_sessions": {"total": 0, "crash_free": 0, "rate": null},
                            "dau": 0, "wau": 0, "mau": 0, "crashes": 0, "fatal_crashes": 0,
-                           "new_issues": 0, "regressed_issues": 0, "daily": [
+                           "new_issues": 0, "regressed_issues": 0, "countries": [], "daily": [
     {"day": "2026-03-01", "active_users": 0, "users": 0, "crash_free_users": 0, "sessions": 0, "crash_free_sessions": 0, "crashes": 0},
     {"day": "2026-03-02", "active_users": 0, "users": 0, "crash_free_users": 0, "sessions": 0, "crash_free_sessions": 0, "crashes": 0},
     {"day": "2026-03-03", "active_users": 0, "users": 0, "crash_free_users": 0, "sessions": 0, "crash_free_sessions": 0, "crashes": 0}
@@ -401,7 +411,9 @@ begin
   perform test.expect(v, '{"crash_free_users": {"total": 2, "crash_free": 2, "rate": 1},
                            "crash_free_sessions": {"total": 2, "crash_free": 2, "rate": 1},
                            "dau": 2, "wau": 3, "mau": 4, "crashes": 5, "fatal_crashes": 0,
-                           "new_issues": 1, "regressed_issues": 0, "daily": [
+                           "new_issues": 1, "regressed_issues": 0,
+                           "countries": [{"country": "BR", "users": 1, "crash_free_users": 1, "sessions": 1},
+                                         {"country": "US", "users": 1, "crash_free_users": 1, "sessions": 1}], "daily": [
     {"day": "2026-03-02", "active_users": 2, "users": 2, "crash_free_users": 2, "sessions": 2, "crash_free_sessions": 2, "crashes": 5}
   ]}'::jsonb, 'overview of D2');
 

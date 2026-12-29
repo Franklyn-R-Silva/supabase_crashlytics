@@ -194,7 +194,7 @@ $$;
 create function test.reset() returns void language plpgsql as $$
 begin
   truncate public.crashlytics_installs, public.crashlytics_sessions, public.crashlytics_events,
-           public.crashlytics_crashes, public.crashlytics_issues, public.crashlytics_traces;
+           public.crashlytics_crashes, public.crashlytics_issues, public.crashlytics_traces, public.crashlytics_geoip;
   update public.crashlytics_settings set retention_days = 90, max_calls_per_minute = 1000000;
 end
 $$;
@@ -223,14 +223,15 @@ do $$
 declare
   v_tables regclass[] := array['public.crashlytics_settings', 'public.crashlytics_installs', 'public.crashlytics_sessions',
                                'public.crashlytics_events', 'public.crashlytics_issues', 'public.crashlytics_crashes',
-                               'public.crashlytics_traces', 'public.crashlytics_admins']::regclass[];
+                               'public.crashlytics_traces', 'public.crashlytics_admins',
+                               'public.crashlytics_geoip']::regclass[];
   v_all text := 'select, insert, update, delete, truncate, references, trigger';
   v_dash text := 'crashlytics_dash_event crashlytics_dash_events crashlytics_dash_issue crashlytics_dash_issue_crashes '
                  'crashlytics_dash_issues crashlytics_dash_overview crashlytics_dash_performance crashlytics_dash_set_issue '
                  'crashlytics_dash_trace crashlytics_dash_user_properties';
 begin
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
-                         and proname like 'crashlytics\_%'), 30::bigint, 'functions, no duplicates');
+                         and proname like 'crashlytics\_%'), 31::bigint, 'functions, no duplicates');
   perform test.expect((select bool_and(relrowsecurity) from pg_class where oid = any (v_tables)), true, 'RLS on every table');
   perform test.expect((select count(*) from pg_policies where tablename like 'crashlytics\_%'), 0::bigint, 'policies');
   perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
@@ -269,7 +270,7 @@ begin
                         where c.oid = any (v_tables) and a.grantee = 'service_role'::regrole),
                       'SELECT', 'table privileges of service_role');
   perform test.expect((select count(*) from pg_class c, aclexplode(c.relacl) a
-                        where c.oid = any (v_tables) and a.grantee = 'service_role'::regrole), 8::bigint,
+                        where c.oid = any (v_tables) and a.grantee = 'service_role'::regrole), 9::bigint,
                       'service_role reads every table');
   perform test.expect((select string_agg(r.rolname, ' ') from pg_roles r
                         where r.rolname in ('anon', 'authenticated', 'service_role')
@@ -297,13 +298,15 @@ declare
   v_table text;
   -- A column of each table, for the update.
   v_columns jsonb := '{"settings": "retention_days", "installs": "user_id", "sessions": "user_id", "events": "name",
-                       "issues": "notes", "crashes": "title", "traces": "name", "admins": "user_id"}';
+                       "issues": "notes", "crashes": "title", "traces": "name", "admins": "user_id",
+                       "geoip": "country"}';
 begin
   perform test.reset();
   perform test.ingest(jsonb_build_array(test.item('session'), test.item('event'), test.item('crash'), test.item('trace')));
   foreach v_role in array array['anon', 'authenticated'] loop
     perform test.act_as(v_role, case when v_role = 'authenticated' then md5('alice')::uuid end);
-    foreach v_table in array array['settings', 'installs', 'sessions', 'events', 'issues', 'crashes', 'traces', 'admins'] loop
+    foreach v_table in array array['settings', 'installs', 'sessions', 'events', 'issues', 'crashes', 'traces', 'admins',
+                                   'geoip'] loop
       perform test.expect_error(format('select * from public.crashlytics_%s', v_table), '42501');
       perform test.expect_error(format('insert into public.crashlytics_%s default values', v_table), '42501');
       perform test.expect_error(format('update public.crashlytics_%1$s set %2$I = %2$I', v_table, v_columns ->> v_table),
@@ -327,7 +330,8 @@ begin
   perform test.act_as('postgres');
 
   perform test.act_as('service_role');
-  foreach v_table in array array['settings', 'installs', 'sessions', 'events', 'issues', 'crashes', 'traces', 'admins'] loop
+  foreach v_table in array array['settings', 'installs', 'sessions', 'events', 'issues', 'crashes', 'traces', 'admins',
+                                   'geoip'] loop
     execute format('select count(*) from public.crashlytics_%s', v_table);
     perform test.expect_error(format('delete from public.crashlytics_%s', v_table), '42501');
   end loop;
@@ -526,7 +530,7 @@ begin
                       jsonb_build_object('install_id', test.install(), 'first_seen_at', now(), 'last_seen_at', now(),
                                          'user_id', 'u-42', 'auth_user_id', null, 'platform', 'android',
                                          'os_version', '15 (API 35)', 'model', 'Pixel 8', 'manufacturer', 'Google',
-                                         'locale', 'pt_BR', 'app_version', '1.4.0', 'app_build', '37',
+                                         'locale', 'pt_BR', 'country', 'BR', 'app_version', '1.4.0', 'app_build', '37',
                                          'properties', '{"plan": "pro"}'::jsonb, 'rate_window_started_at', now(),
                                          'rate_window_calls', 1),
                       'the install');
@@ -1034,7 +1038,7 @@ begin
                       jsonb_build_object('install_id', test.install(), 'first_seen_at', now() - interval '30 days',
                                          'last_seen_at', now(), 'user_id', 'u-2', 'auth_user_id', null, 'platform', 'ios',
                                          'os_version', '18.2', 'model', 'iPhone15,2', 'manufacturer', 'Apple',
-                                         'locale', 'en_US', 'app_version', '1.5.0', 'app_build', '40'),
+                                         'locale', 'en_US', 'country', 'US', 'app_version', '1.5.0', 'app_build', '40'),
                       'the install: the user of the latest valid item, the batch''s app');
   perform test.expect((select row(app_version, app_build, app_package, user_id)::text from public.crashlytics_crashes),
                       '(1.3.0,30,,u-old)', 'the crash keeps its own app and user');
@@ -1071,6 +1075,62 @@ begin
   perform test.ingest(jsonb_build_array(test.item('event')));
   perform test.act_as('postgres');
   perform test.expect((select auth_user_id from public.crashlytics_installs), md5('bob')::uuid, 'then as bob');
+end
+$$;
+
+\echo '== the country of an install: of the request''s IP, else of its locale; the IP is stored nowhere'
+-- The country of the install after a batch from p_ip with p_locale.
+create function test.country_of(p_ip text, p_locale text) returns text language plpgsql as $$
+begin
+  perform set_config('request.headers', case when p_ip is null then '{"host": "db"}'::jsonb
+                                             else jsonb_build_object('cf-connecting-ip', p_ip) end::text, true);
+  perform test.act_as('anon');
+  perform test.expect(public.crashlytics_ingest(jsonb_set(test.batch(jsonb_build_array(test.item('event'), test.item('crash'))),
+                                                          '{device,locale}', coalesce(to_jsonb(p_locale), 'null'))),
+                      test.answer(2, 0), format('the batch from %s', p_ip));
+  perform test.act_as('postgres');
+  return (select country from public.crashlytics_installs);
+end
+$$;
+do $$
+declare
+  v_table text;
+  v_rows bigint;
+begin
+  perform test.reset();
+  perform test.expect(test.country_of('203.0.113.7', 'pt_BR'), 'BR', 'no country database');
+  insert into public.crashlytics_geoip (ip_from, ip_to, country) values
+    ('0.0.0.0', '0.255.255.255', 'ZZ'),
+    ('198.51.100.0', '198.51.100.255', 'FR'),
+    ('203.0.113.0', '203.0.113.127', 'DE'),
+    ('2001:db8::', '2001:db8::ffff', 'JP');
+
+  perform test.expect(test.country_of('203.0.113.0', 'pt_BR'), 'DE', 'the first IP of a range');
+  perform test.expect(test.country_of('203.0.113.127', 'pt_BR'), 'DE', 'the last IP of a range');
+  perform test.expect(test.country_of('2001:db8::7', 'pt_BR'), 'JP', 'an IPv6');
+  perform test.expect(test.country_of('203.0.113.128', 'pt_BR'), 'BR', 'an IPv4 past the last range');
+  perform test.expect(test.country_of('198.51.101.1', 'pt_BR'), 'BR', 'an IPv4 between ranges');
+  perform test.expect(test.country_of('2001:db7::1', 'pt_BR'), 'BR', 'an IPv6 before every IPv6 range');
+  perform test.expect(test.country_of('0.0.0.1', 'pt_BR'), 'BR', 'a range of no country');
+  perform test.expect(test.country_of('not an ip', 'pt_BR'), 'BR', 'a header that is not an IP');
+  perform test.expect(test.country_of(null, 'pt_BR'), 'BR', 'no such header');
+
+  perform test.expect(test.country_of(null, 'zh_Hans_CN'), 'CN', 'a locale with a script');
+  perform test.expect(test.country_of(null, 'en-GB'), 'GB', 'a locale with a hyphen');
+  perform test.expect(test.country_of(null, 'pt'), null, 'a locale with no region');
+  perform test.expect(test.country_of(null, 'es_419'), null, 'a region that is not a country');
+  perform test.expect(test.country_of(null, null), null, 'no locale');
+
+  perform test.expect(test.country_of('203.0.113.7', 'pt_BR'), 'DE', 'the latest call');
+  perform test.expect((select string_agg(table_name || '.' || column_name, ' ' order by table_name, column_name)
+                         from information_schema.columns
+                        where table_schema = 'public' and table_name like 'crashlytics\_%' and udt_name in ('inet', 'cidr')),
+                      'crashlytics_geoip.ip_from crashlytics_geoip.ip_to', 'columns of IP addresses');
+  for v_table in select c.oid::regclass::text from pg_class c
+                  where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and c.relname like 'crashlytics\_%' loop
+    execute format('select count(*) from %s t where t::text like ''%%203.0.113.7%%''', v_table) into v_rows;
+    perform test.expect(v_rows, 0::bigint, format('rows of %s with the IP', v_table));
+  end loop;
 end
 $$;
 
@@ -1913,7 +1973,7 @@ begin
                           to_regclass('public.crashlytics_crashes_unsymbolicated_page_idx'))::text,
                       '(,,,crashlytics_crashes_unsymbolicated_page_idx)', 'the first version''s signatures and index replaced');
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
-                         and proname like 'crashlytics\_%'), 30::bigint, 'functions after running the script again');
+                         and proname like 'crashlytics\_%'), 31::bigint, 'functions after running the script again');
 end
 $$;
 
@@ -1926,6 +1986,7 @@ begin
 end
 $$;
 alter table public.crashlytics_crashes drop column app_package;
+alter table public.crashlytics_installs drop column country;
 \ir ../crashlytics.sql
 \ir ../crashlytics.sql
 do $$
@@ -1943,6 +2004,7 @@ begin
   perform test.ingest(jsonb_build_array(test.item('crash')));
   perform test.expect((select array_agg(app_package) from public.crashlytics_crashes where id <> '00000000-0000-4000-8000-000000000001'),
                       array['com.example.app'], 'kept for the next crash');
+  perform test.expect((select country from public.crashlytics_installs), 'BR', 'country added, set by the next batch');
 end
 $$;
 
