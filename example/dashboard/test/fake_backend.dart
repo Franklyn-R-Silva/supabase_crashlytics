@@ -23,6 +23,7 @@ class FakeBackend implements Backend {
   final magicLinks = <String>[];
   final oauthSignIns = <OAuthProvider>[];
   var closed = false;
+  var returnUrlCleared = false;
   final _auth = StreamController<void>.broadcast();
 
   /// The arguments of the latest call of [name].
@@ -44,6 +45,9 @@ class FakeBackend implements Backend {
 
   @override
   Stream<void> get authChanges => _auth.stream;
+
+  @override
+  void clearReturnUrl() => returnUrlCleared = true;
 
   @override
   Future<void> signInWithPassword(String email, String password) async {
