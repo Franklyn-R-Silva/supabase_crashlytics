@@ -21,7 +21,7 @@ say.
 | Device model | installs, crashes | Such as `Pixel 8`; `null` where the platform does not give one. |
 | Manufacturer | installs | Such as `Google`; `null` where the platform does not give one. |
 | Locale | installs | Such as `pt_BR`. |
-| App version, build and package | `app_version` on every table, `app_build` on installs, sessions and crashes, `app_package` on crashes | The package name (`com.example.app`) is stored with each crash so that the [symbolize command](symbolication.md) can group it again; the other tables do not keep it. |
+| App version, build, package and revision | `app_version` on every table, `app_build` on installs, sessions and crashes, `app_package` and `app_revision` on crashes | The package name (`com.example.app`) is stored with each crash so that the [symbolize command](symbolication.md) can group it again; the other tables do not keep it. The revision is the commit of the build, only if the app sets `sourceRevision`. |
 | Times | `occurred_at`, `started_at`, `last_seen_at`, `received_at` | When it happened (the device's clock) and when the server got it. |
 
 **Per item type:**

@@ -189,8 +189,29 @@ void main() {
           'logs': [
             {'at': isoTimestamp(epoch), 'message': 'tapped checkout'},
           ],
-          'app': null,
+          'app': testApp.toJson(),
         });
+        settle(async, core.dispose());
+      });
+    });
+
+    test('a crash sent after an update keeps the commit of its build', () {
+      fakeAsync((async) {
+        final (old, module, _) = start(
+          async,
+          options: const CrashlyticsOptions(sourceRevision: 'aaa'),
+        );
+        settle(async, module.recordError(StateError('x'), cartStack));
+        settle(async, old.dispose());
+
+        final (core, _, ingest) = start(
+          async,
+          options: const CrashlyticsOptions(sourceRevision: 'bbb'),
+        );
+        settle(async, core.flush());
+        expect((ingest.batches.single['app']! as Map)['revision'], 'bbb');
+        final crash = ingest.items.singleWhere((i) => i['type'] == 'crash');
+        expect(crash['app'], {...testApp.toJson(), 'revision': 'aaa'});
         settle(async, core.dispose());
       });
     });

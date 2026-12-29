@@ -487,7 +487,13 @@ class CrashlyticsCore {
     'user_id': _userId,
     'keys': Map.of(_keys),
     'logs': List.of(_logs),
-    'app': _app.toJson(),
+    'app': appJson,
+  };
+
+  /// [app] with the revision it was built from: the contract's `app`.
+  Map<String, Object?> get appJson => {
+    ..._app.toJson(),
+    'revision': ?appRevision(options.sourceRevision),
   };
 
   /// The name of the route on screen, as the navigator observer reported
@@ -529,7 +535,7 @@ class CrashlyticsCore {
   Map<String, Object?> _batch(List<Map<String, Object?>> items) => {
     'v': contractVersion,
     'install_id': _installId,
-    'app': _app.toJson(),
+    'app': appJson,
     'device': _device.toJson(),
     'items': items,
   };

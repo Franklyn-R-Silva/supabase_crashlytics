@@ -30,7 +30,7 @@ Lengths are in characters (Unicode code points), except where it says bytes
 | What the client sends per call | At most 500 items and 900 KiB of compact JSON | Client | It splits the queue into several calls. Stored as jsonb, a batch is at most about 1.9 times its compact JSON, so 900 KiB stays under 2 MiB there |
 | Items per call | 1 to 500 | Server | Refused: `no items`, `more than 500 items` |
 | Batch shape | An object with `"v": 1` and a UUID `install_id` | Server | Refused: `batch is not an object`, `unknown v`, `no valid install_id` |
-| `app` | An object; `version`, `build`, `package` each a string of at most 256 characters or `null` | Server; the client cuts them to 256 | Refused: `invalid app` |
+| `app` | An object; `version`, `build`, `package` each a string of at most 256 characters or `null`; `revision` one of at most 64 or `null` | Server; the client cuts them to 256, and leaves a longer revision out | Refused: `invalid app` |
 | `device` | An object; `platform` one of `android`, `ios`, `web`, `macos`, `windows`, `linux`; `os_version`, `model`, `manufacturer`, `locale` each a string of at most 256 characters or `null` | Server; the client cuts them to 256 | Refused: `invalid device` |
 | Calls per install | `max_calls_per_minute` (default 60) a minute | Server | Waits: nothing stored, `retry_after_s` says how long (the client waits at least 1 second) |
 | Request time | 10 seconds, upload included | Client | Waits: the same items are sent again at once in two halves, halved again on another timeout; only one item that still times out alone is kept and backs off from 5 seconds, doubling up to 10 minutes, ±20% jitter |
@@ -111,6 +111,7 @@ or `null`: they are stored empty.
 | Page offset | `p_offset` at least 0 | Server | `22023` `invalid page` |
 | Issue search | `p_query` at most 200 characters | Server | `22023` |
 | Issue notes | 10000 characters | Server | `22023` `notes longer than 10000 characters` |
+| `source_url_template` | 2048 characters | Server | `22023` `source_url_template longer than 2048 characters` |
 | Breakdowns | 10 values per breakdown or parameter, 25 parameters or properties, 16 attributes, 32 metrics | Server | Only the most frequent are listed |
 
 [Dashboard SQL](dashboard-sql.md) has every parameter.
@@ -131,3 +132,4 @@ or `null`: they are stored empty.
 | `retention_days` | 90 | At least 1 |
 | `max_calls_per_minute` | 60 | At least 1 |
 | `github_repo` | `null` | `owner/name`, by GitHub's rules for both |
+| `source_url_template` | `null` | An `https://` address of at most 2048 characters |

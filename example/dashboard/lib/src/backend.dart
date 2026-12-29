@@ -235,6 +235,10 @@ class SupabaseBackend implements Backend {
 
 /// What to show for [error]: the message of a database or auth error.
 String describeError(Object error) => switch (error) {
+  // PostgREST found no such function.
+  PostgrestException(code: 'PGRST202') =>
+    "This project's SQL is older than this page: run the latest "
+        'supabase/crashlytics.sql in its SQL editor (PGRST202).',
   PostgrestException(:final message, :final code) =>
     code == null ? message : '$message ($code)',
   // gotrue's text when this browser has no verifier for the code that came

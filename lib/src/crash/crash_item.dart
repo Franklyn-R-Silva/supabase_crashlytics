@@ -1,3 +1,4 @@
+import '../core/ids.dart';
 import 'fingerprint.dart';
 
 /// The limits of a `crash` item (docs/contract.md section 2.2), which the
@@ -110,6 +111,7 @@ Map<String, Object?> crashFields({
                 ),
                 _ => null,
               },
+            'revision': ?appRevision(app['revision']),
           },
   };
 }

@@ -277,6 +277,84 @@ void main() {
       expect(find.textContaining('supabase_crashlytics:symbolize'), findsOne);
     });
 
+    testWidgets('its frames, the app\'s own linked to the source; the raw '
+        'trace is one click away', (tester) async {
+      final crash =
+          (backend.answers['issue']! as Map<String, dynamic>)['crash']
+              as Map<String, dynamic>;
+      crash['frames'] = [
+        {
+          'symbol': 'CartPage.build',
+          'file': 'package:shop/cart.dart',
+          'line': 42,
+          'column': 7,
+          'package': 'shop',
+          'in_app': true,
+        },
+        {
+          'symbol': 'StatelessElement.build',
+          'file': 'package:flutter/src/widgets/framework.dart',
+          'line': 5781,
+          'column': 49,
+          'package': 'flutter',
+          'in_app': false,
+        },
+        {'module': 'libapp.so', 'offset': '0x1e26d7', 'in_app': true},
+      ];
+      Future<void> openWith(Future<String?>? template) => pumpPage(
+        tester,
+        IssuePage(
+          key: UniqueKey(),
+          backend: backend,
+          filter: march,
+          issueId: 1,
+          sourceUrlTemplate: template,
+        ),
+      );
+      const raw = '#0 CartPage.build (package:shop/cart.dart:42:7)';
+      const own = '#0  CartPage.build  package:shop/cart.dart:42:7';
+
+      await openWith(
+        Future.value('https://github.com/acme/shop/blob/{version}/lib/{path}'),
+      );
+      final link = tester.widget<Link>(find.byType(Link));
+      expect(
+        link.uri.toString(),
+        'https://github.com/acme/shop/blob/1.4.0/lib/cart.dart',
+      );
+      expect(link.target, LinkTarget.blank);
+      expect(
+        find.descendant(of: find.byType(Link), matching: find.text(own)),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          '#1  StatelessElement.build  '
+          'package:flutter/src/widgets/framework.dart:5781:49',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('#2  libapp.so  0x1e26d7'), findsOneWidget);
+      expect(find.text('Stack trace, symbolicated'), findsOneWidget);
+      expect(find.text(raw), findsNothing);
+      expect(find.text('Show as sent'), findsNothing);
+
+      await tester.tap(find.text('Raw'));
+      await tester.pumpAndSettle();
+      expect(find.text(raw), findsOneWidget);
+      expect(find.byType(Link), findsNothing);
+      await tester.tap(find.text('Show as sent'));
+      await tester.pumpAndSettle();
+      expect(find.text('#0 obfuscated frame'), findsOneWidget);
+      await tester.tap(find.text('Frames'));
+      await tester.pumpAndSettle();
+      expect(find.text('Stack trace, symbolicated'), findsOneWidget);
+
+      await openWith(null);
+      expect(find.text(own), findsOneWidget);
+      expect(find.byType(Link), findsNothing);
+    });
+
     testWidgets('lists its crashes; one opens whole', (tester) async {
       await open(tester);
       expect(backend.last('issue_crashes'), {
@@ -288,6 +366,21 @@ void main() {
       await tester.tap(find.text('2026-03-02 09:30 UTC · RangeError'));
       await tester.pumpAndSettle();
       expect(backend.last('issue')['p_crash_id'], 'k3');
+    });
+
+    testWidgets('Raw stays chosen from one crash to the next', (tester) async {
+      ((backend.answers['issue']! as Map<String, dynamic>)['crash']
+          as Map<String, dynamic>)['frames'] = [
+        {'module': 'libapp.so', 'offset': '0x1e26d7', 'in_app': true},
+      ];
+      await open(tester);
+      expect(find.text('#0  libapp.so  0x1e26d7'), findsOneWidget);
+      await tester.tap(find.text('Raw'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('2026-03-02 09:30 UTC · RangeError'));
+      await tester.pumpAndSettle();
+      expect(backend.last('issue')['p_crash_id'], 'k3');
+      expect(find.text('#0  libapp.so  0x1e26d7'), findsNothing);
     });
 
     testWidgets('a page of its crashes emptied meanwhile goes back to the '
