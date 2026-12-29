@@ -410,7 +410,12 @@ void main() {
             for (var i = 0; i < 70; i++)
               {'at': '2025-12-11T13:19:58.001Z', 'message': 'm$i'},
           ],
-          'app': {'version': 'v' * 300, 'build': 37, 'package': 'p'},
+          'app': {
+            'version': 'v' * 300,
+            'build': 37,
+            'package': 'p',
+            'revision': 'f' * 65,
+          },
         },
       });
       expect(item['message'], 'é' * 2048);
@@ -426,6 +431,21 @@ void main() {
         'build': null,
         'package': 'p',
       });
+    });
+  });
+
+  test('the revision of the build that crashed is kept', () {
+    final item = convert({
+      ...report('native_signal.json'),
+      'metadata': {
+        'app': {'version': '1.4.0', 'revision': '0123abc'},
+      },
+    });
+    expect(item['app'], {
+      'version': '1.4.0',
+      'build': null,
+      'package': null,
+      'revision': '0123abc',
     });
   });
 

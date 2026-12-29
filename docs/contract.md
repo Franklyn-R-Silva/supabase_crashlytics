@@ -61,9 +61,13 @@ public.crashlytics_ingest(p_batch jsonb) returns jsonb
   or `null`. A batch that breaks this is refused (`invalid app` /
   `invalid device`), so the client cuts these strings to 256 characters before
   sending.
-- `app` and `device` describe the process that sends the batch. An item that
-  was recorded by an earlier version (a native crash read at the next launch)
-  carries its own `app` object, which wins for that item.
+- `app` may also have `revision`: the commit the app was built from
+  (`CrashlyticsOptions.sourceRevision`), a string of at most 64 characters or
+  `null`. A longer one is refused as above, so the client leaves it out. App
+  versions from before it send none.
+- `app` and `device` describe the process that sends the batch. A crash may be
+  sent by a later version than the one that recorded it, so it carries its own
+  `app` object, which wins for that item.
 
 ### 2.2 Items
 
@@ -132,7 +136,7 @@ most 36 characters, or `null` to remove it. At most 25 properties per install.
   "build_id": null,
   "keys": { "screen": "cart" },
   "logs": [ { "at": "…", "message": "tapped checkout" } ],
-  "app": null
+  "app": { "version": "1.4.0", "build": "37", "package": "com.example.app" }
 }
 ```
 
@@ -284,12 +288,12 @@ functions below. `service_role` can read every table.
 
 | Table | Key | Holds |
 |---|---|---|
-| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60) |
+| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60), `source_url_template` (null; where the dashboard links stack frames to, section 9) |
 | `crashlytics_installs` | `install_id uuid` | first/last seen, latest `user_id`, `auth_user_id`, platform, os_version, model, manufacturer, locale, app version/build, `properties jsonb`, rate-limit window |
 | `crashlytics_sessions` | `id uuid` | install, started/last seen, app version/build, platform, `user_id`, `crashed boolean` (set when a fatal crash of that session arrives) |
 | `crashlytics_events` | `id uuid` | install, session, name, params, user_id, app version, platform, occurred/received |
 | `crashlytics_issues` | `id bigint identity`, unique `fingerprint` | title, subtitle, kind, `fatal` (any fatal occurrence), `status` (`open`, `closed`, `regressed`, `muted`), first/last seen, first/last version, `crash_count`, `closed_at`, `notes` |
-| `crashlytics_crashes` | `id uuid` | issue, install, session, user_id, every field of the crash item, `symbolicated_stack_trace`, app version/build and `app_package` (of the item's own `app` when it has one, so the symbolize command fingerprints with the package the client used), platform, os_version, model, occurred/received |
+| `crashlytics_crashes` | `id uuid` | issue, install, session, user_id, every field of the crash item, `symbolicated_stack_trace`, app version/build and `app_package` (of the item's own `app` when it has one, so the symbolize command fingerprints with the package the client used), `app_revision` (`app.revision`, likewise), platform, os_version, model, occurred/received |
 | `crashlytics_traces` | `id uuid` | install, session, kind, name, duration, attributes, metrics, app version, platform, occurred/received |
 | `crashlytics_admins` | `user_id uuid references auth.users on delete cascade` | who may use the dashboard |
 
@@ -310,7 +314,7 @@ Other functions (all `set search_path = ''`):
 | Function | Who may call | Does |
 |---|---|---|
 | `crashlytics_is_admin()` | authenticated | true when `auth.uid()` is in `crashlytics_admins` |
-| `crashlytics_dash_*(…)` | authenticated, admins only (others get `42501`) | the dashboard's reads and issue status changes (defined in the dashboard section of the SQL file, section 9) |
+| `crashlytics_dash_*(…)` | authenticated, admins only (others get `42501`) | the dashboard's reads, and its changes of issue statuses and settings (defined in the dashboard section of the SQL file, section 9) |
 | `crashlytics_unsymbolicated(p_build_id text default null, p_limit int default 100, p_after_occurred_at timestamptz default null, p_after_id uuid default null)` | service_role | whole rows (so `app_package` too) of the crashes with `obfuscated = true` and no `symbolicated_stack_trace`, of build `p_build_id` or all, ordered by `(occurred_at, id)`, at most `p_limit`. For the next page pass the `occurred_at` and `id` of the last row, so crashes that cannot be symbolicated do not come back; `p_after_occurred_at` alone starts after every crash at that time |
 | `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text, p_exception_type text default null)` | service_role | stores the readable trace (at most 128 KiB) as `symbolicated_stack_trace`, replaces frames, fingerprint, title and subtitle (at most 200 characters each), and `exception_type` (at most 1024) when given; moves the crash to the issue of the new fingerprint (created if needed), which counts it and regresses by the issue rules above as for a new crash, the old issue's count drops and an issue left with no crashes is deleted. Returns the crash's issue id. `22023` for an argument out of these limits, `P0002` for an unknown crash, `40001` (call again) when another call moved it meanwhile |
 | `crashlytics_prune()` | service_role (and pg_cron) | deletes the installs not seen for `retention_days` (with their user properties; one that calls again starts over as new), events, traces, sessions (by `started_at`) and crashes older than that, then issues with no crashes left |
@@ -378,7 +382,7 @@ platforms the Dart side skips every call).
 | Method | Arguments | Returns |
 |---|---|---|
 | `initialize` | `{"reports_dir_name": "supabase_crashlytics"}` | `{"os_version", "model", "manufacturer"}`, after installing the JVM/NSException handler, the signal handler and (Android 11+) reading the ANRs since the last launch into reports |
-| `setMetadata` | `{"install_id", "session_id", "user_id", "keys", "logs", "app": {"version", "build", "package"}}` | `null`; replaces the copy the native handlers write into reports |
+| `setMetadata` | `{"install_id", "session_id", "user_id", "keys", "logs", "app": {"version", "build", "package", "revision"}}` (`revision` only when the app sets one) | `null`; replaces the copy the native handlers write into reports |
 | `pendingReports` | none | list of `{"id": "<file name without .json>", "json": "<file content>"}`, oldest first, so a report that is not valid JSON can still be deleted |
 | `deleteReports` | `{"ids": [...]}` | `null`; ids that are not UUIDs are ignored, so no path can be built from them |
 | `crash` | `{"kind": "jvm" \| "nsexception" \| "signal" \| "anr"}` | never returns for a crash; for `anr`, blocks the main thread for 10 s. Test helper for the example app and the e2e tests |
@@ -622,6 +626,20 @@ anon key (kept in the browser), signs in with Supabase Auth, calls
 that makes them one, and reads only through `crashlytics_dash_*` functions, so
 a signed-in user who is not in `crashlytics_admins` sees nothing. It is deployed to GitHub Pages and works
 with any project that ran `supabase/crashlytics.sql`.
+
+A frame of a crash links to its line in the app's repository when the setting
+`source_url_template` is set, such as
+`https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}`. The
+placeholders are `{version}`, `{build}` and `{revision}` (the crash's
+`app_version`, `app_build` and `app_revision`), `{package}` and `{line}` (the
+frame's) and `{path}` (the frame's `file` after `package:<package>/`). Values
+are percent-encoded, except `/` in `{path}`. Only a frame with `in_app` true, a
+`file` that starts with `package:<package>/` and a `line` links, and only when
+every placeholder has a value. Frames come from whoever has the anon key, so
+the scheme and host are always the template's, and a path with a `.` or `..`
+segment gives no link. `crashlytics_dash_set_settings` changes the setting and
+refuses a template that breaks these rules with `22023`; `retention_days` and
+`max_calls_per_minute` are changed only in SQL.
 
 Active users (DAU, WAU, MAU, the daily active users of the Overview, the users
 of the user properties and the `crashlytics_dau` view) are installs with a

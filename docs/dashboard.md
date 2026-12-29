@@ -41,19 +41,52 @@ your data.
 | Page | What it shows |
 |---|---|
 | Overview | Crash-free users and sessions, active users over 1, 7 and 30 days, crashes, new and regressed issues, and charts per day. |
-| Crashes | Issues by crashes or by users, filtered by status. An issue's versions, devices and OS versions; its crashes, each with its stack trace (the symbolicated one when there is one), custom keys and logs; its status and notes. |
+| Crashes | Issues by crashes or by users, filtered by status. An issue's versions, devices and OS versions; its crashes, each with its stack trace as frames, [linked to your source](#source-links), or as raw text (the symbolicated one when there is one), custom keys and logs; its status and notes. |
 | Analytics | Events per day and by name, each event's parameters and their values, and the user properties of the users with a session in the range. |
 | Performance | App start, HTTP requests, screens and custom traces with their p50, p90 and p95, HTTP errors and slow and frozen frames; for each trace, per day, app version, attribute and metric. |
+| Settings | Where the frames of a crash link to: [Source links](#source-links). |
 
-Every page reads the same range, whole UTC days and at most 400 of them, and
-the same platform and app version filters. What each number counts exactly is
-in [Dashboard SQL](dashboard-sql.md). "Users" are installs, and active users
-are installs with a session in the window, so installs with analytics off are
-not counted ([Analytics](analytics.md#consent)).
+Every page but Settings reads the same range, whole UTC days and at most 400
+of them, and the same platform and app version filters. What each number
+counts exactly is in [Dashboard SQL](dashboard-sql.md). "Users" are installs,
+and active users are installs with a session in the window, so installs with
+analytics off are not counted ([Analytics](analytics.md#consent)).
 
 Closing an issue in the Crashes page marks it fixed: a crash that happened
 after that reopens it as `regressed`. Muting it keeps it quiet whatever
 arrives.
+
+## Source links
+
+Set the address of a line in your repository on the Settings page, and each
+frame of your app's own Dart code in a crash links to it, in a new tab. It is
+shared by every admin, works with any host, and needs no token: your browser
+opens the page, with the access it already has.
+
+```
+https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}
+```
+
+| Placeholder | What it is | Example |
+|---|---|---|
+| `{version}` | The version of the app that crashed | `1.4.0` |
+| `{build}` | Its build number | `37` |
+| `{revision}` | The commit it was built from, when the app sets [`sourceRevision`](crash-reporting.md#the-commit-of-a-build) | `9fceb02d…` |
+| `{package}` | The frame's Dart package | `shop` |
+| `{path}` | The frame's file inside `lib/` of its package. Required. | `src/cart_page.dart` |
+| `{line}` | The frame's line. Required. | `58` |
+
+- `{version}` points at the code that crashed only when every release has a
+  tag. `{revision}` is always exact.
+- A monorepo: `https://github.com/acme/apps/blob/v{version}/packages/{package}/lib/{path}#L{line}`.
+- GitLab: `https://gitlab.com/acme/shop/-/blob/v{version}/lib/{path}#L{line}`.
+  Bitbucket: `https://bitbucket.org/acme/shop/src/v{version}/lib/{path}#lines-{line}`.
+
+The other frames stay plain text: Flutter's and other packages', native ones,
+and those of an obfuscated crash until it is
+[symbolicated](symbolication.md). So does every frame of a crash without a
+value for a placeholder, such as `{revision}` for a version that did not set
+it.
 
 ## Host it yourself
 
@@ -155,6 +188,9 @@ with the table.
 
 - **"You are not an admin yet".** The signed-in user is not in
   `crashlytics_admins`: run the SQL the page shows, then Check again.
+- **"This project's SQL is older than this page".** The hosted page is newer
+  than the project's SQL. [Upgrade](database.md#upgrade) it; until then,
+  frames show without links.
 - **Every page is empty.** The range is before your first data, or the
   platform or version filter matches nothing.
 - **The magic link opens the wrong site.** The dashboard's address is not in

@@ -8,6 +8,7 @@ import 'crashes.dart';
 import 'filter.dart';
 import 'overview.dart';
 import 'performance.dart';
+import 'settings.dart';
 
 /// The pages, with the range and filters they share.
 class Shell extends StatefulWidget {
@@ -28,11 +29,27 @@ class _ShellState extends State<Shell> {
   var _page = 0;
   var _filter = DashFilter.lastDays(7);
 
+  // Read once, when the first issue opens.
+  Future<String?>? _sourceUrlTemplate;
+
+  Future<String?> _readSourceUrlTemplate() async {
+    try {
+      final settings = await widget.backend.dash('settings', const {});
+      return settings['source_url_template'] as String?;
+    } on Object {
+      // Frames show without links, and the next issue opened reads again. With
+      // SQL from before this function, the Settings page says why.
+      _sourceUrlTemplate = null;
+      return null;
+    }
+  }
+
   static const _pages = [
     (Icons.dashboard_outlined, 'Overview'),
     (Icons.bug_report_outlined, 'Crashes'),
     (Icons.insights_outlined, 'Analytics'),
     (Icons.speed_outlined, 'Performance'),
+    (Icons.settings_outlined, 'Settings'),
   ];
 
   @override
@@ -40,19 +57,32 @@ class _ShellState extends State<Shell> {
     final backend = widget.backend;
     final page = switch (_page) {
       0 => OverviewPage(backend: backend, filter: _filter),
-      1 => CrashesPage(backend: backend, filter: _filter),
+      1 => CrashesPage(
+        backend: backend,
+        filter: _filter,
+        sourceUrlTemplate: () =>
+            _sourceUrlTemplate ??= _readSourceUrlTemplate(),
+      ),
       2 => AnalyticsPage(backend: backend, filter: _filter),
-      _ => PerformancePage(backend: backend, filter: _filter),
+      3 => PerformancePage(backend: backend, filter: _filter),
+      _ => SettingsPage(
+        backend: backend,
+        onSourceUrlTemplate: (template) =>
+            _sourceUrlTemplate = Future.value(template),
+      ),
     };
     // A phone: the rail would take 80 px of a 390 px screen.
     final narrow = MediaQuery.sizeOf(context).width < 600;
     final content = Column(
       children: [
-        FilterBar(
-          filter: _filter,
-          onChanged: (f) => setState(() => _filter = f),
-        ),
-        const Divider(height: 1),
+        // The settings have no range.
+        if (page is! SettingsPage) ...[
+          FilterBar(
+            filter: _filter,
+            onChanged: (f) => setState(() => _filter = f),
+          ),
+          const Divider(height: 1),
+        ],
         Expanded(child: page),
       ],
     );
@@ -84,6 +114,8 @@ class _ShellState extends State<Shell> {
           : Row(
               children: [
                 NavigationRail(
+                  // A phone on its side is too low for every page.
+                  scrollable: true,
                   selectedIndex: _page,
                   labelType: NavigationRailLabelType.all,
                   onDestinationSelected: select,

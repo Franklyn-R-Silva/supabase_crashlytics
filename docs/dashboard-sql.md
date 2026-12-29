@@ -1,6 +1,6 @@
 # Dashboard SQL
 
-`supabase/crashlytics.sql` ends with what the dashboard reads: ten
+`supabase/crashlytics.sql` ends with what the dashboard reads: twelve
 `crashlytics_dash_*` functions, for the signed-in users in
 `crashlytics_admins`, and five views for Supabase Studio, for you in the SQL
 editor. The functions are meant for the dashboard app; the views are meant for
@@ -12,9 +12,10 @@ Studio. Both give the same numbers.
   `crashlytics_admins` and raises `42501` (`crashlytics: not an admin`)
   otherwise, before it looks at its arguments. `anon` and `service_role`
   cannot call them at all.
-- **A range `[p_from, p_to)`.** Every function but `crashlytics_dash_set_issue`
-  takes `p_from timestamptz, p_to timestamptz`: `p_from` is included, `p_to`
-  is not. Both are required, `p_from` must be before `p_to`, and the range is
+- **A range `[p_from, p_to)`.** Every function but `crashlytics_dash_set_issue`,
+  `crashlytics_dash_settings` and `crashlytics_dash_set_settings` takes
+  `p_from timestamptz, p_to timestamptz`: `p_from` is included, `p_to` is
+  not. Both are required, `p_from` must be before `p_to`, and the range is
   at most 400 days. Otherwise `22023` (`crashlytics: invalid range`,
   `crashlytics: range longer than 400 days`).
 - **UTC.** Days are UTC days, and times come back in UTC
@@ -196,6 +197,39 @@ Sets an issue's status and notes, and returns its row. No range.
 ```sql
 select public.crashlytics_dash_set_issue(42, 'closed', 'Fixed in 1.5.1');
 ```
+
+## crashlytics_dash_settings
+
+```sql
+crashlytics_dash_settings() returns jsonb
+```
+
+The [settings](database.md#settings), which hold no secret.
+
+```json
+{"retention_days": 90, "max_calls_per_minute": 60,
+ "source_url_template": "https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}"}
+```
+
+`source_url_template` is `null` until it is set.
+
+## crashlytics_dash_set_settings
+
+```sql
+crashlytics_dash_set_settings(p_settings jsonb) returns jsonb
+```
+
+Changes the settings that are keys of `p_settings`, and returns them all, as
+`crashlytics_dash_settings` does. The Settings page.
+
+- `source_url_template`: a string, `''` to clear it. `22023` when it does not
+  start with `https://`, a host without placeholders and `/`, is longer than
+  2048 characters, has no `{path}` or no `{line}`, or has a placeholder other
+  than `{version}`, `{build}`, `{package}`, `{path}`, `{line}` and
+  `{revision}`. What each one is: [Source links](dashboard.md#source-links).
+- Any other key is `22023`, and nothing changes. `retention_days` and
+  `max_calls_per_minute` are changed only [in SQL](database.md#settings): one
+  deletes data, the other shapes ingest.
 
 ## crashlytics_dash_events
 

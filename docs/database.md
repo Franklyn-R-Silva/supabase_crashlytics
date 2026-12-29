@@ -49,23 +49,23 @@ select public.crashlytics_is_admin();
 | `crashlytics_unsymbolicated(p_build_id text default null, p_limit integer default 100, p_after_occurred_at timestamptz default null, p_after_id uuid default null)` | The obfuscated crashes with no readable trace yet, of one build or all, by `(occurred_at, id)`, a page at a time, for the symbolize command ([Symbolication](symbolication.md)). |
 | `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text, p_exception_type text default null)` | Stores a readable trace and moves the crash to the issue of its new fingerprint. |
 | `crashlytics_prune()` | Deletes what is older than `retention_days`: [Retention](#retention). |
-| 10 `crashlytics_dash_*` functions | What the dashboard reads, for admins only: [Dashboard SQL](dashboard-sql.md). |
+| 12 `crashlytics_dash_*` functions | What the dashboard reads and changes, for admins only: [Dashboard SQL](dashboard-sql.md). |
 | 5 views | `crashlytics_crash_free_daily`, `crashlytics_top_issues`, `crashlytics_dau`, `crashlytics_event_counts_daily`, `crashlytics_trace_percentiles_daily`, for Studio: [Dashboard SQL](dashboard-sql.md#views). |
 | Helpers | `crashlytics_is_uuid`, `crashlytics_str_ok`, `crashlytics_number_ok`, `crashlytics_at`, `crashlytics_map_ok`, `crashlytics_frames_ok`, `crashlytics_app_ok`, `crashlytics_device_ok`, `crashlytics_item_error`, `crashlytics_auth_uid`, `crashlytics_require_admin`, `crashlytics_check_range`, `crashlytics_page_limit`, `crashlytics_days`, `crashlytics_percentiles`. They run inside the functions above; nobody may call them. |
 | The pg_cron job `crashlytics_prune` | Only where pg_cron is enabled: [Retention](#retention). |
 
-Thirty functions in all, each with `set search_path = ''`.
+Thirty-two functions in all, each with `set search_path = ''`.
 
 ## Tables
 
 | Table | Key | Holds |
 |---|---|---|
-| `crashlytics_settings` | `id boolean` (one row, always `true`) | `retention_days` (default 90), `max_calls_per_minute` (default 60). |
+| `crashlytics_settings` | `id boolean` (one row, always `true`) | `retention_days` (default 90), `max_calls_per_minute` (default 60), `source_url_template` (default `null`). |
 | `crashlytics_installs` | `install_id uuid` | One row per app install seen in the last `retention_days`: `first_seen_at`, `last_seen_at` (the server's time of its latest call), the `user_id` of its latest valid item, `auth_user_id` (the Supabase user of its latest signed-in call), `platform`, `os_version`, `model`, `manufacturer`, `locale`, `app_version`, `app_build` of its latest batch, `properties` (its user properties, at most 25), and the rate-limit counters `rate_window_started_at` and `rate_window_calls`. |
 | `crashlytics_sessions` | `id uuid` | `install_id`, `started_at`, `last_seen_at` (only moves forward), `app_version`, `app_build`, `platform`, `user_id`, `crashed` (a fatal crash of the session arrived, before or after the session row), `received_at`. |
 | `crashlytics_events` | `id uuid` | `install_id`, `session_id`, `name`, `params`, `user_id`, `app_version`, `platform`, `occurred_at`, `received_at`. |
 | `crashlytics_issues` | `id bigint` (identity), unique `fingerprint` | One row per group of crashes: `title`, `subtitle` and `kind` of its first crash, `fatal` (any of its crashes was), `status` (`open`, `closed`, `regressed`, `muted`), `first_seen_at`, `last_seen_at`, `first_version`, `last_version`, `crash_count`, `closed_at`, `notes`. |
-| `crashlytics_crashes` | `id uuid` | `issue_id`, `install_id`, `session_id`, `user_id`, every field of the crash item (`fatal`, `kind`, `exception_type`, `message`, `reason`, `stack_trace`, `frames`, `fingerprint`, `title`, `subtitle`, `obfuscated`, `build_id`, `keys`, `logs`), `symbolicated_stack_trace`, `app_version`, `app_build`, `app_package`, `platform`, `os_version`, `model`, `occurred_at`, `received_at`. |
+| `crashlytics_crashes` | `id uuid` | `issue_id`, `install_id`, `session_id`, `user_id`, every field of the crash item (`fatal`, `kind`, `exception_type`, `message`, `reason`, `stack_trace`, `frames`, `fingerprint`, `title`, `subtitle`, `obfuscated`, `build_id`, `keys`, `logs`), `symbolicated_stack_trace`, `app_version`, `app_build`, `app_package`, `app_revision`, `platform`, `os_version`, `model`, `occurred_at`, `received_at`. |
 | `crashlytics_traces` | `id uuid` | `install_id`, `session_id`, `kind`, `name`, `duration_ms`, `attributes`, `metrics`, `app_version`, `platform`, `occurred_at`, `received_at`. |
 | `crashlytics_admins` | `user_id uuid`, references `auth.users` `on delete cascade` | Who may use the dashboard. |
 
@@ -113,12 +113,14 @@ update public.crashlytics_settings set retention_days = 30, max_calls_per_minute
 |---|---|---|
 | `retention_days` | 90 | `crashlytics_prune` deletes what is older. At least 1. |
 | `max_calls_per_minute` | 60 | Calls of `crashlytics_ingest` per install and minute; past it a call stores nothing and answers with `retry_after_s`. At least 1. [Security](security.md#the-rate-limit). |
+| `source_url_template` | `null` | Where the dashboard links the frames of a crash to: [Source links](dashboard.md#source-links). |
 
 A change applies to the next call: no restart, no reload. Running the file
 again keeps your values.
 
-Only `postgres` (the SQL editor, a migration) can change them: `service_role`
-may only read the tables.
+Only `postgres` (the SQL editor, a migration) can change them, and admins
+`source_url_template`, on the dashboard's Settings page: `service_role` may
+only read the tables.
 
 ## Retention
 
@@ -239,6 +241,8 @@ drop function if exists
   public.crashlytics_dash_issue(bigint, timestamptz, timestamptz, text, text, uuid),
   public.crashlytics_dash_issue_crashes(bigint, timestamptz, timestamptz, text, text, integer, integer),
   public.crashlytics_dash_set_issue(bigint, text, text),
+  public.crashlytics_dash_settings(),
+  public.crashlytics_dash_set_settings(jsonb),
   public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer),
   public.crashlytics_dash_event(text, timestamptz, timestamptz, text, text),
   public.crashlytics_dash_user_properties(timestamptz, timestamptz, text, text),

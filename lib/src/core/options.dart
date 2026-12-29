@@ -19,6 +19,7 @@ class CrashlyticsOptions {
     this.performanceSampleRate = 1.0,
     this.catchErrors = true,
     this.debugPrintReports = false,
+    this.sourceRevision,
   }) : assert(
          performanceSampleRate >= 0 && performanceSampleRate <= 1,
          'performanceSampleRate is a fraction from 0 to 1',
@@ -57,4 +58,18 @@ class CrashlyticsOptions {
   /// Whether every queued item and every answer of the server is printed
   /// with `debugPrint`, to see what the app sends while developing it.
   final bool debugPrintReports;
+
+  /// The commit the app is built from, at most 64 characters: it is kept
+  /// with every crash, and the dashboard's source links use it for
+  /// `{revision}`. Read it from the build, which passes
+  /// `--dart-define=SUPABASE_CRASHLYTICS_REVISION=$(git rev-parse HEAD)`:
+  ///
+  /// ```dart
+  /// const CrashlyticsOptions(
+  ///   sourceRevision: String.fromEnvironment('SUPABASE_CRASHLYTICS_REVISION'),
+  /// )
+  /// ```
+  ///
+  /// Null, empty (a build without the define) or longer: crashes have none.
+  final String? sourceRevision;
 }

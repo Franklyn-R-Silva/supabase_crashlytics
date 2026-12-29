@@ -44,8 +44,8 @@ Check it worked in the SQL editor. The settings table has one row:
 
 ```sql
 select * from crashlytics_settings;
--- id | retention_days | max_calls_per_minute
--- t  | 90             | 60
+-- id | retention_days | max_calls_per_minute | source_url_template
+-- t  | 90             | 60                   |
 ```
 
 Where pg_cron is enabled, the file also schedules the daily job that deletes
@@ -133,6 +133,7 @@ await SupabaseCrashlytics.initialize(
     performanceSampleRate: 1.0,
     catchErrors: true,
     debugPrintReports: false,
+    sourceRevision: String.fromEnvironment('SUPABASE_CRASHLYTICS_REVISION'),
   ),
 );
 ```
@@ -148,6 +149,7 @@ await SupabaseCrashlytics.initialize(
 | `performanceSampleRate` | `1.0` | The fraction of sessions, from 0 to 1, whose traces are recorded ([sampling](performance.md#sampling)). |
 | `catchErrors` | `true` | Whether uncaught Dart and Flutter errors are recorded as crashes ([what is caught](crash-reporting.md#what-is-caught-automatically)). |
 | `debugPrintReports` | `false` | Prints every queued item and every answer of the server with `debugPrint`. |
+| `sourceRevision` | `null` | The commit the app is built from, for the dashboard's links to your source ([the commit of a build](crash-reporting.md#the-commit-of-a-build)). |
 
 The three `...CollectionEnabled` options are defaults. Once the app turns a
 kind on or off at runtime, that choice is kept on the device and wins over
