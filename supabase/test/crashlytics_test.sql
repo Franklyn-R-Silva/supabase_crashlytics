@@ -228,10 +228,10 @@ declare
   v_all text := 'select, insert, update, delete, truncate, references, trigger';
   v_dash text := 'crashlytics_dash_event crashlytics_dash_events crashlytics_dash_issue crashlytics_dash_issue_crashes '
                  'crashlytics_dash_issues crashlytics_dash_overview crashlytics_dash_performance crashlytics_dash_set_issue '
-                 'crashlytics_dash_set_settings crashlytics_dash_settings crashlytics_dash_trace crashlytics_dash_user_properties';
+                 'crashlytics_dash_set_key_event crashlytics_dash_set_settings crashlytics_dash_settings crashlytics_dash_trace crashlytics_dash_user_properties';
 begin
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
-                         and proname like 'crashlytics\_%'), 33::bigint, 'functions, no duplicates');
+                         and proname like 'crashlytics\_%'), 34::bigint, 'functions, no duplicates');
   perform test.expect((select bool_and(relrowsecurity) from pg_class where oid = any (v_tables)), true, 'RLS on every table');
   perform test.expect((select count(*) from pg_policies where tablename like 'crashlytics\_%'), 0::bigint, 'policies');
   perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
@@ -1949,7 +1949,7 @@ $$;
 do $$
 begin
   perform test.reset();
-  update public.crashlytics_settings set retention_days = 45, max_calls_per_minute = 77;
+  update public.crashlytics_settings set retention_days = 45, max_calls_per_minute = 77, key_events = '{purchase}';
   perform test.ingest(jsonb_build_array(test.item('session'), test.item('event'), test.item('crash'), test.item('trace'),
                                         test.item('user_property')));
   insert into public.crashlytics_admins (user_id) values (md5('bob')::uuid);
@@ -1964,12 +1964,15 @@ begin
     'admins', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_admins a)))::text, false);
 end
 $$;
--- What an install of the first version has: the old signatures and index.
+-- What an older install has: the old signatures and index.
 create function public.crashlytics_unsymbolicated(p_build_id text, p_limit integer)
   returns setof public.crashlytics_crashes language sql as $$ select * from public.crashlytics_crashes limit 0 $$;
 create function public.crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text,
                                                p_title text, p_subtitle text)
   returns bigint language sql as $$ select 0::bigint $$;
+create function public.crashlytics_dash_events(p_from timestamptz, p_to timestamptz, p_platform text, p_app_version text,
+                                               p_limit integer, p_offset integer)
+  returns jsonb language sql as $$ select '{}'::jsonb $$;
 drop index public.crashlytics_crashes_unsymbolicated_page_idx;
 create index crashlytics_crashes_unsymbolicated_idx on public.crashlytics_crashes (occurred_at)
   where obfuscated and symbolicated_stack_trace is null;
@@ -1992,7 +1995,7 @@ begin
                           to_regclass('public.crashlytics_crashes_unsymbolicated_page_idx'))::text,
                       '(,,,crashlytics_crashes_unsymbolicated_page_idx)', 'the first version''s signatures and index replaced');
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
-                         and proname like 'crashlytics\_%'), 33::bigint, 'functions after running the script again');
+                         and proname like 'crashlytics\_%'), 34::bigint, 'functions after running the script again');
 end
 $$;
 
@@ -2005,7 +2008,7 @@ begin
 end
 $$;
 alter table public.crashlytics_crashes drop column app_package, drop column app_revision;
-alter table public.crashlytics_settings drop column source_url_template;
+alter table public.crashlytics_settings drop column source_url_template, drop column key_events;
 alter table public.crashlytics_installs drop column country;
 \ir ../crashlytics.sql
 \ir ../crashlytics.sql
@@ -2015,6 +2018,7 @@ begin
                         where attrelid = 'public.crashlytics_crashes'::regclass and attname = 'app_package'
                           and not attisdropped),
                       1::bigint, 'app_package added');
+  perform test.expect((select key_events from public.crashlytics_settings), '{}'::text[], 'key_events added, none yet');
   perform test.expect((select count(*) from pg_constraint
                         where conrelid in ('public.crashlytics_crashes'::regclass, 'public.crashlytics_settings'::regclass)
                           and contype = 'c' and pg_get_constraintdef(oid) ~ 'app_revision|source_url_template'),

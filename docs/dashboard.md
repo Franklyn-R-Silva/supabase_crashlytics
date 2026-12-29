@@ -40,9 +40,9 @@ your data.
 
 | Page | What it shows |
 |---|---|
-| Overview | Crash-free users and sessions, active users over 1, 7 and 30 days, crashes, new and regressed issues, charts per day, and users, sessions and crash-free users per [country](database.md#countries). |
+| Overview | Crash-free users and sessions, active users over 1, 7 and 30 days, crashes, new and regressed issues, the [key events](#key-events), charts per day, and users, sessions and crash-free users per [country](database.md#countries). |
 | Crashes | Issues by crashes or by users, filtered by status and searched by title, exception type or file. An issue's versions, devices and OS versions; its crashes, each with its stack trace as frames, [linked to your source](#source-links), or as raw text (the symbolicated one when there is one), custom keys and logs; its status and notes. |
-| Analytics | Events per day and by name, each event's parameters and their values, and the user properties of the users with a session in the range. |
+| Analytics | Events per day and by name, each event's parameters and their values, the star that marks a [key event](#key-events), and the user properties of the users with a session in the range. |
 | Performance | App start, HTTP requests, screens and custom traces with their p50, p90 and p95, HTTP errors and slow and frozen frames; for each trace, per day, app version, attribute and metric. |
 | Settings | Where the frames of a crash link to: [Source links](#source-links). |
 
@@ -87,6 +87,17 @@ and those of an obfuscated crash until it is
 [symbolicated](symbolication.md). So does every frame of a crash without a
 value for a placeholder, such as `{revision}` for a version that did not set
 it.
+
+## Key events
+
+A purchase or a sign-up matters more than a button tap. The star next to an
+event on the Analytics page marks it as a key event, for every admin, and
+**List key events only** lists just those. The Overview then shows each one:
+its conversion rate (the share of the active users in the range who had it),
+how many there were, and of how many users.
+
+The mark only changes what the dashboard shows: it also counts the events sent
+before it, and unmarking deletes nothing.
 
 ## GitHub issues
 
@@ -204,7 +215,7 @@ with the table.
   `crashlytics_admins`: run the SQL the page shows, then Check again.
 - **"This project's SQL is older than this page".** The hosted page is newer
   than the project's SQL. [Upgrade](database.md#upgrade) it; until then,
-  frames show without links.
+  frames show without links, and no event can be marked as a key event.
 - **Every page is empty.** The range is before your first data, or the
   platform or version filter matches nothing.
 - **The magic link opens the wrong site.** The dashboard's address is not in

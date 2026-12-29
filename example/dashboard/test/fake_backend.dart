@@ -95,7 +95,8 @@ Map<String, dynamic> _json(String s) => jsonDecode(s) as Map<String, dynamic>;
 /// What the functions return on the fixture of
 /// supabase/test/crashlytics_dashboard_test.sql, in their shapes.
 Map<String, Object> fixtures() => {
-  'overview': _json('''{
+  'overview': _json(
+    '''{
     "crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
     "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
     "dau": 2, "wau": 3, "mau": 5, "crashes": 8, "fatal_crashes": 2, "new_issues": 2, "regressed_issues": 1,
@@ -107,7 +108,9 @@ Map<String, Object> fixtures() => {
     "countries": [
       {"country": "US", "users": 2, "crash_free_users": 0, "sessions": 5},
       {"country": "BR", "users": 1, "crash_free_users": 1, "sessions": 1}
-    ]}'''),
+    ],
+    "key_events": [{"name": "purchase", "events": 4, "users": 3, "rate": 1.000000}]}''',
+  ),
   'issues': _json(
     '''{"total": 3, "issues": [
     $_issueTwo,
@@ -160,8 +163,10 @@ Map<String, Object> fixtures() => {
     '''{"events": 7, "users": 3,
     "daily": [{"day": "2026-03-01", "events": 2, "users": 2}, {"day": "2026-03-02", "events": 3, "users": 2},
               {"day": "2026-03-03", "events": 2, "users": 2}],
-    "total": 2, "names": [{"name": "purchase", "events": 4, "users": 3}, {"name": "screen_view", "events": 3, "users": 3}]}''',
+    "total": 2, "names": [{"name": "purchase", "events": 4, "users": 3, "key_event": true},
+                           {"name": "screen_view", "events": 3, "users": 3, "key_event": false}]}''',
   ),
+  'set_key_event': _json('{"key_events": ["purchase", "screen_view"]}'),
   'event': _json(
     '''{"name": "purchase", "events": 4, "users": 3,
     "daily": [{"day": "2026-03-01", "events": 2, "users": 2}, {"day": "2026-03-02", "events": 2, "users": 2},

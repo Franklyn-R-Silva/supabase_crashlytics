@@ -266,3 +266,7 @@ where occurred_at > now() - interval '7 days'
 group by name
 order by events desc;
 ```
+
+Mark the events that count as a conversion, such as `purchase`, as
+[key events](dashboard.md#key-events) on the dashboard's Analytics page: the
+Overview then shows how many of the active users had each one.

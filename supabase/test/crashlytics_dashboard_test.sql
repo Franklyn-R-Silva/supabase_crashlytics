@@ -95,6 +95,7 @@ create function test.dash_calls() returns text[] language sql as $$
     'select public.crashlytics_dash_set_issue(%3$s, null, null)',
     'select public.crashlytics_dash_settings()',
     'select public.crashlytics_dash_set_settings(''{}'')',
+    'select public.crashlytics_dash_set_key_event(''purchase'', false)',
     'select public.crashlytics_dash_events(%1$L, %2$L)',
     'select public.crashlytics_dash_event(''purchase'', %1$L, %2$L)',
     'select public.crashlytics_dash_user_properties(%1$L, %2$L)',
@@ -296,7 +297,7 @@ declare
 begin
   perform test.as_admin();
   foreach v_call in array test.dash_calls() loop
-    continue when v_call like '%set_issue%' or v_call like '%settings%';
+    continue when v_call like '%dash_set%';
     execute format(v_call, v_from, v_from + interval '400 days', v_issue);
     perform test.expect_error(format(v_call, v_from, v_from + interval '400 days 1 second', v_issue), '22023');
     perform test.expect_error(format(v_call, null, v_from, v_issue), '22023');
@@ -360,7 +361,7 @@ begin
   perform test.expect(v - 'daily' - 'countries', '{"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
                                      "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
                                      "dau": 2, "wau": 3, "mau": 4, "crashes": 8, "fatal_crashes": 2,
-                                     "new_issues": 2, "regressed_issues": 1}'::jsonb, 'overview of R');
+                                     "new_issues": 2, "regressed_issues": 1, "key_events": []}'::jsonb, 'overview of R');
   -- D1: active A, B; users A, B, crash-free B (A had k1 that day); sessions
   --     s1, s4, crash-free s4; crashes k1, z2.
   -- D2: active A, C; users A, C, both crash-free (k3..k7 are not fatal);
@@ -388,20 +389,20 @@ begin
   perform test.expect(v - 'daily' - 'countries', '{"crash_free_users": {"total": 2, "crash_free": 0, "rate": 0},
                                      "crash_free_sessions": {"total": 5, "crash_free": 3, "rate": 0.6},
                                      "dau": 2, "wau": 2, "mau": 3, "crashes": 4, "fatal_crashes": 2,
-                                     "new_issues": 1, "regressed_issues": 1}'::jsonb,
+                                     "new_issues": 1, "regressed_issues": 1, "key_events": []}'::jsonb,
                       'overview of R on android');
   -- 1.5.0: C alone, crash-free, active on D2 only.
   v := public.crashlytics_dash_overview(v_from, v_to, null, '1.5.0');
   perform test.expect(v - 'daily' - 'countries', '{"crash_free_users": {"total": 1, "crash_free": 1, "rate": 1},
                                      "crash_free_sessions": {"total": 1, "crash_free": 1, "rate": 1},
                                      "dau": 0, "wau": 1, "mau": 1, "crashes": 4, "fatal_crashes": 0,
-                                     "new_issues": 1, "regressed_issues": 0}'::jsonb, 'overview of R for 1.5.0');
+                                     "new_issues": 1, "regressed_issues": 0, "key_events": []}'::jsonb, 'overview of R for 1.5.0');
   -- Nothing matches: no rate, and a day for each day all the same.
   v := public.crashlytics_dash_overview(v_from, v_to, 'ios', '1.4.0');
   perform test.expect(v, '{"crash_free_users": {"total": 0, "crash_free": 0, "rate": null},
                            "crash_free_sessions": {"total": 0, "crash_free": 0, "rate": null},
                            "dau": 0, "wau": 0, "mau": 0, "crashes": 0, "fatal_crashes": 0,
-                           "new_issues": 0, "regressed_issues": 0, "countries": [], "daily": [
+                           "new_issues": 0, "regressed_issues": 0, "key_events": [], "countries": [], "daily": [
     {"day": "2026-03-01", "active_users": 0, "users": 0, "crash_free_users": 0, "sessions": 0, "crash_free_sessions": 0, "crashes": 0},
     {"day": "2026-03-02", "active_users": 0, "users": 0, "crash_free_users": 0, "sessions": 0, "crash_free_sessions": 0, "crashes": 0},
     {"day": "2026-03-03", "active_users": 0, "users": 0, "crash_free_users": 0, "sessions": 0, "crash_free_sessions": 0, "crashes": 0}
@@ -414,7 +415,7 @@ begin
   perform test.expect(v, '{"crash_free_users": {"total": 2, "crash_free": 2, "rate": 1},
                            "crash_free_sessions": {"total": 2, "crash_free": 2, "rate": 1},
                            "dau": 2, "wau": 3, "mau": 4, "crashes": 5, "fatal_crashes": 0,
-                           "new_issues": 1, "regressed_issues": 0,
+                           "new_issues": 1, "regressed_issues": 0, "key_events": [],
                            "countries": [{"country": "BR", "users": 1, "crash_free_users": 1, "sessions": 1},
                                          {"country": "US", "users": 1, "crash_free_users": 1, "sessions": 1}], "daily": [
     {"day": "2026-03-02", "active_users": 2, "users": 2, "crash_free_users": 2, "sessions": 2, "crash_free_sessions": 2, "crashes": 5}
@@ -694,14 +695,16 @@ begin
   perform test.expect(public.crashlytics_dash_events(v_from, v_to), '{"events": 7, "users": 3,
     "daily": [{"day": "2026-03-01", "events": 2, "users": 2}, {"day": "2026-03-02", "events": 3, "users": 2},
               {"day": "2026-03-03", "events": 2, "users": 2}],
-    "total": 2, "names": [{"name": "purchase", "events": 4, "users": 3}, {"name": "screen_view", "events": 3, "users": 3}]}'::jsonb,
+    "total": 2, "names": [{"name": "purchase", "events": 4, "users": 3, "key_event": false},
+                         {"name": "screen_view", "events": 3, "users": 3, "key_event": false}]}'::jsonb,
                       'events in R');
   perform test.expect(public.crashlytics_dash_events(v_from, v_to, p_limit => 1, p_offset => 1) - 'daily' - 'events' - 'users',
-                      '{"total": 2, "names": [{"name": "screen_view", "events": 3, "users": 3}]}'::jsonb, 'the second page');
+                      '{"total": 2, "names": [{"name": "screen_view", "events": 3, "users": 3, "key_event": false}]}'::jsonb, 'the second page');
   perform test.expect(public.crashlytics_dash_events(v_from, v_to, 'android'), '{"events": 5, "users": 2,
     "daily": [{"day": "2026-03-01", "events": 2, "users": 2}, {"day": "2026-03-02", "events": 1, "users": 1},
               {"day": "2026-03-03", "events": 2, "users": 2}],
-    "total": 2, "names": [{"name": "purchase", "events": 3, "users": 2}, {"name": "screen_view", "events": 2, "users": 2}]}'::jsonb,
+    "total": 2, "names": [{"name": "purchase", "events": 3, "users": 2, "key_event": false},
+                         {"name": "screen_view", "events": 2, "users": 2, "key_event": false}]}'::jsonb,
                       'events in R on android');
 
   -- purchase in R: {10 BRL} A, {20 BRL} A, {10 USD} B, {30 BRL first} C.
@@ -722,6 +725,55 @@ begin
   perform test.expect(public.crashlytics_dash_event('refund', v_from, v_from + interval '1 day'),
                       '{"name": "refund", "events": 0, "users": 0, "daily": [{"day": "2026-03-01", "events": 0, "users": 0}],
                         "params": []}'::jsonb, 'an event never sent');
+  perform test.act_as('postgres');
+end
+$$;
+
+\echo '== key events: only an admin marks one, once; the list marks and filters them, the overview has their conversion rate'
+do $$
+declare
+  v_from timestamptz := '2026-03-01T00:00:00Z';
+  v_to timestamptz := '2026-03-04T00:00:00Z';
+begin
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  perform test.expect_error('select public.crashlytics_dash_set_key_event(''purchase'', true)', '42501');
+  perform test.act_as('postgres');
+  perform test.expect((select key_events from public.crashlytics_settings), '{}'::text[], 'no key event yet');
+
+  perform test.as_admin();
+  perform public.crashlytics_dash_set_key_event('purchase', true);
+  perform public.crashlytics_dash_set_key_event('purchase', true);
+  perform test.expect(public.crashlytics_dash_set_key_event('refund', true), '{"key_events": ["purchase", "refund"]}'::jsonb,
+                      'marked, once each');
+  perform test.expect_error('select public.crashlytics_dash_set_key_event(null, true)', '22023');
+  perform test.expect_error('select public.crashlytics_dash_set_key_event(''refund'', null)', '22023');
+  perform test.expect_error('select public.crashlytics_dash_set_key_event(''not a name'', true)', '22023');
+
+  perform test.expect(public.crashlytics_dash_events(v_from, v_to) -> 'names',
+                      '[{"name": "purchase", "events": 4, "users": 3, "key_event": true},
+                        {"name": "screen_view", "events": 3, "users": 3, "key_event": false}]'::jsonb, 'the list marks them');
+  perform test.expect(public.crashlytics_dash_events(v_from, v_to, p_key_only => true) - 'daily',
+                      '{"events": 7, "users": 3, "total": 2,
+                        "names": [{"name": "purchase", "events": 4, "users": 3, "key_event": true},
+                                  {"name": "refund", "events": 0, "users": 0, "key_event": true}]}'::jsonb,
+                      'only them, also with no event in R');
+
+  -- purchase in R: A, B and C, the three active users.
+  perform test.expect(public.crashlytics_dash_overview(v_from, v_to) -> 'key_events',
+                      '[{"name": "purchase", "events": 4, "users": 3, "rate": 1},
+                        {"name": "refund", "events": 0, "users": 0, "rate": 0}]'::jsonb, 'conversion in R');
+  perform test.expect(public.crashlytics_dash_overview(v_from, v_to, 'android') -> 'key_events' -> 0,
+                      '{"name": "purchase", "events": 3, "users": 2, "rate": 1}'::jsonb, 'conversion on android');
+  -- From 02-01: A, B, C and D (s7) active, E's and F's purchases too, but
+  -- neither had a session: 3 of 4, not 5 of 4.
+  perform test.expect(public.crashlytics_dash_overview('2026-02-01T00:00:00Z', v_to) -> 'key_events' -> 0,
+                      '{"name": "purchase", "events": 6, "users": 5, "rate": 0.75}'::jsonb, 'conversion of active users only');
+  -- 02-02: F's purchase, and nobody active.
+  perform test.expect(public.crashlytics_dash_overview('2026-02-02T00:00:00Z', '2026-02-03T00:00:00Z') -> 'key_events' -> 0,
+                      '{"name": "purchase", "events": 1, "users": 1, "rate": null}'::jsonb, 'no rate without active users');
+
+  perform public.crashlytics_dash_set_key_event('refund', false);
+  perform test.expect(public.crashlytics_dash_set_key_event('purchase', false), '{"key_events": []}'::jsonb, 'unmarked');
   perform test.act_as('postgres');
 end
 $$;

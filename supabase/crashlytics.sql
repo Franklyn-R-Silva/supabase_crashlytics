@@ -35,7 +35,8 @@
 -- prefilled from it in that repository:
 --   update crashlytics_settings set github_repo = 'acme/shop';
 -- source_url_template, which links stack frames to your repository, is set on
--- the dashboard's Settings page.
+-- the dashboard's Settings page, and key_events, the events that count as a
+-- conversion, on its Analytics page.
 --
 -- Symbolication: `dart run supabase_crashlytics:symbolize`, with the service
 -- role key, reads crashlytics_unsymbolicated() and hands each readable trace
@@ -204,6 +205,10 @@ alter table public.crashlytics_crashes
 alter table public.crashlytics_settings
   add column if not exists source_url_template text
     check (source_url_template ~ '^https://[^/?#{}[:space:]]+/' and char_length(source_url_template) <= 2048);
+
+-- The events that count as a conversion.
+alter table public.crashlytics_settings
+  add column if not exists key_events text[] not null default '{}';
 
 create index if not exists crashlytics_crashes_issue_id_occurred_at_idx on public.crashlytics_crashes (issue_id, occurred_at);
 create index if not exists crashlytics_crashes_occurred_at_idx on public.crashlytics_crashes (occurred_at);
@@ -1102,8 +1107,8 @@ $install$;
 
 -- What example/dashboard reads, for the signed-in users in crashlytics_admins;
 -- anyone else gets 42501. Each crashlytics_dash_* function but
--- crashlytics_dash_set_issue, _settings and _set_settings takes a range
--- [p_from, p_to) of at most 400 days (22023 otherwise) and the optional
+-- crashlytics_dash_set_issue, _settings, _set_settings and _set_key_event takes
+-- a range [p_from, p_to) of at most 400 days (22023 otherwise) and the optional
 -- filters p_platform and p_app_version, which every row matches by its own
 -- platform and app version. Users are installs. Days are UTC days, and a
 -- daily series has an entry for every day the range touches. Lists take
@@ -1114,8 +1119,8 @@ $install$;
 -- the events table is the largest, and reading it for a 30-day MAU on every
 -- Overview load would be the slowest query here.
 -- shortcut: crashlytics_dash_events, _event, _performance and _trace read
--- every event or trace of the range through its index; add daily rollup
--- tables when that gets slow.
+-- every event or trace of the range through its index, and _overview the key
+-- events; add daily rollup tables when that gets slow.
 
 -- 42501 unless the caller is in crashlytics_admins.
 create or replace function public.crashlytics_require_admin()
@@ -1200,12 +1205,16 @@ $$;
 --     sessions and crash_free_sessions, crashes, counted within the day.
 --   countries: per country of the install as it is now (null when unknown),
 --     users, crash_free_users and sessions in the range, most users first.
+--   key_events: each of crashlytics_settings.key_events, the most frequent
+--     first: its events in the range and their users; rate is the share of
+--     the crash_free_users total that is among those users.
 -- {"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
 --  "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
 --  "dau": 2, "wau": 3, "mau": 5, "crashes": 8, "fatal_crashes": 2, "new_issues": 2, "regressed_issues": 1,
 --  "daily": [{"day": "2026-03-01", "active_users": 2, "users": 2, "crash_free_users": 1,
 --             "sessions": 2, "crash_free_sessions": 1, "crashes": 2}, ...],
---  "countries": [{"country": "US", "users": 2, "crash_free_users": 0, "sessions": 5}, ...]}
+--  "countries": [{"country": "US", "users": 2, "crash_free_users": 0, "sessions": 5}, ...],
+--  "key_events": [{"name": "purchase", "events": 4, "users": 3, "rate": 1.000000}]}
 create or replace function public.crashlytics_dash_overview(p_from timestamptz, p_to timestamptz,
                                                             p_platform text default null, p_app_version text default null)
 returns jsonb
@@ -1250,6 +1259,17 @@ begin
         from (select distinct s.day, s.install_id from sessions s) u
         left join (select distinct c.day, c.install_id from crashes c where c.fatal) f using (day, install_id)
        group by u.day
+    ), key_events as (
+      -- crashlytics_events_name_occurred_at_idx
+      select k.name, count(e.install_id) as events, count(distinct e.install_id) as users,
+             count(distinct s.install_id) as active_users
+        from (select distinct unnest(c.key_events) as name from public.crashlytics_settings c) k
+        left join public.crashlytics_events e
+          on e.name = k.name and e.occurred_at >= p_from and e.occurred_at < p_to
+             and (p_platform is null or e.platform = p_platform)
+             and (p_app_version is null or e.app_version = p_app_version)
+        left join (select distinct s.install_id from sessions s) s on s.install_id = e.install_id
+       group by k.name
     )
     select jsonb_build_object(
              'crash_free_users', (select jsonb_build_object('total', u.total, 'crash_free', u.crash_free,
@@ -1290,7 +1310,12 @@ begin
                                      from (select s.install_id, count(*) as sessions from sessions s group by s.install_id) u
                                      left join public.crashlytics_installs i using (install_id)
                                      left join (select distinct c.install_id from crashes c where c.fatal) f using (install_id)
-                                    group by i.country) n))
+                                    group by i.country) n),
+             'key_events', coalesce((select jsonb_agg(jsonb_build_object(
+                                              'name', k.name, 'events', k.events, 'users', k.users,
+                                              'rate', round(k.active_users::numeric / nullif(u.total, 0), 6))
+                                            order by k.events desc, k.name)
+                                       from key_events k cross join users u), '[]'))
       from (select count(distinct x.install_id) filter (where x.at >= p_to - interval '24 hours') as dau,
                    count(distinct x.install_id) filter (where x.at >= p_to - interval '7 days') as wau,
                    count(distinct x.install_id) filter (where x.at >= p_to - interval '30 days') as mau
@@ -1593,13 +1618,44 @@ begin
 end;
 $$;
 
+-- Marks the event p_name as a key event, or not (p_key false). 22023 for a
+-- name no event can have.
+-- {"key_events": ["purchase"]}
+create or replace function public.crashlytics_dash_set_key_event(p_name text, p_key boolean)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_result jsonb;
+begin
+  perform public.crashlytics_require_admin();
+  if (p_name ~ '^[A-Za-z][A-Za-z0-9_]{0,39}$') is not true then
+    raise exception 'crashlytics: invalid event name' using errcode = '22023';
+  elsif p_key is null then
+    raise exception 'crashlytics: p_key is null' using errcode = '22023';
+  end if;
+  update public.crashlytics_settings s
+     set key_events = array_remove(s.key_events, p_name) || case when p_key then array[p_name] else '{}' end
+   where s.id
+  returning jsonb_build_object('key_events', s.key_events) into v_result;
+  return v_result;
+end;
+$$;
+
 -- The Analytics page: the events in the range, how many, of how many users,
--- per day, and per name, the most frequent first.
+-- per day, and per name, the most frequent first. p_key_only lists the key
+-- events alone, also those with no event in the range; the rest still counts
+-- every event.
 -- {"events": 7, "users": 3, "daily": [{"day": "2026-03-01", "events": 2, "users": 2}, ...],
---  "total": 2, "names": [{"name": "purchase", "events": 4, "users": 3}, ...]}
+--  "total": 2, "names": [{"name": "purchase", "events": 4, "users": 3, "key_event": true}, ...]}
+-- The signature before p_key_only: replaced, not overloaded.
+drop function if exists public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer);
 create or replace function public.crashlytics_dash_events(p_from timestamptz, p_to timestamptz,
                                                           p_platform text default null, p_app_version text default null,
-                                                          p_limit integer default 50, p_offset integer default 0)
+                                                          p_limit integer default 50, p_offset integer default 0,
+                                                          p_key_only boolean default false)
 returns jsonb
 language plpgsql
 stable
@@ -1622,10 +1678,12 @@ begin
          and (p_platform is null or e.platform = p_platform)
          and (p_app_version is null or e.app_version = p_app_version)
     ), names as (
-      select e.name, count(*) as events, count(distinct e.install_id) as users,
-             row_number() over (order by count(*) desc, e.name) as n
-        from events e
-       group by e.name
+      select name, coalesce(e.events, 0) as events, coalesce(e.users, 0) as users, k.key_event is not null as key_event,
+             row_number() over (order by coalesce(e.events, 0) desc, name) as n
+        from (select e.name, count(*) as events, count(distinct e.install_id) as users from events e group by e.name) e
+        full join (select distinct unnest(s.key_events) as name, true as key_event from public.crashlytics_settings s) k
+             using (name)
+       where case when p_key_only then k.key_event else e.events is not null end
     )
     select jsonb_build_object(
              'events', (select count(*) from events),
@@ -1636,7 +1694,8 @@ begin
                          left join (select e.day, count(*) as events, count(distinct e.install_id) as users
                                       from events e group by e.day) x using (day)),
              'total', (select count(*) from names),
-             'names', coalesce((select jsonb_agg(jsonb_build_object('name', n.name, 'events', n.events, 'users', n.users)
+             'names', coalesce((select jsonb_agg(jsonb_build_object('name', n.name, 'events', n.events, 'users', n.users,
+                                                                    'key_event', n.key_event)
                                                  order by n.n)
                                   from names n where n.n > p_offset and n.n - p_offset <= v_limit), '[]'))
   );
@@ -1967,7 +2026,8 @@ revoke all on function
   public.crashlytics_dash_set_issue(bigint, text, text),
   public.crashlytics_dash_settings(),
   public.crashlytics_dash_set_settings(jsonb),
-  public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer),
+  public.crashlytics_dash_set_key_event(text, boolean),
+  public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer, boolean),
   public.crashlytics_dash_event(text, timestamptz, timestamptz, text, text),
   public.crashlytics_dash_user_properties(timestamptz, timestamptz, text, text),
   public.crashlytics_dash_performance(timestamptz, timestamptz, text, text, text, integer, integer),
@@ -1981,7 +2041,8 @@ grant execute on function
   public.crashlytics_dash_set_issue(bigint, text, text),
   public.crashlytics_dash_settings(),
   public.crashlytics_dash_set_settings(jsonb),
-  public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer),
+  public.crashlytics_dash_set_key_event(text, boolean),
+  public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer, boolean),
   public.crashlytics_dash_event(text, timestamptz, timestamptz, text, text),
   public.crashlytics_dash_user_properties(timestamptz, timestamptz, text, text),
   public.crashlytics_dash_performance(timestamptz, timestamptz, text, text, text, integer, integer),
