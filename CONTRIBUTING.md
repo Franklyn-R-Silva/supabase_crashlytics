@@ -207,7 +207,7 @@ they are green:
 | `test (stable)` | the Dart suite on stable Flutter; fails below 95% line coverage of `lib/` |
 | `test (beta)` | the same on the next Flutter |
 | `min Flutter (3.35.0)` | analyze and the Dart suite on the oldest Flutter `pubspec.yaml` claims |
-| `pana` | pub.dev's scorer; fails on any pub point below the maximum |
+| `pana` | pub.dev's scorer; fails on any pub point below the maximum, but the 10 that a dependency of `supabase` loses for WASM |
 | `dependency review` | fails if the PR adds a package or action with a known vulnerability |
 | `sql` | `tool/test_sql.sh`: the SQL suite on Postgres 17 |
 | `native-host` | `tool/test_native.sh`: the C suite, plain, with AddressSanitizer and with the frame-pointer unwinder |

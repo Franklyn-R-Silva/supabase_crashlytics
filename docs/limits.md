@@ -109,6 +109,7 @@ or `null`: they are stored empty.
 | Range | `p_from` before `p_to`, both given, at most 400 days apart | Server | `22023`: `invalid range`, `range longer than 400 days` |
 | Page size | `p_limit` at least 1, capped at 200 | Server | Under 1: `22023` `invalid page`; over 200: 200 rows |
 | Page offset | `p_offset` at least 0 | Server | `22023` `invalid page` |
+| Issue search | `p_query` at most 200 characters | Server | `22023` |
 | Issue notes | 10000 characters | Server | `22023` `notes longer than 10000 characters` |
 | `source_url_template` | 2048 characters | Server | `22023` `source_url_template longer than 2048 characters` |
 | Breakdowns | 10 values per breakdown or parameter, 25 parameters or properties, 16 attributes, 32 metrics | Server | Only the most frequent are listed |
@@ -130,4 +131,5 @@ or `null`: they are stored empty.
 |---|---|---|
 | `retention_days` | 90 | At least 1 |
 | `max_calls_per_minute` | 60 | At least 1 |
+| `github_repo` | `null` | `owner/name`, by GitHub's rules for both |
 | `source_url_template` | `null` | An `https://` address of at most 2048 characters |

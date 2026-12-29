@@ -44,8 +44,8 @@ Check it worked in the SQL editor. The settings table has one row:
 
 ```sql
 select * from crashlytics_settings;
--- id | retention_days | max_calls_per_minute | source_url_template
--- t  | 90             | 60                   |
+-- id | retention_days | max_calls_per_minute | github_repo | source_url_template
+-- t  | 90             | 60                   |             |
 ```
 
 Where pg_cron is enabled, the file also schedules the daily job that deletes
