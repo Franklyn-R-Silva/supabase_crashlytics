@@ -23,6 +23,7 @@ class FakeBackend implements Backend {
   final magicLinks = <String>[];
   final oauthSignIns = <OAuthProvider>[];
   var closed = false;
+  var returnUrlCleared = false;
   final _auth = StreamController<void>.broadcast();
 
   /// The arguments of the latest call of [name].
@@ -44,6 +45,9 @@ class FakeBackend implements Backend {
 
   @override
   Stream<void> get authChanges => _auth.stream;
+
+  @override
+  void clearReturnUrl() => returnUrlCleared = true;
 
   @override
   Future<void> signInWithPassword(String email, String password) async {
@@ -144,6 +148,10 @@ Map<String, Object> fixtures() => {
      "platform": "android", "os_version": "15 (API 35)", "model": "Pixel 8", "install_id": "install-a",
      "session_id": "s2", "user_id": null, "symbolicated": false}]}'''),
   'set_issue': _json(_issueTwo),
+  'settings': _json(
+    '''{"retention_days": 90, "max_calls_per_minute": 60,
+    "source_url_template": "https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}"}''',
+  ),
   'events': _json(
     '''{"events": 7, "users": 3,
     "daily": [{"day": "2026-03-01", "events": 2, "users": 2}, {"day": "2026-03-02", "events": 3, "users": 2},

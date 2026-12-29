@@ -267,6 +267,26 @@ Changing `inAppPackages` changes fingerprints, so crashes after the change
 may open new issues. Pass the same packages to the symbolize command with
 `--in-app-package`.
 
+## The commit of a build
+
+The dashboard can [link each frame](dashboard.md#source-links) of a crash to
+its line in your repository. A link by version needs a tag per release; a
+link by commit is always the code that crashed. Give the build its commit:
+
+```sh
+flutter build apk --dart-define=SUPABASE_CRASHLYTICS_REVISION=$(git rev-parse HEAD)
+```
+
+```dart
+const CrashlyticsOptions(
+  sourceRevision: String.fromEnvironment('SUPABASE_CRASHLYTICS_REVISION'),
+)
+```
+
+and use `{revision}` in the address of the source links. A crash sent after an
+update keeps the commit of the build that crashed. A build without the define
+sends none, and so does one whose value is longer than 64 characters.
+
 ## Obfuscated builds
 
 A build made with `--obfuscate --split-debug-info` reports a stack trace of

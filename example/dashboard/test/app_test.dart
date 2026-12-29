@@ -8,7 +8,12 @@ import 'package:supabase_crashlytics_dashboard/main.dart';
 import 'package:supabase_crashlytics_dashboard/src/backend.dart';
 import 'package:supabase_crashlytics_dashboard/src/filter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
-    show AuthException, OAuthProvider, PostgrestException;
+    show
+        AuthException,
+        AuthRetryableFetchException,
+        OAuthProvider,
+        PostgrestException;
+import 'package:url_launcher/link.dart';
 
 import 'fake_backend.dart';
 import 'support.dart';
@@ -230,15 +235,31 @@ void main() {
       expect(backend.oauthSignIns, [OAuthProvider.github]);
     });
 
-    testWidgets('a link that failed says why', (tester) async {
+    testWidgets('a link that failed says why, once: a reload does not repeat '
+        'it', (tester) async {
       await start(tester);
+      expect(backend.returnUrlCleared, isFalse);
       backend.failAuth(Exception('Email link is invalid or has expired'));
       await tester.pumpAndSettle();
       expect(
         find.text('Exception: Email link is invalid or has expired'),
         findsOneWidget,
       );
+      expect(backend.returnUrlCleared, isTrue);
     });
+
+    testWidgets(
+      'a link the network failed is kept, for a reload to try again',
+      (tester) async {
+        await start(tester);
+        backend.failAuth(
+          AuthRetryableFetchException(message: 'Failed to fetch'),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Failed to fetch'), findsOneWidget);
+        expect(backend.returnUrlCleared, isFalse);
+      },
+    );
 
     testWidgets('signing out goes back to signing in', (tester) async {
       backend.userId = 'u-1';
@@ -302,12 +323,18 @@ void main() {
       tester,
     ) async {
       await start(tester);
-      // A layout overflow fails the test: the four pages must fit 390 px.
+      // A layout overflow fails the test: the five pages must fit 390 px.
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
       expect(find.byType(NavigationBar), findsOneWidget);
       expect(find.byType(NavigationRail), findsNothing);
-      for (final page in ['Crashes', 'Analytics', 'Performance', 'Overview']) {
+      for (final page in [
+        'Crashes',
+        'Analytics',
+        'Performance',
+        'Settings',
+        'Overview',
+      ]) {
         await tester.tap(find.text(page).last);
         await tester.pumpAndSettle();
         if (page == 'Analytics') {
@@ -315,6 +342,20 @@ void main() {
           expect(find.text('4 events · 3 users'), findsOneWidget);
         }
       }
+    });
+
+    testWidgets('on a phone on its side, every page can be reached', (
+      tester,
+    ) async {
+      await start(tester);
+      tester.view.physicalSize = const Size(844, 340);
+      await tester.pumpAndSettle();
+      final settings = find.text('Settings');
+      await tester.ensureVisible(settings);
+      await tester.pumpAndSettle();
+      await tester.tap(settings);
+      await tester.pumpAndSettle();
+      expect(find.text('Source links'), findsOneWidget);
     });
 
     testWidgets('every page reads with the same range and filters', (
@@ -362,6 +403,106 @@ void main() {
         expect(backend.last(name), containsPair('p_from', filtered['p_from']));
       }
       expect(backend.last('user_properties'), filtered);
+    });
+
+    testWidgets('reads the source link template once, and uses the one saved '
+        'on the Settings page', (tester) async {
+      final crash =
+          (backend.answers['issue']! as Map<String, dynamic>)['crash']
+              as Map<String, dynamic>;
+      crash['frames'] = [
+        {
+          'file': 'package:shop/cart.dart',
+          'line': 42,
+          'package': 'shop',
+          'in_app': true,
+        },
+      ];
+      Future<String> linkOfAnIssue() async {
+        await tester.tap(find.text('Crashes').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('cart.dart - CartPage.build'));
+        await tester.pumpAndSettle();
+        final uri = tester.widget<Link>(find.byType(Link)).uri;
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        return uri.toString();
+      }
+
+      await start(tester);
+      const lib = 'https://github.com/acme/shop/blob/v1.4.0/lib';
+      expect(await linkOfAnIssue(), '$lib/cart.dart#L42');
+      expect(await linkOfAnIssue(), '$lib/cart.dart#L42');
+      expect(backend.calls.where((c) => c.$1 == 'settings'), hasLength(1));
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('All platforms'), findsNothing);
+      backend.answers['set_settings'] = {
+        'source_url_template': 'https://git.acme.dev/{path}?l={line}',
+      };
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(await linkOfAnIssue(), 'https://git.acme.dev/cart.dart?l=42');
+    });
+
+    testWidgets('a source link typed but not saved outlives a visit to another '
+        'page', (tester) async {
+      await start(tester);
+      Future<void> go(String page) async {
+        await tester.tap(find.text(page).first);
+        await tester.pumpAndSettle();
+      }
+
+      const draft = 'https://git.acme.dev/{path}?l={line}';
+      await go('Settings');
+      await tester.enterText(find.byType(TextField), draft);
+      await go('Crashes');
+      await go('Settings');
+      expect(find.widgetWithText(TextField, draft), findsOneWidget);
+
+      // Saved: the page shows what the database has again.
+      backend.answers['set_settings'] = {'source_url_template': draft};
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      await go('Crashes');
+      await go('Settings');
+      expect(find.widgetWithText(TextField, draft), findsNothing);
+    });
+
+    testWidgets('a project with older SQL shows frames without links', (
+      tester,
+    ) async {
+      backend.answers['settings'] = const PostgrestException(
+        message: 'Could not find the function',
+        code: 'PGRST202',
+      );
+      final crash =
+          (backend.answers['issue']! as Map<String, dynamic>)['crash']
+              as Map<String, dynamic>;
+      crash['frames'] = [
+        {
+          'file': 'package:shop/cart.dart',
+          'line': 42,
+          'package': 'shop',
+          'in_app': true,
+        },
+      ];
+      await start(tester);
+      await tester.tap(find.text('Crashes').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('cart.dart - CartPage.build'));
+      await tester.pumpAndSettle();
+      expect(find.text('#0  package:shop/cart.dart:42'), findsOneWidget);
+      expect(find.byType(Link), findsNothing);
+
+      // Whatever failed, the next issue opened tries again.
+      backend.answers['settings'] = fixtures()['settings']!;
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('cart.dart - CartPage.build'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Link), findsOneWidget);
     });
   });
 
@@ -423,6 +564,19 @@ void main() {
         );
       },
     );
+  });
+
+  test('a sign-in comes back to the same address however the page was '
+      'opened', () {
+    const url = 'https://example.com/supabase_crashlytics/';
+    for (final page in [
+      url,
+      '${url}index.html',
+      '$url?code=x',
+      '${url}index.html?error=access_denied#error=access_denied',
+    ]) {
+      expect('${dashboardUrl(Uri.parse(page))}', url, reason: page);
+    }
   });
 
   test('database and auth errors show their message', () {

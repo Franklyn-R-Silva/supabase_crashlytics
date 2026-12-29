@@ -399,6 +399,8 @@ class CrashModule extends CrashlyticsModule {
         buildId: parsed.buildId,
         keys: _core.customKeys,
         logs: _core.logs,
+        // An update may send it: the version and commit stay this build's.
+        app: _core.appJson,
       ),
     );
     if (item == null || !fatal) return;

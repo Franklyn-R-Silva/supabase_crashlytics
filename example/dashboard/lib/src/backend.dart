@@ -4,6 +4,10 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'clear_return_url_stub.dart'
+    if (dart.library.js_interop) 'clear_return_url_web.dart'
+    as return_url;
+
 /// The Supabase project the dashboard reads: its URL and anon (or
 /// publishable) key, kept in the browser.
 class Connection {
@@ -66,6 +70,11 @@ abstract class Backend {
   /// An event on every sign-in and sign-out; an error when a magic link fails.
   Stream<void> get authChanges;
 
+  /// Drops what a sign-in that failed for good left in the page's URL, so a
+  /// reload does not fail again. supabase_flutter does it only after one that
+  /// worked.
+  void clearReturnUrl();
+
   /// Signs in with e-mail and password.
   Future<void> signInWithPassword(String email, String password);
 
@@ -84,6 +93,10 @@ abstract class Backend {
   /// Lets go of the project, before connecting to another.
   Future<void> close();
 }
+
+/// The address of the dashboard open at [page]: its folder, the same with or
+/// without `index.html`, a query or a fragment.
+Uri dashboardUrl(Uri page) => page.resolve('.');
 
 /// Opens a [Backend] on [connection].
 typedef Connector = Future<Backend> Function(Connection connection);
@@ -174,10 +187,13 @@ class SupabaseBackend implements Backend {
   String? get userEmail => _auth.currentUser?.email;
 
   @override
-  String get magicLinkRedirect => '${Uri.base.origin}${Uri.base.path}';
+  String get magicLinkRedirect => '${dashboardUrl(Uri.base)}';
 
   @override
   Stream<void> get authChanges => _auth.onAuthStateChange;
+
+  @override
+  void clearReturnUrl() => return_url.clearReturnUrl();
 
   @override
   Future<void> signInWithPassword(String email, String password) =>
@@ -219,6 +235,10 @@ class SupabaseBackend implements Backend {
 
 /// What to show for [error]: the message of a database or auth error.
 String describeError(Object error) => switch (error) {
+  // PostgREST found no such function.
+  PostgrestException(code: 'PGRST202') =>
+    "This project's SQL is older than this page: run the latest "
+        'supabase/crashlytics.sql in its SQL editor (PGRST202).',
   PostgrestException(:final message, :final code) =>
     code == null ? message : '$message ($code)',
   // gotrue's text when this browser has no verifier for the code that came

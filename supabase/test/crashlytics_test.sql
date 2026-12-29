@@ -227,10 +227,10 @@ declare
   v_all text := 'select, insert, update, delete, truncate, references, trigger';
   v_dash text := 'crashlytics_dash_event crashlytics_dash_events crashlytics_dash_issue crashlytics_dash_issue_crashes '
                  'crashlytics_dash_issues crashlytics_dash_overview crashlytics_dash_performance crashlytics_dash_set_issue '
-                 'crashlytics_dash_trace crashlytics_dash_user_properties';
+                 'crashlytics_dash_set_settings crashlytics_dash_settings crashlytics_dash_trace crashlytics_dash_user_properties';
 begin
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
-                         and proname like 'crashlytics\_%'), 30::bigint, 'functions, no duplicates');
+                         and proname like 'crashlytics\_%'), 32::bigint, 'functions, no duplicates');
   perform test.expect((select bool_and(relrowsecurity) from pg_class where oid = any (v_tables)), true, 'RLS on every table');
   perform test.expect((select count(*) from pg_policies where tablename like 'crashlytics\_%'), 0::bigint, 'policies');
   perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
@@ -511,7 +511,7 @@ begin
                                          'title', 'cart.dart - CartPage.build', 'subtitle', 'StateError: Bad state: No element',
                                          'obfuscated', false, 'build_id', null, 'keys', v_crash -> 'keys', 'logs', v_crash -> 'logs',
                                          'symbolicated_stack_trace', null, 'app_version', '1.4.0', 'app_build', '37',
-                                         'app_package', 'com.example.app', 'platform', 'android',
+                                         'app_package', 'com.example.app', 'app_revision', null, 'platform', 'android',
                                          'os_version', '15 (API 35)', 'model', 'Pixel 8',
                                          'occurred_at', now() - interval '2 minutes'),
                       'the crash');
@@ -669,6 +669,7 @@ begin
     (test.item('event', '{"app": "1.3.0"}'), 'app'),
     (test.item('event', '{"app": {"version": 130}}'), 'app'),
     (test.item('event', jsonb_build_object('app', jsonb_build_object('package', repeat('p', 257)))), 'app'),
+    (test.item('event', jsonb_build_object('app', jsonb_build_object('revision', repeat('f', 65)))), 'app'),
     -- session
     (test.item('session', '{"session_id": null}'), 'session session_id'),
     (test.item('session', jsonb_build_object('session_id', gen_random_uuid())), 'session session_id'),
@@ -1010,6 +1011,23 @@ $$;
 -- =============================================================================
 -- Ingest: the install
 -- =============================================================================
+
+\echo '== a crash keeps the revision of the build that crashed'
+do $$
+declare
+  v_batch jsonb := test.batch(jsonb_build_array(
+    test.item('crash', '{"id": "00000000-0000-4000-8000-000000000001"}'),
+    test.item('crash', '{"id": "00000000-0000-4000-8000-000000000002", "app": {"version": "1.3.0", "revision": "0ldc0de"}}'),
+    test.item('crash', '{"id": "00000000-0000-4000-8000-000000000003", "app": {"version": "1.3.0"}}')));
+begin
+  perform test.reset();
+  perform public.crashlytics_ingest(jsonb_set(v_batch, '{app,revision}', to_jsonb(repeat('f', 64))));
+  perform test.expect((select array_agg(app_revision order by id) from public.crashlytics_crashes),
+                      array[repeat('f', 64), '0ldc0de', null], 'the batch''s, its own, and none for an older build without one');
+  perform test.expect_refused(jsonb_set(v_batch, '{app,revision}', to_jsonb(repeat('f', 65))), 'invalid app');
+  perform test.expect_refused(jsonb_set(v_batch, '{app,revision}', '7'), 'invalid app');
+end
+$$;
 
 \echo '== the install keeps its first sighting, the latest device, app and user_id, and the signed-in user'
 do $$
@@ -1403,7 +1421,8 @@ begin
                                          'stack_trace', v_one -> 'stack_trace', 'symbolicated_stack_trace', 'readable trace',
                                          'frames', v_frames, 'fingerprint', v_new, 'title', 'cart.cc - Cart::checkout()',
                                          'subtitle', 'SIGSEGV: SEGV_MAPERR', 'obfuscated', true, 'build_id', 'b1',
-                                         'app_version', '1.3.0', 'app_build', '30', 'app_package', null),
+                                         'app_version', '1.3.0', 'app_build', '30', 'app_package', null,
+                                         'app_revision', null),
                       'the symbolicated crash');
   perform test.expect(to_jsonb(test.issue(v_new)) - 'closed_at' - 'notes',
                       jsonb_build_object('id', v_issue, 'fingerprint', v_new, 'title', 'cart.cc - Cart::checkout()',
@@ -1913,7 +1932,7 @@ begin
                           to_regclass('public.crashlytics_crashes_unsymbolicated_page_idx'))::text,
                       '(,,,crashlytics_crashes_unsymbolicated_page_idx)', 'the first version''s signatures and index replaced');
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
-                         and proname like 'crashlytics\_%'), 30::bigint, 'functions after running the script again');
+                         and proname like 'crashlytics\_%'), 32::bigint, 'functions after running the script again');
 end
 $$;
 
@@ -1925,7 +1944,8 @@ begin
   perform test.ingest(jsonb_build_array(test.item('crash', '{"id": "00000000-0000-4000-8000-000000000001"}')));
 end
 $$;
-alter table public.crashlytics_crashes drop column app_package;
+alter table public.crashlytics_crashes drop column app_package, drop column app_revision;
+alter table public.crashlytics_settings drop column source_url_template;
 \ir ../crashlytics.sql
 \ir ../crashlytics.sql
 do $$
@@ -1934,6 +1954,10 @@ begin
                         where attrelid = 'public.crashlytics_crashes'::regclass and attname = 'app_package'
                           and not attisdropped),
                       1::bigint, 'app_package added');
+  perform test.expect((select count(*) from pg_constraint
+                        where conrelid in ('public.crashlytics_crashes'::regclass, 'public.crashlytics_settings'::regclass)
+                          and contype = 'c' and pg_get_constraintdef(oid) ~ 'app_revision|source_url_template'),
+                      2::bigint, 'app_revision and source_url_template added, each with its check once');
   perform test.expect((select count(*) from pg_constraint
                         where conrelid = 'public.crashlytics_crashes'::regclass and contype = 'c'
                           and pg_get_constraintdef(oid) like '%app_package%'),
