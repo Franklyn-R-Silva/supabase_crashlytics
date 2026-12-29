@@ -60,7 +60,7 @@ Thirty functions in all, each with `set search_path = ''`.
 
 | Table | Key | Holds |
 |---|---|---|
-| `crashlytics_settings` | `id boolean` (one row, always `true`) | `retention_days` (default 90), `max_calls_per_minute` (default 60). |
+| `crashlytics_settings` | `id boolean` (one row, always `true`) | `retention_days` (default 90), `max_calls_per_minute` (default 60), `github_repo` (default `null`). |
 | `crashlytics_installs` | `install_id uuid` | One row per app install seen in the last `retention_days`: `first_seen_at`, `last_seen_at` (the server's time of its latest call), the `user_id` of its latest valid item, `auth_user_id` (the Supabase user of its latest signed-in call), `platform`, `os_version`, `model`, `manufacturer`, `locale`, `app_version`, `app_build` of its latest batch, `properties` (its user properties, at most 25), and the rate-limit counters `rate_window_started_at` and `rate_window_calls`. |
 | `crashlytics_sessions` | `id uuid` | `install_id`, `started_at`, `last_seen_at` (only moves forward), `app_version`, `app_build`, `platform`, `user_id`, `crashed` (a fatal crash of the session arrived, before or after the session row), `received_at`. |
 | `crashlytics_events` | `id uuid` | `install_id`, `session_id`, `name`, `params`, `user_id`, `app_version`, `platform`, `occurred_at`, `received_at`. |
@@ -113,6 +113,7 @@ update public.crashlytics_settings set retention_days = 30, max_calls_per_minute
 |---|---|---|
 | `retention_days` | 90 | `crashlytics_prune` deletes what is older. At least 1. |
 | `max_calls_per_minute` | 60 | Calls of `crashlytics_ingest` per install and minute; past it a call stores nothing and answers with `retry_after_s`. At least 1. [Security](security.md#the-rate-limit). |
+| `github_repo` | `null` | `owner/name` of the repository where an issue's page opens a prefilled GitHub issue: [Dashboard](dashboard.md#github-issues). |
 
 A change applies to the next call: no restart, no reload. Running the file
 again keeps your values.
@@ -235,7 +236,7 @@ drop view if exists
 
 drop function if exists
   public.crashlytics_dash_overview(timestamptz, timestamptz, text, text),
-  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer),
+  public.crashlytics_dash_issues(timestamptz, timestamptz, text, text, text, text, integer, integer, text),
   public.crashlytics_dash_issue(bigint, timestamptz, timestamptz, text, text, uuid),
   public.crashlytics_dash_issue_crashes(bigint, timestamptz, timestamptz, text, text, integer, integer),
   public.crashlytics_dash_set_issue(bigint, text, text),

@@ -100,7 +100,8 @@ one fatal crash on any day makes the install not crash-free for the range.
 crashlytics_dash_issues(p_from timestamptz, p_to timestamptz,
                         p_platform text default null, p_app_version text default null,
                         p_status text default null, p_sort text default 'crashes',
-                        p_limit integer default 50, p_offset integer default 0) returns jsonb
+                        p_limit integer default 50, p_offset integer default 0,
+                        p_query text default null) returns jsonb
 ```
 
 The Crashes page: the issues with at least one crash in the range.
@@ -111,6 +112,9 @@ The Crashes page: the issues with at least one crash in the range.
   `users` (the other way round); then the latest `last_seen_at`, then the
   highest `id`. Anything else, `null` included: `22023` (`crashlytics: invalid
   sort`).
+- `p_query`: only the issues whose `title` or `subtitle` contains it, in any
+  case, with `%` and `_` taken literally. `null` or blank for all; over 200
+  characters: `22023`.
 
 ```json
 {"total": 3, "issues": [{"id": 2, "fingerprint": "…", "title": "…", "subtitle": "…", "kind": "dart",
@@ -138,7 +142,8 @@ An issue's page: its crashes in the range.
  "devices": [{"value": "Pixel 8", "crashes": 2}, {"value": "Pixel 7", "crashes": 1}],
  "os_versions": [{"value": "15 (API 35)", "crashes": 2}],
  "platforms": [{"value": "android", "crashes": 3}],
- "crash": {"id": "…", "...": "every column of the crash"}}
+ "crash": {"id": "…", "...": "every column of the crash"},
+ "github_repo": "acme/shop"}
 ```
 
 - `versions`, `devices`, `os_versions`, `platforms`: the 10 most frequent app
@@ -149,6 +154,7 @@ An issue's page: its crashes in the range.
   With `p_crash_id`, that crash, which must be of this issue but may be from
   any time; otherwise the latest crash in the range with the filters, or
   `null` when there is none.
+- `github_repo`: the [setting](database.md#settings), `null` until it is set.
 - `P0002` for an issue that does not exist (`crashlytics: no issue <id>`), or a
   `p_crash_id` that is not one of its crashes.
 

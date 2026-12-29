@@ -158,7 +158,11 @@ jobs:
       # do not: dartdoc coverage of the public API, that the lower bounds of the
       # dependency constraints still resolve and analyze, and platform support.
       # Unpinned on purpose: pub.dev always scores with the latest pana.
-      # Threshold 0 = fail on any point below the maximum (160/160 today).
+      # Threshold 0 = fail on any point below the maximum, but for one loss:
+      # since 0.23.20 pana calls pointycastle 4.0.0 (supabase > gotrue >
+      # dart_jsonwebtoken) not WASM-compatible, over its import with
+      # `if (dart.library.js)`, and that is 10 of the 20 platform points. Drop
+      # the exception when the warning below stops showing up (160/160).
       # pana says so with exit code 127, which reads as "command not found":
       # turn it into an error that names the score.
       - name: Score the package as pub.dev will
@@ -167,6 +171,14 @@ jobs:
           dart pub global activate pana
           status=0
           dart pub global run pana --exit-code-threshold 0 | tee "$RUNNER_TEMP/pana.txt" || status=$?
+          lost="$(grep '^### \[[^*]\]' "$RUNNER_TEMP/pana.txt" || true)"
+          if [ "$status" -eq 127 ] &&
+            [ "$(wc -l <<<"$lost")" -eq 1 ] &&
+            [[ "$lost" == '### [~] 10/20 points: Supports 6 of 6 possible platforms '* ]] &&
+            grep -q 'pointycastle/src/platform_check/platform_check.dart' "$RUNNER_TEMP/pana.txt"; then
+            echo "::warning::pana took 10 points for the WASM support of pointycastle, a dependency of supabase"
+            exit 0
+          fi
           if [ "$status" -eq 127 ]; then
             echo "::error::pana scored $(sed -n 's|^Points: \([0-9]*/[0-9]*\).*|\1|p' "$RUNNER_TEMP/pana.txt"), below the maximum; the lost points are listed above"
             exit 1

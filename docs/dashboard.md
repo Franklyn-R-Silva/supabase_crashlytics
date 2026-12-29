@@ -41,7 +41,7 @@ your data.
 | Page | What it shows |
 |---|---|
 | Overview | Crash-free users and sessions, active users over 1, 7 and 30 days, crashes, new and regressed issues, and charts per day. |
-| Crashes | Issues by crashes or by users, filtered by status. An issue's versions, devices and OS versions; its crashes, each with its stack trace (the symbolicated one when there is one), custom keys and logs; its status and notes. |
+| Crashes | Issues by crashes or by users, filtered by status and searched by title, exception type or file. An issue's versions, devices and OS versions; its crashes, each with its stack trace (the symbolicated one when there is one), custom keys and logs; its status and notes. |
 | Analytics | Events per day and by name, each event's parameters and their values, and the user properties of the users with a session in the range. |
 | Performance | App start, HTTP requests, screens and custom traces with their p50, p90 and p95, HTTP errors and slow and frozen frames; for each trace, per day, app version, attribute and metric. |
 
@@ -54,6 +54,20 @@ not counted ([Analytics](analytics.md#consent)).
 Closing an issue in the Crashes page marks it fixed: a crash that happened
 after that reopens it as `regressed`. Muting it keeps it quiet whatever
 arrives.
+
+## GitHub issues
+
+Name your repository in the SQL editor, and an issue's page shows **New GitHub
+issue**:
+
+```sql
+update public.crashlytics_settings set github_repo = 'acme/shop';
+```
+
+It opens GitHub's form for a new issue in a new tab, filled in with the
+issue's title, versions, counts and the top of its latest trace. It needs no
+token: you submit the form as yourself. User ids, install ids, keys and logs
+are left out, but read it first: the repository may be public.
 
 ## Host it yourself
 
