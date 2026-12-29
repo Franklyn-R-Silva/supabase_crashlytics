@@ -44,12 +44,25 @@ class _ShellState extends State<Shell> {
       2 => AnalyticsPage(backend: backend, filter: _filter),
       _ => PerformancePage(backend: backend, filter: _filter),
     };
+    // A phone: the rail would take 80 px of a 390 px screen.
+    final narrow = MediaQuery.sizeOf(context).width < 600;
+    final content = Column(
+      children: [
+        FilterBar(
+          filter: _filter,
+          onChanged: (f) => setState(() => _filter = f),
+        ),
+        const Divider(height: 1),
+        Expanded(child: page),
+      ],
+    );
+    void select(int i) => setState(() => _page = i);
     return Scaffold(
       appBar: AppBar(
         leading: const Padding(padding: EdgeInsets.all(12), child: BrandMark()),
         title: Text(_pages[_page].$2),
         actions: [
-          if (backend.userEmail != null)
+          if (!narrow && backend.userEmail != null)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               child: Center(child: Text(backend.userEmail!)),
@@ -66,32 +79,36 @@ class _ShellState extends State<Shell> {
           ),
         ],
       ),
-      body: Row(
-        children: [
-          NavigationRail(
-            selectedIndex: _page,
-            labelType: NavigationRailLabelType.all,
-            onDestinationSelected: (i) => setState(() => _page = i),
-            destinations: [
-              for (final (icon, label) in _pages)
-                NavigationRailDestination(icon: Icon(icon), label: Text(label)),
-            ],
-          ),
-          const VerticalDivider(width: 1),
-          Expanded(
-            child: Column(
+      body: narrow
+          ? content
+          : Row(
               children: [
-                FilterBar(
-                  filter: _filter,
-                  onChanged: (f) => setState(() => _filter = f),
+                NavigationRail(
+                  selectedIndex: _page,
+                  labelType: NavigationRailLabelType.all,
+                  onDestinationSelected: select,
+                  destinations: [
+                    for (final (icon, label) in _pages)
+                      NavigationRailDestination(
+                        icon: Icon(icon),
+                        label: Text(label),
+                      ),
+                  ],
                 ),
-                const Divider(height: 1),
-                Expanded(child: page),
+                const VerticalDivider(width: 1),
+                Expanded(child: content),
               ],
             ),
-          ),
-        ],
-      ),
+      bottomNavigationBar: narrow
+          ? NavigationBar(
+              selectedIndex: _page,
+              onDestinationSelected: select,
+              destinations: [
+                for (final (icon, label) in _pages)
+                  NavigationDestination(icon: Icon(icon), label: label),
+              ],
+            )
+          : null,
     );
   }
 }

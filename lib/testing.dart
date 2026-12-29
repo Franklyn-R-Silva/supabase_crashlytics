@@ -23,21 +23,25 @@ import 'src/core/core.dart';
 /// test, [flush], and read what arrived in [items]:
 ///
 /// ```dart
-/// setUp(() => SharedPreferences.setMockInitialValues({}));
-/// tearDown(SupabaseCrashlytics.dispose);
+/// void main() {
+///   // initialize reads WidgetsBinding.instance; a plain test() has none.
+///   TestWidgetsFlutterBinding.ensureInitialized();
+///   setUp(() => SharedPreferences.setMockInitialValues({}));
+///   tearDown(SupabaseCrashlytics.dispose);
 ///
-/// test('checkout logs a purchase', () async {
-///   final backend = FakeCrashlyticsBackend();
-///   await SupabaseCrashlytics.initialize(backend.client);
+///   test('checkout logs a purchase', () async {
+///     final backend = FakeCrashlyticsBackend();
+///     await SupabaseCrashlytics.initialize(backend.client);
 ///
-///   await checkout(cart);
-///   await backend.flush();
+///     await checkout(cart);
+///     await backend.flush();
 ///
-///   expect(
-///     backend.itemsOfType('event').where((e) => e['name'] == 'purchase'),
-///     hasLength(1),
-///   );
-/// });
+///     expect(
+///       backend.itemsOfType('event').where((e) => e['name'] == 'purchase'),
+///       hasLength(1),
+///     );
+///   });
+/// }
 /// ```
 ///
 /// It answers as `supabase/crashlytics.sql` does for a valid batch: every
@@ -76,12 +80,17 @@ class FakeCrashlyticsBackend {
   ];
 
   /// While false, every call fails as if the device were offline, so the
-  /// client keeps its items and retries later.
+  /// client keeps its items and backs off: on its own it sends again only
+  /// when the retry timer fires, after 5 s (±20%, doubling). [flush] does
+  /// not wait for that timer.
   bool online = true;
 
-  /// Sends what the client has queued now, as a flush trigger would, and
-  /// completes when the client is done.
-  Future<void> flush() async => CrashlyticsCore.current?.flush();
+  /// Sends what the client has queued now and completes when the client is
+  /// done. Unlike the app's own flush triggers, it does not wait for a
+  /// pending backoff, such as the one a call made while [online] was false
+  /// starts: it ends the wait and sends at once, with no time to elapse
+  /// under `fakeAsync` or `testWidgets`.
+  Future<void> flush() async => CrashlyticsCore.current?.flush(now: true);
 
   /// Closes [client].
   Future<void> dispose() => client.dispose();

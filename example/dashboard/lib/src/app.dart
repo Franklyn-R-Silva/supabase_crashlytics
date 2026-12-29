@@ -435,6 +435,7 @@ class _SignInPageState extends State<SignInPage> {
   final _email = TextEditingController();
   final _password = TextEditingController();
   var _busy = false;
+  var _showPassword = false;
   String? _error;
   String? _info;
 
@@ -478,9 +479,11 @@ class _SignInPageState extends State<SignInPage> {
     _run(() => action(email), info?.call(email));
   }
 
-  void _signIn() => _withEmail(
-    (email) => widget.backend.signInWithPassword(email, _password.text),
-  );
+  void _signIn() => _withEmail((email) async {
+    await widget.backend.signInWithPassword(email, _password.text);
+    // Lets the browser offer to save the credentials, now that they worked.
+    TextInput.finishAutofillContext();
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -489,21 +492,40 @@ class _SignInPageState extends State<SignInPage> {
     return _AuthLayout(
       title: 'Sign in',
       children: [
-        TextField(
-          controller: _email,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: 'E-mail'),
-          keyboardType: TextInputType.emailAddress,
-          textInputAction: TextInputAction.next,
-          autofillHints: const [AutofillHints.email],
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _password,
-          decoration: const InputDecoration(labelText: 'Password'),
-          obscureText: true,
-          autofillHints: const [AutofillHints.password],
-          onSubmitted: (_) => _signIn(),
+        AutofillGroup(
+          // Leaving the page must not offer to save a password that failed.
+          onDisposeAction: AutofillContextAction.cancel,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _email,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'E-mail'),
+                keyboardType: TextInputType.emailAddress,
+                textInputAction: TextInputAction.next,
+                autofillHints: const [AutofillHints.email],
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _password,
+                decoration: InputDecoration(
+                  labelText: 'Password',
+                  suffixIcon: IconButton(
+                    tooltip: _showPassword ? 'Hide password' : 'Show password',
+                    icon: Icon(
+                      _showPassword ? Icons.visibility_off : Icons.visibility,
+                    ),
+                    onPressed: () =>
+                        setState(() => _showPassword = !_showPassword),
+                  ),
+                ),
+                obscureText: !_showPassword,
+                autofillHints: const [AutofillHints.password],
+                onSubmitted: (_) => _signIn(),
+              ),
+            ],
+          ),
         ),
         _errorText(context, _error ?? widget.error),
         if (_info != null)

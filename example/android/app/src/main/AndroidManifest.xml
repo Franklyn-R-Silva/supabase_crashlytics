@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- To send to Supabase from release builds too. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="supabase_crashlytics_example"
         android:name="${applicationName}"

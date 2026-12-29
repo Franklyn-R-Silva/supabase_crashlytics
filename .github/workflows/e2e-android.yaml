@@ -1,0 +1,98 @@
+name: e2e (android)
+
+# Native crashes end to end on an emulator: what the unit tests fake (the JVM
+# handler, the signal handler, Android's record of an ANR, the channel and
+# the Dart conversion at the next launch) runs for real here. Slow, so only
+# for changes that can break it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - android/**
+      - src/**
+      - lib/**
+      - pubspec.yaml
+      - example/**
+      - "!example/dashboard/**"
+      - tool/e2e_android.sh
+      - .github/workflows/e2e-android.yaml
+  pull_request:
+    paths:
+      - android/**
+      - src/**
+      - lib/**
+      - pubspec.yaml
+      - example/**
+      - "!example/dashboard/**"
+      - tool/e2e_android.sh
+      - .github/workflows/e2e-android.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e:
+    name: e2e (android, API 34)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          cache: true
+
+      # The same caches as the android job of ci.yaml.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.m2/repository
+          key: android-deps-${{ hashFiles('android/*.gradle.kts', 'example/android/**/*.gradle.kts') }}
+          restore-keys: android-deps-
+
+      - id: ndk
+        run: |
+          v=$(grep -oP 'val ndkVersion: String = "\K[^"]+' "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt" || true)
+          [ -n "$v" ] && { echo "version=$v"; echo "dir=$ANDROID_HOME/ndk/$v"; } >> "$GITHUB_OUTPUT" || echo "::warning::NDK version not found in FlutterExtension.kt: not cached"
+
+      - if: steps.ndk.outputs.version != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.ndk.outputs.dir }}
+          key: ndk-${{ steps.ndk.outputs.version }}
+
+      # Nothing listens on port 9 of the emulator, so every send fails at once
+      # and the crash items stay in the queue for the script to read.
+      - name: Build the example APK
+        working-directory: example
+        run: flutter build apk --debug --target-platform android-x64 --dart-define=SUPABASE_URL=http://127.0.0.1:9
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # ApplicationExitInfo, which the ANR reader needs, is Android 11+.
+      - name: Crash the example on an emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          emulator-boot-timeout: 900
+          script: tool/e2e_android.sh

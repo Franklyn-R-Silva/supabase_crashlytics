@@ -8,4 +8,9 @@ import 'src/app.dart';
 
 export 'src/app.dart' show DashboardApp;
 
-void main() => runApp(const DashboardApp());
+void main() {
+  // On the web, the tree screen readers read is built only once a hidden
+  // "Enable accessibility" button is pressed; build it from the start.
+  WidgetsFlutterBinding.ensureInitialized().ensureSemantics();
+  runApp(const DashboardApp());
+}

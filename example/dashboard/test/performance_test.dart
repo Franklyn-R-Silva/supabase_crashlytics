@@ -37,6 +37,19 @@ void main() {
     expect(backend.last('performance')['p_kind'], 'http');
   });
 
+  testWidgets('a page of traces emptied meanwhile goes back to the last '
+      'page with traces', (tester) async {
+    await expectBackFromAnEmptyPage(
+      tester,
+      backend,
+      PerformancePage(backend: backend, filter: march),
+      name: 'performance',
+      rows: 'traces',
+      firstRow: 'cold_start',
+      empty: 'No traces in this range.',
+    );
+  });
+
   testWidgets('nothing in the range', (tester) async {
     backend.answers['performance'] = {'total': 0, 'traces': <Object>[]};
     await pumpPage(tester, PerformancePage(backend: backend, filter: march));

@@ -28,6 +28,21 @@ void main() {
     expect(find.text('level · 1 of 3 users'), findsOneWidget);
   });
 
+  testWidgets('a page of event names emptied meanwhile goes back to the '
+      'last page with names', (tester) async {
+    await expectBackFromAnEmptyPage(
+      tester,
+      backend,
+      AnalyticsPage(backend: backend, filter: march),
+      name: 'events',
+      rows: 'names',
+      firstRow: 'purchase',
+      empty:
+          'No events in this range. Apps log them with '
+          'SupabaseAnalytics.instance.logEvent.',
+    );
+  });
+
   testWidgets('nothing in the range', (tester) async {
     backend.answers['events'] = {
       'events': 0,

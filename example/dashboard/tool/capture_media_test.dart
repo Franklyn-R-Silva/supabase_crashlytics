@@ -19,6 +19,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_crashlytics_dashboard/main.dart';
+import 'package:supabase_crashlytics_dashboard/src/brand.dart';
 import 'package:supabase_crashlytics_dashboard/src/crashes.dart';
 import 'package:supabase_crashlytics_dashboard/src/overview.dart';
 
@@ -157,6 +158,12 @@ class _Recorder {
       ),
     );
     await pumpFor(const Duration(milliseconds: 300));
+    // Images (the brand mark) decode outside the test's fake clock.
+    await tester.runAsync(() async {
+      for (final element in find.byType(Image).evaluate()) {
+        await precacheImage((element.widget as Image).image, element);
+      }
+    });
     await tester.tap(find.text('Last 7 days'));
     await pumpFor(const Duration(milliseconds: 400));
     await tester.tap(find.text('Last 30 days').last);
@@ -240,17 +247,12 @@ Future<void> _loadFonts() async {
     'MaterialIcons',
   )..addFont(bytes('$fonts/MaterialIcons-Regular.otf'))).load();
 
-  // Stack traces need a real monospace font; DejaVu Sans Mono ships with
-  // most Linux desktops (Fedora and Debian paths).
-  final mono =
-      [
-        '/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf',
-        '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
-      ].firstWhere(
-        (path) => File(path).existsSync(),
-        orElse: () => '$fonts/RobotoCondensed-Regular.ttf',
-      );
-  await (FontLoader('monospace')..addFont(bytes(mono))).load();
+  // The dashboard's own monospace face (traces, SQL, the package name); a
+  // family left unloaded would draw every letter as a box.
+  await (FontLoader(monoFont)
+        ..addFont(bytes('fonts/IBMPlexMono-Regular.ttf'))
+        ..addFont(bytes('fonts/IBMPlexMono-SemiBold.ttf')))
+      .load();
 }
 
 String _flutterRoot() {

@@ -10,6 +10,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  http: ^1.2.0
   supabase: ^2.2.4
   supabase_crashlytics:
     path: ../

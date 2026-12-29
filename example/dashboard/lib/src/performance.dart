@@ -74,7 +74,7 @@ class _PerformancePageState extends State<PerformancePage> {
         builder: (context, d, _) {
           final traces = (d['traces'] as List<dynamic>)
               .cast<Map<String, dynamic>>();
-          if (traces.isEmpty) {
+          if (traces.isEmpty && _offset == 0) {
             return const EmptyState('No traces in this range.');
           }
           return Column(

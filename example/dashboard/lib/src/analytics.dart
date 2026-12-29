@@ -65,7 +65,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
               ),
               Section(
                 title: 'Events by name',
-                child: names.isEmpty
+                child: names.isEmpty && _offset == 0
                     ? const EmptyState(
                         'No events in this range. Apps log them with '
                         'SupabaseAnalytics.instance.logEvent.',
@@ -75,7 +75,9 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                           for (final n in names)
                             ListTile(
                               title: Text(n['name'] as String),
-                              trailing: Text(
+                              // Not trailing: on a phone it took the
+                              // whole row and the list was not drawn.
+                              subtitle: Text(
                                 '${n['events']} events · ${n['users']} users',
                               ),
                               onTap: () => Navigator.of(context).push(

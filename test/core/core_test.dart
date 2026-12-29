@@ -747,6 +747,122 @@ void main() {
       });
     });
 
+    // 600 items of [type] left by an earlier run: the flush at start plans
+    // two calls, 500 and 100, and the first is held open.
+    (CrashlyticsCore, FakeIngest, Completer<Object?>) heldFlush(
+      FakeAsync async, [
+      String type = 'event',
+    ]) {
+      SharedPreferences.setMockInitialValues({
+        queueKey: jsonEncode([
+          for (var i = 0; i < 600; i++) stored(type, '$type$i'),
+        ]),
+      });
+      final first = Completer<Object?>();
+      final ingest = FakeIngest();
+      ingest.answer = (batch) =>
+          ingest.batches.length == 1 ? first.future : FakeIngest.accept(batch);
+      final core = startedCore(async, ingest);
+      expect(ingest.batches.single['items'], hasLength(500));
+      return (core, ingest, first);
+    }
+
+    test('analytics turned off during a flush: no later call sends it', () {
+      fakeAsync((async) {
+        final (core, ingest, first) = heldFlush(async);
+
+        settle(async, core.setEnabled(CollectionKind.analytics, false));
+        expect(core.queuedItems, isEmpty);
+        // The call on the wire still arrives; the second is not made.
+        first.complete(FakeIngest.accept(ingest.batches.single));
+        async.elapse(const Duration(minutes: 1));
+
+        expect(ingest.batches, hasLength(1));
+        finish(async, core);
+      });
+    });
+
+    test('resetAnalyticsData during a flush: no old item under the new id', () {
+      fakeAsync((async) {
+        final (core, ingest, first) = heldFlush(async);
+        final old = core.installId;
+
+        // What AnalyticsModule.resetAnalyticsData does.
+        settle(
+          async,
+          core.removeQueued(
+            (item) =>
+                CollectionKind.ofType[item['type']] == CollectionKind.analytics,
+          ),
+        );
+        settle(async, core.resetInstallId());
+        first.complete(FakeIngest.accept(ingest.batches.single));
+        async.elapse(const Duration(minutes: 1));
+
+        expect(ingest.batches.single['install_id'], old);
+        finish(async, core);
+      });
+    });
+
+    test(
+      'crashes deleted or held during a flush: no later call sends them',
+      () {
+        for (final (drop, held)
+            in <(Future<void> Function(CrashlyticsCore), int)>[
+              // What CrashModule.deleteUnsentReports does.
+              (
+                (core) => core.removeQueued((item) => item['type'] == 'crash'),
+                0,
+              ),
+              ((core) => core.setEnabled(CollectionKind.crash, false), 100),
+            ]) {
+          fakeAsync((async) {
+            final (core, ingest, first) = heldFlush(async, 'crash');
+
+            settle(async, drop(core));
+            first.complete(FakeIngest.accept(ingest.batches.single));
+            async.elapse(const Duration(minutes: 1));
+
+            expect(ingest.batches, hasLength(1));
+            expect(core.queuedItems, hasLength(held));
+            finish(async, core);
+          });
+        }
+      },
+    );
+
+    test('the halves of a timed-out call leave out what was dropped', () {
+      fakeAsync((async) {
+        final ingest = FakeIngest()
+          ..answer = (batch) => Completer<Object?>().future;
+        final core = startedCore(async, ingest);
+        for (var i = 0; i < 2; i++) {
+          record(async, core, 'crash', {'id': 'c$i'});
+          record(async, core, 'event', {'id': 'e$i'});
+        }
+        unawaited(core.flush());
+        async.flushMicrotasks();
+        ingest.answer = FakeIngest.accept;
+
+        settle(async, core.setEnabled(CollectionKind.analytics, false));
+        async.elapse(CrashlyticsCore.callTimeout);
+
+        expect(
+          [
+            for (final batch in ingest.batches)
+              [for (final item in batch['items']! as List) (item as Map)['id']],
+          ],
+          [
+            ['c0', 'e0', 'c1', 'e1'],
+            ['c0'],
+            ['c1'],
+          ],
+        );
+        expect(core.queuedItems, isEmpty);
+        finish(async, core);
+      });
+    });
+
     test('one flush at a time, then once more for what came meanwhile', () {
       fakeAsync((async) {
         final held = Completer<Object?>();

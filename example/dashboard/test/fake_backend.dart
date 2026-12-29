@@ -5,7 +5,8 @@ import 'package:supabase_crashlytics_dashboard/src/backend.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show OAuthProvider;
 
 /// A [Backend] that answers each `crashlytics_dash_*` call from [answers]: a
-/// JSON object, an error to throw, or a future to wait for.
+/// JSON object, an error to throw, a future to wait for, or a function of
+/// the call's arguments.
 class FakeBackend implements Backend {
   FakeBackend({this.userId, this.admin = true}) : answers = fixtures();
 
@@ -75,6 +76,9 @@ class FakeBackend implements Backend {
     final answer = answers[name];
     if (answer is Future<Map<String, dynamic>>) return answer;
     if (answer is Map<String, dynamic>) return answer;
+    if (answer is Map<String, dynamic> Function(Map<String, Object?>)) {
+      return answer(params);
+    }
     throw answer ?? StateError('no answer for $name');
   }
 
