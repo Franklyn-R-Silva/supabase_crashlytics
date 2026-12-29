@@ -44,7 +44,7 @@ your data.
 | Crashes | Issues by crashes or by users, filtered by status and searched by title, exception type or file. An issue's versions, devices and OS versions; its crashes, each with its stack trace as frames, [linked to your source](#source-links), or as raw text (the symbolicated one when there is one), custom keys and logs; its status and notes. |
 | Analytics | Events per day and by name, each event's parameters and their values, the star that marks a [key event](#key-events), and the user properties of the users with a session in the range. |
 | Performance | App start, HTTP requests, screens and custom traces with their p50, p90 and p95, HTTP errors and slow and frozen frames; for each trace, per day, app version, attribute and metric. |
-| Settings | Where the frames of a crash link to: [Source links](#source-links). |
+| Settings | Where the frames of a crash link to: [Source links](#source-links). Where new and regressed issues are sent, and the latest [alerts](#alerts). |
 
 Every page but Settings reads the same range, whole UTC days and at most 400
 of them, and the same platform and app version filters. What each number
@@ -130,84 +130,110 @@ address to the Redirect URLs.
 
 ## Alerts
 
-There are no built-in alerts. A trigger on `crashlytics_issues` can call an
-Edge Function of yours when an issue is new or regresses, and the function
-can post to Slack, Discord, email or anything else. This recipe posts to a
-Slack incoming webhook.
+A new issue, and a closed one that gets a new crash, can be sent to Slack, to
+Discord or to any HTTPS endpoint, for web apps as for mobile ones.
 
-**1. The function.** `supabase/functions/crashlytics-alert/index.ts`:
+1. Enable `pg_net` in the Supabase dashboard, under Database, Extensions: it
+   makes the requests.
+2. Create an incoming webhook in
+   [Slack](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
+   or in Discord (Server settings, Integrations, Webhooks).
+3. On the Settings page, under Alerts, **Add a target** with its URL, then send
+   it a test and look for it in the channel: the page does not say when the
+   other side refuses a test.
+4. For a link to the issue in each alert, tell the database where your
+   dashboard is:
+
+   ```sql
+   update public.crashlytics_settings
+      set dashboard_url = 'https://franklyn-r-silva.github.io/supabase_crashlytics/';
+   ```
+
+   The link opens the issue after sign-in, in the project that browser is
+   connected to.
+
+A target can get new issues, regressed ones or both, and only the fatal ones.
+In SQL instead of the Settings page:
+
+```sql
+insert into public.crashlytics_alert_targets (name, kind, url, fatal_only)
+values ('mobile team', 'slack', 'https://hooks.slack.com/services/...', true);
+```
+
+What to know:
+
+- **Once per issue, not per crash.** The first crash of an issue alerts; the
+  next ones do not. A regression alerts again, at most once an hour per target.
+  A target of only the fatal issues is alerted at the first fatal crash, also
+  when the issue had others before.
+- **At most 30 an hour**, to all targets together: anyone with your anon key can
+  make new issues ([Security](security.md)). Change it with
+  `update public.crashlytics_settings set max_alerts_per_hour = 100;`.
+- **Obfuscated builds alert twice.** Once when the crash arrives, with a title
+  nobody can read, and once when the symbolize command moves it to its readable
+  issue, if that one is new. Each build has fingerprints of its own, so the same
+  bug alerts again in the next release. The first alert's link stops working
+  when all the crashes of its issue have moved, as that deletes the issue and
+  its alerts in the log: open the readable one from the second alert, or from
+  the Crashes page.
+- **The exception message is in the alert**, and everyone in the channel reads
+  it. User ids, install ids, custom keys and logs are not.
+- **Sent once.** pg_net does not retry. The Settings page lists the latest
+  alerts and what the other side answered; so does
+  `select * from public.crashlytics_alerts;`, without the answer.
+- **An alert never costs a crash.** When one fails, the crash is stored, and the
+  log says `error`.
+
+If you made the triggers that an earlier version of this page had, drop them,
+or every issue alerts twice:
+
+```sql
+drop trigger if exists crashlytics_issue_new on public.crashlytics_issues;
+drop trigger if exists crashlytics_issue_regressed on public.crashlytics_issues;
+```
+
+### By email
+
+Send the alerts to an Edge Function, which sends the email. This one uses
+[Resend](https://supabase.com/docs/guides/functions/examples/send-emails).
+`supabase/functions/crashlytics-alert/index.ts`:
 
 ```ts
 Deno.serve(async (req) => {
   if (req.headers.get("x-alert-secret") !== Deno.env.get("ALERT_SECRET")) {
     return new Response("forbidden", { status: 403 });
   }
-  const { type, record } = await req.json();
-  const what = type === "INSERT" ? "New issue" : "Regressed";
-  await fetch(Deno.env.get("SLACK_WEBHOOK_URL")!, {
+  const { event, issue, crash, url } = await req.json();
+  const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${Deno.env.get("RESEND_API_KEY")}`,
+    },
     body: JSON.stringify({
-      text: `${what}: ${record.title}\n${record.subtitle ?? ""}\n` +
-        `${record.kind}, app ${record.last_version ?? "?"}, issue ${record.id}`,
+      from: "Crashes <crashes@your-domain.com>",
+      to: ["team@your-domain.com"],
+      subject: `${event === "new" ? "New" : "Regressed"} issue: ${issue.title}`,
+      // text, not html: what a crash says is not trusted.
+      text: `${issue.subtitle ?? ""}\n${crash.platform} ${crash.app_version ?? "?"}, ` +
+        `crashes: ${issue.crash_count}\n${url ?? ""}`,
     }),
   });
-  return new Response("ok");
+  return new Response(await res.text(), { status: res.status });
 });
 ```
 
 ```sh
-supabase secrets set ALERT_SECRET=<a long random string> SLACK_WEBHOOK_URL=<the Slack webhook URL>
+supabase secrets set ALERT_SECRET=<a long random string> RESEND_API_KEY=<your Resend key>
 supabase functions deploy crashlytics-alert --no-verify-jwt
 ```
 
-`--no-verify-jwt` because the trigger sends no user token; the secret header
-keeps strangers out.
-
-**2. The triggers.** Enable Database Webhooks once (Database, Webhooks), which
-creates `supabase_functions.http_request`, then in the SQL editor:
-
-```sql
-create trigger crashlytics_issue_new
-  after insert on public.crashlytics_issues
-  for each row
-  execute function supabase_functions.http_request(
-    'https://<project-ref>.supabase.co/functions/v1/crashlytics-alert', 'POST',
-    '{"Content-Type": "application/json", "x-alert-secret": "<the same random string>"}',
-    '{}', '5000');
-
-create trigger crashlytics_issue_regressed
-  after update of status on public.crashlytics_issues
-  for each row
-  when (new.status = 'regressed' and old.status is distinct from 'regressed')
-  execute function supabase_functions.http_request(
-    'https://<project-ref>.supabase.co/functions/v1/crashlytics-alert', 'POST',
-    '{"Content-Type": "application/json", "x-alert-secret": "<the same random string>"}',
-    '{}', '5000');
-```
-
-The request body is `{"type", "table", "schema", "record", "old_record"}`,
-with `record` the issue's row. pg_net sends it after the transaction commits,
-so a slow or failing endpoint never slows ingest down.
-
-- **Not on every crash.** Every crash updates its issue (the count, the last
-  seen time), so a plain update webhook would fire on each one. The `when`
-  above fires only when the status becomes `regressed`.
-- **Symbolication makes new issues too.** When the symbolize command moves a
-  crash to the issue of its readable fingerprint, that issue may be new, and
-  the insert trigger fires for it.
-- **Keep the trigger working.** It runs inside `crashlytics_ingest`: if
-  `supabase_functions.http_request` is dropped while the trigger stays, every
-  batch with a crash fails, and the apps keep retrying. Drop the triggers
-  with it:
-
-  ```sql
-  drop trigger if exists crashlytics_issue_new on public.crashlytics_issues;
-  drop trigger if exists crashlytics_issue_regressed on public.crashlytics_issues;
-  ```
-
-Running `crashlytics.sql` again keeps the triggers. Uninstalling drops them
-with the table.
+`--no-verify-jwt` because the database sends no user token; the secret header
+keeps strangers out. Then add a target of the kind **Any HTTPS endpoint** with
+the URL `https://<project-ref>.supabase.co/functions/v1/crashlytics-alert` and
+the headers `{"x-alert-secret": "<the same random string>"}`. The whole body is
+in the [contract](contract.md#31-alerts): the same function can post to Teams,
+PagerDuty or Jira.
 
 ## What can go wrong
 
@@ -215,9 +241,14 @@ with the table.
   `crashlytics_admins`: run the SQL the page shows, then Check again.
 - **"This project's SQL is older than this page".** The hosted page is newer
   than the project's SQL. [Upgrade](database.md#upgrade) it; until then,
-  frames show without links, and no event can be marked as a key event.
+  frames show without links, no event can be marked as a key event, and there
+  are no alerts.
 - **Every page is empty.** The range is before your first data, or the
   platform or version filter matches nothing.
+- **No alert arrives.** The Settings page says when `pg_net` is not enabled, and
+  under Latest alerts why one was not sent or what the other side answered. A
+  test is not listed: if none arrives, check the target's URL and headers.
+  Nothing listed: no target is on for that event, or the issue is not new.
 - **The magic link opens the wrong site.** The dashboard's address is not in
   the project's Redirect URLs.
 - **"This sign-in link can't be used here".** The link was opened in another

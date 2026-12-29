@@ -85,7 +85,7 @@ completed, so await it before `runApp`.
 | `_app_in_foreground` and `_app_in_background` traces | Sessions cover how often and how long the app is used. |
 | iOS hangs (MetricKit) | Not in this version. Android ANRs are reported. |
 | Analytics events attached to crashes as breadcrumbs | Not automatic. Use `log`, or join events and crashes on `session_id` ([SQL](analytics.md#sessions)). |
-| Crashlytics alerts (new issue, regression, velocity) by email, Slack or Jira | No built-in alerts. A Database Webhook on `crashlytics_issues` can call your own function. |
+| Crashlytics alerts (new issue, regression, velocity) by email, Slack or Jira | [Alerts](dashboard.md#alerts) for new and regressed issues to Slack, Discord or any HTTPS endpoint, also for web apps; email through an Edge Function. No velocity or trending alerts, and no Jira. |
 | Automatic demographics and location | The [country](database.md#countries) of each install only: from the request's IP once you load a country database, from the device's locale before that. |
 | Symbol upload at build time | Symbolication runs after the crash arrives ([symbolication](symbolication.md)). |
 

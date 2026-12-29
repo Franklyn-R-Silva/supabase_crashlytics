@@ -1,6 +1,6 @@
 # Dashboard SQL
 
-`supabase/crashlytics.sql` ends with what the dashboard reads: thirteen
+`supabase/crashlytics.sql` ends with what the dashboard reads: seventeen
 `crashlytics_dash_*` functions, for the signed-in users in
 `crashlytics_admins`, and five views for Supabase Studio, for you in the SQL
 editor. The functions are meant for the dashboard app; the views are meant for
@@ -13,8 +13,9 @@ Studio. Both give the same numbers.
   otherwise, before it looks at its arguments. `anon` and `service_role`
   cannot call them at all.
 - **A range `[p_from, p_to)`.** Every function but `crashlytics_dash_set_issue`,
-  `crashlytics_dash_settings`, `crashlytics_dash_set_settings` and
-  `crashlytics_dash_set_key_event` takes
+  `crashlytics_dash_settings`, `crashlytics_dash_set_settings`,
+  `crashlytics_dash_set_key_event` and those of the
+  [alert targets](#crashlytics_dash_alert_targets) takes
   `p_from timestamptz, p_to timestamptz`: `p_from` is included, `p_to` is
   not. Both are required, `p_from` must be before `p_to`, and the range is
   at most 400 days. Otherwise `22023` (`crashlytics: invalid range`,
@@ -254,6 +255,73 @@ Marks an event as a key event, one that counts as a conversion, or unmarks it
 (`p_key` false), and returns them all: `{"key_events": ["purchase"]}`. No
 range. `22023` for a name no event can have and for a null `p_key`. The name
 need not have been sent yet.
+
+## crashlytics_dash_alert_targets
+
+```sql
+crashlytics_dash_alert_targets() returns jsonb
+```
+
+The alert targets, oldest first, and the 50 latest alerts, newest first. What
+sends them: [Alerts](dashboard.md#alerts).
+
+```json
+{"pg_net": true, "dashboard_url": null, "max_alerts_per_hour": 30, "capped": 0,
+ "targets": [{"id": 1, "name": "mobile team", "kind": "slack",
+              "url": "https://hooks.slack.com/…x9Zk", "has_headers": false,
+              "events": ["new", "regressed"], "fatal_only": false, "enabled": true}],
+ "alerts": [{"id": 7, "issue_id": 42, "title": "cart.dart - CartPage.build",
+             "target": "mobile team", "event": "new", "status": "sent",
+             "created_at": "2026-03-01T10:30:00+00:00", "status_code": 200, "error_msg": null}]}
+```
+
+- `url` is the scheme, the host and the last 4 characters; the headers are
+  never returned, only whether there are any.
+- `status` is one of the [contract](contract.md#31-alerts). `status_code` and
+  `error_msg` are the answer pg_net got, `null` before it comes and after the
+  6 hours pg_net keeps it.
+- `capped` counts the alerts of the last 24 hours that `max_alerts_per_hour`
+  held back. `pg_net` is false when it is not enabled.
+
+## crashlytics_dash_set_alert_target
+
+```sql
+crashlytics_dash_set_alert_target(p_id bigint default null, p_name text default null,
+                                  p_kind text default null, p_url text default null,
+                                  p_headers jsonb default null, p_events text[] default null,
+                                  p_fatal_only boolean default null,
+                                  p_enabled boolean default null) returns jsonb
+```
+
+Adds a target when `p_id` is null (`p_name`, `p_kind` and `p_url` are then
+required), or changes that one, and returns `{"id": 1}`. A null leaves a field
+as it is, so a URL is never read back to change the rest.
+
+- `22023` for a field that is not valid ([Limits](limits.md#dashboard-functions)),
+  and for a `p_url` with another host while the target has headers and
+  `p_headers` is null: send them again, or `{}` for none.
+- `P0002` for a target that does not exist.
+
+## crashlytics_dash_delete_alert_target
+
+```sql
+crashlytics_dash_delete_alert_target(p_id bigint) returns jsonb
+```
+
+Deletes a target and its alerts from the log, and returns `{"id": 1}`. `P0002`
+for one that does not exist.
+
+## crashlytics_dash_test_alert_target
+
+```sql
+crashlytics_dash_test_alert_target(p_id bigint) returns jsonb
+```
+
+Sends a sample alert, of an issue 0, also to a target that is off. It is not
+logged and does not count for `max_alerts_per_hour`. Returns
+`{"status": "sent"}` once pg_net has it, which is before the other side answers,
+or `{"status": "no_sender"}` when pg_net is not enabled. `P0002` for a target
+that does not exist.
 
 ## crashlytics_dash_events
 

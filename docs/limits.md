@@ -112,6 +112,7 @@ or `null`: they are stored empty.
 | Issue search | `p_query` at most 200 characters | Server | `22023` |
 | Issue notes | 10000 characters | Server | `22023` `notes longer than 10000 characters` |
 | `source_url_template` | 2048 characters | Server | `22023` `source_url_template longer than 2048 characters` |
+| Alert target | `name` 1 to 100 characters; `url` 2048 characters, `https://` and the address of its kind; at most 20 `headers` with text values of at most 4096 characters | Server | `22023` |
 | Breakdowns | 10 values per breakdown or parameter, 25 parameters or properties, 16 attributes, 32 metrics | Server | Only the most frequent are listed |
 
 [Dashboard SQL](dashboard-sql.md) has every parameter.
@@ -134,3 +135,13 @@ or `null`: they are stored empty.
 | `github_repo` | `null` | `owner/name`, by GitHub's rules for both |
 | `source_url_template` | `null` | An `https://` address of at most 2048 characters |
 | `key_events` | `{}` | Event names |
+| `dashboard_url` | `null` | An `http://` or `https://` address of at most 2048 characters, without `?` or `#` |
+| `max_alerts_per_hour` | 30 | At least 0 |
+
+## Alerts
+
+| Limit | Value | Where | Past it |
+|---|---|---|---|
+| Alerts of one issue to one target | 1 an hour | Server | Not sent, logged as `throttled` |
+| Alerts in all | `max_alerts_per_hour` | Server | Not sent, logged as `capped` |
+| Time for the target to answer | 5 seconds, once: pg_net does not retry | Server | The log on the Settings page shows the error |

@@ -46,6 +46,29 @@ class Connection {
   }
 }
 
+/// The issue an alert links to (`?issue=<id>`), kept in the browser until the
+/// dashboard opens it: a sign-in link or a provider brings the user back
+/// without the query.
+class LinkedIssue {
+  static const _key = 'supabase_crashlytics_dashboard.linked_issue';
+
+  /// Keeps the issue that [page]'s address names, if it names one.
+  static Future<void> keep(Uri page) async {
+    final id = int.tryParse(page.queryParameters['issue'] ?? '');
+    if (id == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_key, id);
+  }
+
+  /// The issue kept, or null; it is forgotten, so it opens once.
+  static Future<int?> take() async {
+    final prefs = await SharedPreferences.getInstance();
+    final id = prefs.getInt(_key);
+    if (id != null) await prefs.remove(_key);
+    return id;
+  }
+}
+
 /// What the dashboard needs from a project: Supabase Auth and the
 /// `crashlytics_dash_*` functions. [SupabaseBackend] in the app; tests use a
 /// fake.
@@ -239,6 +262,10 @@ String describeError(Object error) => switch (error) {
   PostgrestException(code: 'PGRST202') =>
     "This project's SQL is older than this page: run the latest "
         'supabase/crashlytics.sql in its SQL editor (PGRST202).',
+  PostgrestException(code: 'P0002', :final message)
+      when message.startsWith('crashlytics: no issue') =>
+    'This issue no longer exists: its crashes were moved to a readable issue '
+        'by the symbolize command, or were too old to keep.',
   PostgrestException(:final message, :final code) =>
     code == null ? message : '$message ($code)',
   // gotrue's text when this browser has no verifier for the code that came

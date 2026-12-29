@@ -1,12 +1,14 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'alerts.dart';
 import 'backend.dart';
 import 'brand.dart';
 import 'source_links.dart';
 import 'widgets.dart';
 
-/// The settings every admin shares (`crashlytics_dash_settings`).
+/// The settings every admin shares (`crashlytics_dash_settings`), and the
+/// alerts.
 class SettingsPage extends StatelessWidget {
   /// The settings of [backend]; [onSourceUrlTemplate] gets the template after
   /// a save.
@@ -36,6 +38,7 @@ class SettingsPage extends StatelessWidget {
           onSaved: onSourceUrlTemplate,
         ),
       ),
+      AlertsSection(backend: backend),
     ],
   );
 }

@@ -159,6 +159,16 @@ Map<String, Object> fixtures() => {
     '''{"retention_days": 90, "max_calls_per_minute": 60,
     "source_url_template": "https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}"}''',
   ),
+  'alert_targets': _json(
+    '''{
+    "pg_net": true, "dashboard_url": "https://example.com/", "max_alerts_per_hour": 30, "capped": 0,
+    "targets": [{"id": 1, "name": "mobile team", "kind": "slack", "url": "https://hooks.slack.com/…x9Zk",
+                 "has_headers": false, "events": ["new", "regressed"], "fatal_only": false, "enabled": true},
+                {"id": 2, "name": "mail", "kind": "webhook", "url": "https://ci.acme.dev/…mail",
+                 "has_headers": true, "events": ["new"], "fatal_only": true, "enabled": false}],
+    "alerts": [{"id": 7, "issue_id": 1, "title": "cart.dart - CartPage.build", "target": "mobile team", "event": "new",
+                "status": "sent", "created_at": "2026-03-01T10:30:00+00:00", "status_code": 200, "error_msg": null}]}''',
+  ),
   'events': _json(
     '''{"events": 7, "users": 3,
     "daily": [{"day": "2026-03-01", "events": 2, "users": 2}, {"day": "2026-03-02", "events": 3, "users": 2},

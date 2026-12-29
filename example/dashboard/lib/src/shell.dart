@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
@@ -29,8 +31,35 @@ class _ShellState extends State<Shell> {
   var _page = 0;
   var _filter = DashFilter.lastDays(7);
 
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_openLinkedIssue());
+  }
+
+  Future<void> _openLinkedIssue() async {
+    final id = await LinkedIssue.take();
+    if (id == null || !mounted) return;
+    // Or a reload would open it again, maybe in another project.
+    widget.backend.clearReturnUrl();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => IssuePage(
+          backend: widget.backend,
+          // Longer than the pages start with: the alert may be weeks old.
+          filter: DashFilter.lastDays(90),
+          issueId: id,
+          sourceUrlTemplate: _template(),
+        ),
+      ),
+    );
+  }
+
   // Read once, when the first issue opens.
   Future<String?>? _sourceUrlTemplate;
+
+  Future<String?> _template() =>
+      _sourceUrlTemplate ??= _readSourceUrlTemplate();
 
   Future<String?> _readSourceUrlTemplate() async {
     try {
@@ -60,8 +89,7 @@ class _ShellState extends State<Shell> {
       1 => CrashesPage(
         backend: backend,
         filter: _filter,
-        sourceUrlTemplate: () =>
-            _sourceUrlTemplate ??= _readSourceUrlTemplate(),
+        sourceUrlTemplate: _template,
       ),
       2 => AnalyticsPage(backend: backend, filter: _filter),
       3 => PerformancePage(backend: backend, filter: _filter),

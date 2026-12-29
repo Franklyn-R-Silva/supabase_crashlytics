@@ -4,6 +4,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import 'backend.dart';
 
@@ -69,7 +70,11 @@ class _DashDataState extends State<DashData> {
       if (snapshot.hasError) {
         return ErrorState(
           message: describeError(snapshot.error!),
-          onRetry: _reload,
+          onRetry: switch (snapshot.error) {
+            // What it asks for does not exist: no retry brings it back.
+            PostgrestException(code: 'P0002') => null,
+            _ => _reload,
+          },
         );
       }
       return widget.builder(context, snapshot.data!, _reload);
@@ -91,16 +96,16 @@ class Loading extends StatelessWidget {
   );
 }
 
-/// What failed, and a button to try again.
+/// What failed, and a button to try again when that can help.
 class ErrorState extends StatelessWidget {
-  /// Shows [message]; [onRetry] runs on the button.
+  /// Shows [message]; [onRetry] runs on the button, null for none.
   const ErrorState({super.key, required this.message, required this.onRetry});
 
   /// What failed.
   final String message;
 
   /// Tries again.
-  final VoidCallback onRetry;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) => Center(
@@ -112,8 +117,10 @@ class ErrorState extends StatelessWidget {
           Icon(Icons.error_outline, color: Theme.of(context).colorScheme.error),
           const SizedBox(height: 8),
           SelectableText(message, textAlign: TextAlign.center),
-          const SizedBox(height: 16),
-          FilledButton.tonal(onPressed: onRetry, child: const Text('Retry')),
+          if (onRetry != null) ...[
+            const SizedBox(height: 16),
+            FilledButton.tonal(onPressed: onRetry, child: const Text('Retry')),
+          ],
         ],
       ),
     ),

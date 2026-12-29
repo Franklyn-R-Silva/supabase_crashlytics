@@ -38,6 +38,17 @@
 -- the dashboard's Settings page, and key_events, the events that count as a
 -- conversion, on its Analytics page.
 --
+-- Alerts: a new issue and a closed one that regresses are sent to every row of
+-- crashlytics_alert_targets, a Slack or Discord webhook or any HTTPS endpoint,
+-- through pg_net (enable it under Database > Extensions). Add one here, or on
+-- the dashboard's Settings page:
+--   insert into crashlytics_alert_targets (name, kind, url)
+--   values ('mobile team', 'slack', 'https://hooks.slack.com/services/...');
+-- With dashboard_url, each alert links to its issue:
+--   update crashlytics_settings set dashboard_url = 'https://<your dashboard>/';
+-- crashlytics_alerts logs each one. An issue is sent to a target once an hour
+-- at most, and all alerts together max_alerts_per_hour times (default 30).
+--
 -- Symbolication: `dart run supabase_crashlytics:symbolize`, with the service
 -- role key, reads crashlytics_unsymbolicated() and hands each readable trace
 -- to crashlytics_symbolicate(), which moves the crash to the issue of its new
@@ -45,9 +56,9 @@
 --
 -- Retention: crashlytics_prune() deletes the installs not seen for
 -- retention_days (default 90), the events, traces, sessions and crashes older
--- than that, then the issues left with no crash. Where pg_cron exists this
--- script schedules it daily as the job 'crashlytics_prune'; elsewhere call it
--- yourself.
+-- than that, then the issues left with no crash, and the older alerts. Where
+-- pg_cron exists this script schedules it daily as the job
+-- 'crashlytics_prune'; elsewhere call it yourself.
 
 begin;
 
@@ -209,6 +220,15 @@ alter table public.crashlytics_settings
 -- The events that count as a conversion.
 alter table public.crashlytics_settings
   add column if not exists key_events text[] not null default '{}';
+
+-- Where the dashboard is, for the link of an alert: ?issue=<id> goes after it.
+alter table public.crashlytics_settings
+  add column if not exists dashboard_url text
+    check (dashboard_url ~ '^https?://[^?#[:space:]]+$' and char_length(dashboard_url) <= 2048);
+-- Alerts sent per hour, to all targets together: anyone with the anon key can
+-- make new issues.
+alter table public.crashlytics_settings
+  add column if not exists max_alerts_per_hour integer not null default 30 check (max_alerts_per_hour >= 0);
 
 create index if not exists crashlytics_crashes_issue_id_occurred_at_idx on public.crashlytics_crashes (issue_id, occurred_at);
 create index if not exists crashlytics_crashes_occurred_at_idx on public.crashlytics_crashes (occurred_at);
@@ -579,6 +599,239 @@ begin
   return coalesce(v_country, substring(p_locale from '^[a-z]{2,3}(?:[_-][A-Z][a-z]{3})?[_-]([A-Z]{2})$'));
 end;
 $$;
+
+-- =============================================================================
+-- Alerts
+-- =============================================================================
+
+-- Whether an alert target of p_kind may have this address: a webhook of Slack
+-- or Discord, or for 'webhook' any https:// address whose host is a name with
+-- a dot, so not localhost, an IP or a name inside the database's network: the
+-- database makes the requests.
+create or replace function public.crashlytics_alert_url_ok(p_kind text, p_url text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select char_length(p_url) <= 2048 and p_url !~ '[[:space:]]'
+     and case p_kind
+           when 'slack' then p_url ~ '^https://hooks\.slack\.com/'
+           when 'discord' then p_url ~ '^https://discord(app)?\.com/api/webhooks/'
+           when 'webhook' then p_url ~ '^https://([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*(:[0-9]{1,5})?([/?]|$)'
+                           and p_url !~* '^https://[^/?:]*\.localhost([:/?]|$)'
+           else false
+         end
+$$;
+
+-- Where alerts go. Its own table, not columns of crashlytics_settings: a
+-- webhook's URL is a secret, and so are the headers.
+create table if not exists public.crashlytics_alert_targets (
+  id         bigint generated always as identity primary key,
+  name       text not null check (char_length(name) between 1 and 100),
+  kind       text not null check (kind in ('slack', 'discord', 'webhook')),
+  url        text not null,
+  -- Sent as HTTP headers, such as {"Authorization": "Bearer ..."}.
+  headers    jsonb not null default '{}'
+             check (jsonb_typeof(headers) = 'object'
+                    and public.crashlytics_map_ok(headers, 20, '^[A-Za-z0-9_-]{1,100}$', '{string}', 4096)),
+  events     text[] not null default '{new,regressed}'
+             check (cardinality(events) > 0 and events <@ '{new,regressed}'),
+  -- Only the issues with a fatal crash.
+  fatal_only boolean not null default false,
+  enabled    boolean not null default true,
+  created_at timestamptz not null default now(),
+  check (public.crashlytics_alert_url_ok(kind, url))
+);
+
+-- Every alert, sent or not.
+create table if not exists public.crashlytics_alerts (
+  id         bigint generated always as identity primary key,
+  issue_id   bigint not null references public.crashlytics_issues (id) on delete cascade,
+  target_id  bigint not null references public.crashlytics_alert_targets (id) on delete cascade,
+  event      text not null check (event in ('new', 'regressed')),
+  -- sent: handed to pg_net. Not sent: throttled (the same issue went to this
+  -- target within the hour), capped (max_alerts_per_hour), no_sender (pg_net
+  -- is not installed), error.
+  status     text not null check (status in ('sent', 'throttled', 'capped', 'no_sender', 'error')),
+  -- The id of pg_net's row in net._http_response.
+  request_id bigint,
+  created_at timestamptz not null default now()
+);
+create index if not exists crashlytics_alerts_issue_target_idx
+  on public.crashlytics_alerts (issue_id, target_id, created_at);
+create index if not exists crashlytics_alerts_created_at_idx on public.crashlytics_alerts (created_at);
+-- For the cap: a flood of new issues leaves many capped rows, never many sent.
+create index if not exists crashlytics_alerts_sent_at_idx on public.crashlytics_alerts (created_at) where status = 'sent';
+
+-- As the other tables, but service_role cannot read the targets: the
+-- symbolize command runs in CI with that key.
+alter table public.crashlytics_alert_targets enable row level security;
+alter table public.crashlytics_alerts enable row level security;
+revoke all on table public.crashlytics_alert_targets, public.crashlytics_alerts
+  from public, anon, authenticated, service_role;
+revoke all on sequence public.crashlytics_alert_targets_id_seq, public.crashlytics_alerts_id_seq
+  from public, anon, authenticated, service_role;
+grant select on table public.crashlytics_alerts to service_role;
+
+-- What is posted to a target of p_kind (docs/contract.md, section 3.1).
+-- p_crash is the issue's latest crash, p_link its page on the dashboard or
+-- null. Whoever has the anon key writes the title and the subtitle, so they
+-- are escaped: they cannot ping a channel or hide a link behind other text.
+-- Versions are cut so that a message stays within the limits of Slack (3000
+-- characters a block) and Discord (1024 a field).
+create or replace function public.crashlytics_alert_body(p_kind text, p_event text, p_issue public.crashlytics_issues,
+                                                          p_crash public.crashlytics_crashes, p_link text)
+returns jsonb
+language plpgsql
+immutable
+set search_path = ''
+set timezone = 'UTC'
+as $$
+declare
+  v_what text := case when p_event = 'regressed' then 'Regressed issue'
+                      when p_issue.fatal then 'New fatal issue'
+                      else 'New non-fatal issue' end;
+  v_version text := nullif(btrim(concat(left(p_crash.app_version, 64), ' (' || left(p_crash.app_build, 64) || ')')), '');
+  v_note text := case when p_crash.obfuscated and p_crash.symbolicated_stack_trace is null
+                      then 'From an obfuscated build, not symbolicated yet.' end;
+  v_text text;
+begin
+  if p_kind = 'slack' then
+    v_text := concat_ws(E'\n', p_issue.title, p_issue.subtitle,
+                        concat_ws(' · ', p_crash.platform, v_version, 'crashes: ' || p_issue.crash_count), v_note);
+    v_text := v_what || E'\n' || replace(replace(replace(v_text, '&', '&amp;'), '<', '&lt;'), '>', '&gt;');
+    -- verbatim: Slack links no bare address or channel name in it.
+    return jsonb_build_object(
+      'text', v_text,
+      'blocks', jsonb_build_array(jsonb_build_object(
+          'type', 'section', 'text', jsonb_build_object('type', 'mrkdwn', 'text', v_text, 'verbatim', true)))
+        || case when p_link is null then '[]' else jsonb_build_array(jsonb_build_object(
+          'type', 'section', 'text', jsonb_build_object(
+            'type', 'mrkdwn', 'text', '<' || replace(p_link, '&', '&amp;') || '|Open in the dashboard>'))) end);
+  elsif p_kind = 'discord' then
+    return jsonb_build_object(
+      'embeds', jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+        'title', v_what,
+        'url', p_link,
+        'description', concat_ws(E'\n', regexp_replace(concat_ws(E'\n', p_issue.title, p_issue.subtitle),
+                                                       '([\\*_~`|<>\[\]()#])', '\\\1', 'g'), v_note),
+        'fields', (select jsonb_agg(jsonb_build_object('name', f.name, 'value', f.value, 'inline', true) order by f.n)
+                     from (values (1, 'Platform', p_crash.platform), (2, 'Version', v_version),
+                                  (3, 'Crashes', p_issue.crash_count::text)) f(n, name, value)
+                    where f.value is not null)))),
+      'allowed_mentions', '{"parse": []}'::jsonb);
+  end if;
+  return jsonb_build_object(
+    'v', 1,
+    'event', p_event,
+    'issue', jsonb_build_object(
+      'id', p_issue.id, 'title', p_issue.title, 'subtitle', p_issue.subtitle, 'kind', p_issue.kind,
+      'fatal', p_issue.fatal, 'status', p_issue.status, 'first_version', p_issue.first_version,
+      'last_version', p_issue.last_version, 'crash_count', p_issue.crash_count),
+    'crash', jsonb_build_object(
+      'id', p_crash.id, 'platform', p_crash.platform, 'app_version', p_crash.app_version, 'app_build', p_crash.app_build,
+      'os_version', p_crash.os_version, 'model', p_crash.model, 'occurred_at', p_crash.occurred_at),
+    'url', p_link);
+end;
+$$;
+
+-- Hands p_body to pg_net, which posts it once the transaction commits, so
+-- never for a crash that was rolled back. Returns pg_net's request id, or null
+-- when it is not installed.
+create or replace function public.crashlytics_alert_send(p_target public.crashlytics_alert_targets, p_body jsonb)
+returns bigint
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if to_regprocedure('net.http_post(text,jsonb,jsonb,jsonb,integer)') is null then
+    return null;
+  end if;
+  return net.http_post(url := p_target.url, body := p_body, headers := p_target.headers, timeout_milliseconds := 5000);
+end;
+$$;
+
+-- Alerts every target that wants the event, and logs what became of each.
+-- Whatever fails here, the crash that caused it is stored.
+create or replace function public.crashlytics_issue_alert()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  -- Null when all that happened is that the issue became fatal.
+  v_change text := case when old.crash_count = 0 then 'new'
+                        when new.status = 'regressed' and old.status <> 'regressed' then 'regressed' end;
+  v_event text;
+  v_target public.crashlytics_alert_targets;
+  v_settings public.crashlytics_settings;
+  v_crash public.crashlytics_crashes;
+  v_status text;
+  v_request bigint;
+begin
+  for v_target in select * from public.crashlytics_alert_targets t
+                   where t.enabled and (new.fatal or not t.fatal_only)
+                     -- To a fatal_only target, an issue is new at its first
+                     -- fatal crash.
+                     and (v_change = any (t.events)
+                          or t.fatal_only and not old.fatal and 'new' = any (t.events))
+                   order by t.id
+                     for key share loop
+    v_event := case when v_change = any (v_target.events) then v_change else 'new' end;
+    v_request := null;
+    begin
+      if exists (select from public.crashlytics_alerts a
+                  where a.issue_id = new.id and a.target_id = v_target.id and a.status = 'sent'
+                    and a.created_at > now() - interval '1 hour') then
+        v_status := 'throttled';
+      else
+        -- Locked until the transaction ends, so that calls at the same time
+        -- cannot each send the last alert of the hour. After every other lock
+        -- of crashlytics_ingest and crashlytics_symbolicate, so it cannot
+        -- deadlock them.
+        select * into v_settings from public.crashlytics_settings s for no key update;
+        -- crashlytics_alerts_sent_at_idx
+        if (select count(*) from public.crashlytics_alerts a
+             where a.status = 'sent' and a.created_at > now() - interval '1 hour') >= v_settings.max_alerts_per_hour then
+          v_status := 'capped';
+        else
+          -- crashlytics_crashes_issue_id_occurred_at_idx, backwards.
+          select * into v_crash from public.crashlytics_crashes c
+           where c.issue_id = new.id order by c.occurred_at desc, c.id desc limit 1;
+          v_request := public.crashlytics_alert_send(v_target, public.crashlytics_alert_body(
+            v_target.kind, v_event, new, v_crash, v_settings.dashboard_url || '?issue=' || new.id));
+          v_status := case when v_request is null then 'no_sender' else 'sent' end;
+        end if;
+      end if;
+    exception when others then
+      raise warning 'crashlytics: alert for issue % to target % failed: %', new.id, v_target.id, sqlerrm;
+      v_status := 'error';
+      v_request := null;
+    end;
+    insert into public.crashlytics_alerts (issue_id, target_id, event, status, request_id)
+    values (new.id, v_target.id, v_event, v_status, v_request);
+  end loop;
+  return null;
+exception when others then
+  raise warning 'crashlytics: alerts for issue % failed: %', new.id, sqlerrm;
+  return null;
+end;
+$$;
+
+-- Not on insert: crashlytics_ingest inserts an issue with no crashes, counts
+-- them, and deletes it again when every one was a duplicate. And not on any
+-- update: each crash updates its issue. An issue that becomes fatal later
+-- alerts the fatal_only targets, unless it is closed (the crash is from before
+-- that) or muted.
+create or replace trigger crashlytics_issue_alert
+  after update of crash_count, status, fatal on public.crashlytics_issues
+  for each row
+  when ((old.crash_count = 0 and new.crash_count > 0)
+        or (new.status = 'regressed' and old.status is distinct from 'regressed')
+        or (new.fatal and not old.fatal and new.status not in ('closed', 'muted')))
+  execute function public.crashlytics_issue_alert();
 
 -- =============================================================================
 -- Ingest
@@ -999,8 +1252,9 @@ $$;
 
 -- Deletes the installs not seen for retention_days (their user properties
 -- with them), and the events, traces, sessions (by when they started) and
--- crashes older than that, then the issues left with no crash. An issue keeps
--- its first and last seen: they say when, not how many.
+-- crashes older than that, then the issues left with no crash, and the alerts
+-- older than that. An issue keeps its first and last seen: they say when, not
+-- how many.
 create or replace function public.crashlytics_prune()
 returns void
 language plpgsql
@@ -1041,6 +1295,8 @@ begin
     from unnest(v_issues, v_counts) as u(id, crashes)
    where s.id = u.id;
   delete from public.crashlytics_issues s where s.id = any (v_issues) and s.crash_count <= 0;
+  -- After the issues, whose alerts go with them.
+  delete from public.crashlytics_alerts a where a.created_at < v_cutoff;
 end;
 $$;
 
@@ -1066,6 +1322,10 @@ revoke all on function
   public.crashlytics_item_error(jsonb),
   public.crashlytics_auth_uid(),
   public.crashlytics_country(text),
+  public.crashlytics_alert_url_ok(text, text),
+  public.crashlytics_alert_body(text, text, public.crashlytics_issues, public.crashlytics_crashes, text),
+  public.crashlytics_alert_send(public.crashlytics_alert_targets, jsonb),
+  public.crashlytics_issue_alert(),
   public.crashlytics_ingest(jsonb),
   public.crashlytics_is_admin(),
   public.crashlytics_unsymbolicated(text, integer, timestamptz, uuid),
@@ -1107,13 +1367,13 @@ $install$;
 
 -- What example/dashboard reads, for the signed-in users in crashlytics_admins;
 -- anyone else gets 42501. Each crashlytics_dash_* function but
--- crashlytics_dash_set_issue, _settings, _set_settings and _set_key_event takes
--- a range [p_from, p_to) of at most 400 days (22023 otherwise) and the optional
--- filters p_platform and p_app_version, which every row matches by its own
--- platform and app version. Users are installs. Days are UTC days, and a
--- daily series has an entry for every day the range touches. Lists take
--- p_limit (capped at 200) and p_offset, and "total" is their length before
--- paging. Each comment names the index its
+-- crashlytics_dash_set_issue, _settings, _set_settings, _set_key_event and
+-- those of the alert targets takes a range [p_from, p_to) of at most 400 days
+-- (22023 otherwise) and the optional filters p_platform and p_app_version,
+-- which every row matches by its own platform and app version. Users are
+-- installs. Days are UTC days, and a daily series has an entry for every day
+-- the range touches. Lists take p_limit (capped at 200) and p_offset, and
+-- "total" is their length before paging. Each comment names the index its
 -- queries read through; the platform and version filters are checked on the
 -- rows found. Active users are installs with a session that started then:
 -- the events table is the largest, and reading it for a 30-day MAU on every
@@ -1644,6 +1904,183 @@ begin
 end;
 $$;
 
+-- The alert targets, oldest first, and the 50 latest alerts. A target's url is
+-- its scheme, host and last 4 characters, and has_headers says whether it has
+-- any: neither is ever returned whole. status_code and error_msg are what
+-- pg_net got for the alert, null when it has nothing (it keeps responses for
+-- 6 hours). capped is the number of alerts of the last 24 hours that
+-- max_alerts_per_hour held back; pg_net is false when it is not installed.
+-- {"pg_net": true, "dashboard_url": null, "max_alerts_per_hour": 30, "capped": 0,
+--  "targets": [{"id": 1, "name": "mobile team", "kind": "slack", "url": "https://hooks.slack.com/…x9Zk", "has_headers": false,
+--               "events": ["new", "regressed"], "fatal_only": false, "enabled": true}, ...],
+--  "alerts": [{"id": 7, "issue_id": 42, "title": "cart.dart - CartPage.build", "target": "mobile team", "event": "new",
+--              "status": "sent", "created_at": "2026-03-01T10:30:00+00:00", "status_code": 200, "error_msg": null}, ...]}
+create or replace function public.crashlytics_dash_alert_targets()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+set timezone = 'UTC'
+as $$
+declare
+  -- {"<alert id>": {"status_code": ..., "error_msg": ...}}
+  v_responses jsonb := '{}';
+begin
+  perform public.crashlytics_require_admin();
+  if to_regclass('net._http_response') is not null then
+    -- created: pg_net's ids start over when its tables are emptied.
+    select coalesce(jsonb_object_agg(a.id, jsonb_build_object('status_code', r.status_code, 'error_msg', r.error_msg)), '{}')
+      into v_responses
+      from (select * from public.crashlytics_alerts a order by a.id desc limit 50) a
+      join net._http_response r on r.id = a.request_id and r.created >= a.created_at;
+  end if;
+  return (
+    select jsonb_build_object(
+             'pg_net', to_regprocedure('net.http_post(text,jsonb,jsonb,jsonb,integer)') is not null,
+             'dashboard_url', s.dashboard_url,
+             'max_alerts_per_hour', s.max_alerts_per_hour,
+             'capped', (select count(*) from public.crashlytics_alerts a
+                         where a.status = 'capped' and a.created_at > now() - interval '24 hours'),
+             'targets', (select coalesce(jsonb_agg(jsonb_build_object(
+                                  'id', t.id, 'name', t.name, 'kind', t.kind,
+                                  'url', substring(t.url from '^https://[^/?]+') || '/…' || right(t.url, 4),
+                                  'has_headers', t.headers <> '{}', 'events', t.events, 'fatal_only', t.fatal_only,
+                                  'enabled', t.enabled) order by t.id), '[]')
+                           from public.crashlytics_alert_targets t),
+             'alerts', (select coalesce(jsonb_agg(jsonb_build_object(
+                                 'id', a.id, 'issue_id', a.issue_id, 'title', i.title, 'target', t.name, 'event', a.event,
+                                 'status', a.status, 'created_at', a.created_at, 'status_code', null, 'error_msg', null)
+                                 || coalesce(v_responses -> a.id::text, '{}') order by a.id desc), '[]')
+                          from (select * from public.crashlytics_alerts a order by a.id desc limit 50) a
+                          join public.crashlytics_issues i on i.id = a.issue_id
+                          join public.crashlytics_alert_targets t on t.id = a.target_id))
+      from public.crashlytics_settings s
+  );
+end;
+$$;
+
+-- Adds an alert target (p_id null: p_name, p_kind and p_url are required) or
+-- changes the one of p_id, where null leaves a field as it is, so that nobody
+-- has to read a url back to change the rest. The headers are kept only for
+-- the host they were set for: a new one needs p_headers too ('{}' for none),
+-- or any admin could have them sent to a server of theirs. Returns
+-- {"id": 1}. 22023 for a field that is not valid, P0002 for a target that
+-- does not exist.
+create or replace function public.crashlytics_dash_set_alert_target(p_id bigint default null, p_name text default null,
+                                                                     p_kind text default null, p_url text default null,
+                                                                     p_headers jsonb default null, p_events text[] default null,
+                                                                     p_fatal_only boolean default null,
+                                                                     p_enabled boolean default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_old public.crashlytics_alert_targets;
+  v_new public.crashlytics_alert_targets;
+begin
+  perform public.crashlytics_require_admin();
+  if p_id is not null then
+    select * into v_old from public.crashlytics_alert_targets t where t.id = p_id for update;
+    if not found then
+      raise exception 'crashlytics: no alert target %', p_id using errcode = 'P0002';
+    end if;
+  end if;
+  v_new.name := coalesce(p_name, v_old.name);
+  v_new.kind := coalesce(p_kind, v_old.kind);
+  v_new.url := coalesce(p_url, v_old.url);
+  v_new.headers := coalesce(p_headers, v_old.headers, '{}');
+  v_new.events := coalesce(p_events, v_old.events, '{new,regressed}');
+  v_new.fatal_only := coalesce(p_fatal_only, v_old.fatal_only, false);
+  v_new.enabled := coalesce(p_enabled, v_old.enabled, true);
+
+  if (char_length(v_new.name) between 1 and 100) is not true then
+    raise exception 'crashlytics: a target needs a name of at most 100 characters' using errcode = '22023';
+  elsif (v_new.kind in ('slack', 'discord', 'webhook')) is not true then
+    raise exception 'crashlytics: invalid kind' using errcode = '22023';
+  elsif public.crashlytics_alert_url_ok(v_new.kind, v_new.url) is not true then
+    raise exception 'crashlytics: the URL must start with %', case v_new.kind
+        when 'slack' then 'https://hooks.slack.com/'
+        when 'discord' then 'https://discord.com/api/webhooks/'
+        else 'https:// and a host name, not localhost or an IP address' end
+      using errcode = '22023';
+  elsif jsonb_typeof(v_new.headers) <> 'object'
+        or not public.crashlytics_map_ok(v_new.headers, 20, '^[A-Za-z0-9_-]{1,100}$', '{string}', 4096) then
+    raise exception 'crashlytics: headers must be an object of at most 20 names, each with a text value' using errcode = '22023';
+  elsif (cardinality(v_new.events) > 0 and v_new.events <@ '{new,regressed}') is not true then
+    raise exception 'crashlytics: events must be new, regressed or both' using errcode = '22023';
+  elsif p_headers is null and v_old.headers <> '{}'
+        and substring(v_new.url from '^https://[^/?]+') <> substring(v_old.url from '^https://[^/?]+') then
+    raise exception 'crashlytics: the headers were set for another host, enter them again' using errcode = '22023';
+  end if;
+
+  if p_id is null then
+    insert into public.crashlytics_alert_targets as t (name, kind, url, headers, events, fatal_only, enabled)
+    values (v_new.name, v_new.kind, v_new.url, v_new.headers, v_new.events, v_new.fatal_only, v_new.enabled)
+    returning t.id into v_new.id;
+  else
+    v_new.id := p_id;
+    update public.crashlytics_alert_targets t
+       set name = v_new.name, kind = v_new.kind, url = v_new.url, headers = v_new.headers, events = v_new.events,
+           fatal_only = v_new.fatal_only, enabled = v_new.enabled
+     where t.id = p_id;
+  end if;
+  return jsonb_build_object('id', v_new.id);
+end;
+$$;
+
+-- Deletes an alert target and the alerts logged for it. Returns {"id": 1};
+-- P0002 for one that does not exist.
+create or replace function public.crashlytics_dash_delete_alert_target(p_id bigint)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform public.crashlytics_require_admin();
+  delete from public.crashlytics_alert_targets t where t.id = p_id;
+  if not found then
+    raise exception 'crashlytics: no alert target %', p_id using errcode = 'P0002';
+  end if;
+  return jsonb_build_object('id', p_id);
+end;
+$$;
+
+-- Sends a sample alert, of an issue 0 that does not exist, to a target, also
+-- a disabled one. It is not logged and does not count for
+-- max_alerts_per_hour. Returns {"status": "sent"}, or "no_sender" without
+-- pg_net; P0002 for a target that does not exist.
+create or replace function public.crashlytics_dash_test_alert_target(p_id bigint)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_target public.crashlytics_alert_targets;
+  v_request bigint;
+begin
+  perform public.crashlytics_require_admin();
+  select * into v_target from public.crashlytics_alert_targets t where t.id = p_id;
+  if not found then
+    raise exception 'crashlytics: no alert target %', p_id using errcode = 'P0002';
+  end if;
+  v_request := public.crashlytics_alert_send(v_target, public.crashlytics_alert_body(
+    v_target.kind, 'new',
+    jsonb_populate_record(null::public.crashlytics_issues,
+      '{"id": 0, "title": "Test alert from the dashboard", "subtitle": "Nothing crashed.", "kind": "dart", "fatal": false,
+        "status": "open", "first_version": "1.0.0", "last_version": "1.0.0", "crash_count": 1}'),
+    jsonb_populate_record(null::public.crashlytics_crashes,
+      jsonb_build_object('id', '00000000-0000-0000-0000-000000000000', 'platform', 'android', 'app_version', '1.0.0',
+                         'app_build', '1', 'occurred_at', now())),
+    (select s.dashboard_url from public.crashlytics_settings s)));
+  return jsonb_build_object('status', case when v_request is null then 'no_sender' else 'sent' end);
+end;
+$$;
+
 -- The Analytics page: the events in the range, how many, of how many users,
 -- per day, and per name, the most frequent first. p_key_only lists the key
 -- events alone, also those with no event in the range; the rest still counts
@@ -2027,6 +2464,10 @@ revoke all on function
   public.crashlytics_dash_settings(),
   public.crashlytics_dash_set_settings(jsonb),
   public.crashlytics_dash_set_key_event(text, boolean),
+  public.crashlytics_dash_alert_targets(),
+  public.crashlytics_dash_set_alert_target(bigint, text, text, text, jsonb, text[], boolean, boolean),
+  public.crashlytics_dash_delete_alert_target(bigint),
+  public.crashlytics_dash_test_alert_target(bigint),
   public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer, boolean),
   public.crashlytics_dash_event(text, timestamptz, timestamptz, text, text),
   public.crashlytics_dash_user_properties(timestamptz, timestamptz, text, text),
@@ -2042,6 +2483,10 @@ grant execute on function
   public.crashlytics_dash_settings(),
   public.crashlytics_dash_set_settings(jsonb),
   public.crashlytics_dash_set_key_event(text, boolean),
+  public.crashlytics_dash_alert_targets(),
+  public.crashlytics_dash_set_alert_target(bigint, text, text, text, jsonb, text[], boolean, boolean),
+  public.crashlytics_dash_delete_alert_target(bigint),
+  public.crashlytics_dash_test_alert_target(bigint),
   public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer, boolean),
   public.crashlytics_dash_event(text, timestamptz, timestamptz, text, text),
   public.crashlytics_dash_user_properties(timestamptz, timestamptz, text, text),

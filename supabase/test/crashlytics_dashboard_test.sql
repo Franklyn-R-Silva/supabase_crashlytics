@@ -84,6 +84,11 @@ create function test.as_admin() returns void language sql as $$
   select test.act_as('authenticated', md5('alice')::uuid)
 $$;
 
+-- security definer, as test.issue_id.
+create function test.last_target() returns bigint language sql security definer as $$
+  select max(id) from public.crashlytics_alert_targets
+$$;
+
 -- A call of every dash function, those that take them over [%1$L, %2$L) and
 -- on issue %3$s.
 create function test.dash_calls() returns text[] language sql as $$
@@ -96,6 +101,10 @@ create function test.dash_calls() returns text[] language sql as $$
     'select public.crashlytics_dash_settings()',
     'select public.crashlytics_dash_set_settings(''{}'')',
     'select public.crashlytics_dash_set_key_event(''purchase'', false)',
+    'select public.crashlytics_dash_alert_targets()',
+    'select public.crashlytics_dash_set_alert_target(p_name => ''hook'', p_kind => ''webhook'', p_url => ''https://ci.acme.dev/'')',
+    'select public.crashlytics_dash_test_alert_target(test.last_target())',
+    'select public.crashlytics_dash_delete_alert_target(test.last_target())',
     'select public.crashlytics_dash_events(%1$L, %2$L)',
     'select public.crashlytics_dash_event(''purchase'', %1$L, %2$L)',
     'select public.crashlytics_dash_user_properties(%1$L, %2$L)',
@@ -297,7 +306,7 @@ declare
 begin
   perform test.as_admin();
   foreach v_call in array test.dash_calls() loop
-    continue when v_call like '%dash_set%';
+    continue when v_call ~ 'dash_set|alert_target';
     execute format(v_call, v_from, v_from + interval '400 days', v_issue);
     perform test.expect_error(format(v_call, v_from, v_from + interval '400 days 1 second', v_issue), '22023');
     perform test.expect_error(format(v_call, null, v_from, v_issue), '22023');
@@ -676,6 +685,99 @@ begin
   perform test.act_as('postgres');
   perform test.expect_error('update public.crashlytics_settings set source_url_template = ''http://github.com/''', '23514');
   perform test.expect_error('update public.crashlytics_settings set source_url_template = ''https://{package}/''', '23514');
+end
+$$;
+
+-- =============================================================================
+-- Alerts
+-- =============================================================================
+
+\echo '== alert targets: added, changed without their URL, tested and deleted; the URL and the headers never come back'
+do $$
+declare
+  v_id bigint;
+  v_url text := 'https://ci.acme.dev/hook?key=s3cret-x9Zk';
+  v_set text := 'select public.crashlytics_dash_set_alert_target(%s)';
+  v_args text;
+  v jsonb;
+begin
+  truncate net.calls, net._http_response;
+  perform test.as_admin();
+  v_id := public.crashlytics_dash_set_alert_target(p_name => 'mail', p_kind => 'webhook', p_url => v_url,
+                                                    p_headers => '{"Authorization": "Bearer t0ken"}') ->> 'id';
+  v := public.crashlytics_dash_alert_targets();
+  perform test.expect(v, jsonb_build_object(
+    'pg_net', true, 'dashboard_url', null, 'max_alerts_per_hour', 30, 'capped', 0, 'alerts', '[]'::jsonb,
+    'targets', jsonb_build_array(jsonb_build_object(
+      'id', v_id, 'name', 'mail', 'kind', 'webhook', 'url', 'https://ci.acme.dev/…x9Zk', 'has_headers', true,
+      'events', '["new", "regressed"]'::jsonb, 'fatal_only', false, 'enabled', true))), 'the new target');
+
+  perform public.crashlytics_dash_set_alert_target(v_id, p_name => 'e-mail', p_events => '{new}', p_fatal_only => true,
+                                                   p_enabled => false);
+  perform test.expect(public.crashlytics_dash_alert_targets() #> '{targets,0}',
+                      (v #> '{targets,0}') || '{"name": "e-mail", "events": ["new"], "fatal_only": true, "enabled": false}',
+                      'changed');
+  perform test.act_as('postgres');
+  perform test.expect((select row(url, headers)::text from public.crashlytics_alert_targets),
+                      row(v_url, '{"Authorization": "Bearer t0ken"}'::jsonb)::text, 'the URL and the headers, kept');
+  perform test.as_admin();
+
+  foreach v_args in array array[
+    'p_name => ''x''', 'p_name => ''x'', p_kind => ''webhook''', 'p_kind => ''webhook'', p_url => ''https://acme.dev/''',
+    'p_name => ''x'', p_kind => ''email'', p_url => ''https://acme.dev/''',
+    'p_name => ''x'', p_kind => ''webhook'', p_url => ''https://localhost/''',
+    'p_name => '''', p_kind => ''webhook'', p_url => ''https://acme.dev/''',
+    format('%s, p_name => %L', v_id, repeat('x', 101)), format('%s, p_kind => ''slack''', v_id),
+    format('%s, p_events => ''{}''', v_id), format('%s, p_events => ''{new,velocity}''', v_id),
+    format('%s, p_events => ''{null}''', v_id),
+    format('%s, p_headers => ''[]''', v_id), format('%s, p_headers => ''null''', v_id),
+    format('%s, p_headers => ''{"a": 1}''', v_id), format('%s, p_headers => ''{"a b": "1"}''', v_id),
+    -- The headers would go to a host they were not set for.
+    format('%s, p_url => ''https://evil.dev/''', v_id)] loop
+    perform test.expect_error(format(v_set, v_args), '22023');
+  end loop;
+  perform test.expect_error(format(v_set, '-1, p_name => ''x'''), 'P0002');
+  perform test.expect_error('select public.crashlytics_dash_test_alert_target(-1)', 'P0002');
+  perform test.expect_error('select public.crashlytics_dash_delete_alert_target(-1)', 'P0002');
+  perform public.crashlytics_dash_set_alert_target(v_id, p_url => 'https://ci.acme.dev/other');
+  perform public.crashlytics_dash_set_alert_target(v_id, p_url => 'https://hooks.slack.com/services/T0/B0/abcd',
+                                                   p_kind => 'slack', p_headers => '{}', p_enabled => true);
+
+  perform test.expect(public.crashlytics_dash_test_alert_target(v_id), '{"status": "sent"}'::jsonb, 'the test');
+  perform test.act_as('postgres');
+  perform test.expect((select row(url, headers, split_part(body ->> 'text', E'\n', 2))::text from net.calls),
+                      row('https://hooks.slack.com/services/T0/B0/abcd', '{}'::jsonb, 'Test alert from the dashboard')::text,
+                      'what it sent');
+  perform test.expect((select count(*) from public.crashlytics_alerts), 0::bigint, 'it is not logged');
+
+  -- A real one, answered by Slack, and one over the cap.
+  update public.crashlytics_settings set max_alerts_per_hour = 1;
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('fingerprint', repeat('8', 64), 'fatal', true)),
+                                        test.item('crash', jsonb_build_object('fingerprint', repeat('9', 64), 'fatal', true))),
+                      md5('alerts')::uuid);
+  insert into net._http_response (id, status_code, created)
+  select request_id, s, c from public.crashlytics_alerts,
+         -- The second is from before pg_net's ids started over.
+         (values (404, now()), (200, now() - interval '1 hour')) r(s, c) where status = 'sent';
+  perform test.as_admin();
+  v := public.crashlytics_dash_alert_targets();
+  perform test.expect((select string_agg(concat_ws(' ', a ->> 'title', a ->> 'target', a ->> 'event', a ->> 'status',
+                                                   a ->> 'status_code'), ', ' order by n)
+                         from jsonb_array_elements(v -> 'alerts') with ordinality x(a, n)),
+                      'cart.dart - CartPage.build e-mail new capped, cart.dart - CartPage.build e-mail new sent 404', 'the alerts');
+  perform test.expect(v ->> 'capped', '1', 'how many were over the cap');
+  perform test.expect(v::text !~ 'T0/B0|s3cret|t0ken', true, 'no secret in the answer');
+
+  perform public.crashlytics_dash_delete_alert_target(v_id);
+  v := public.crashlytics_dash_alert_targets();
+  perform test.expect(row(v -> 'targets', v -> 'alerts')::text, row('[]'::jsonb, '[]'::jsonb)::text, 'deleted, with its alerts');
+
+  -- The rest of this file counts only the fixture.
+  perform test.act_as('postgres');
+  delete from public.crashlytics_crashes where install_id = md5('alerts')::uuid;
+  delete from public.crashlytics_issues where fingerprint in (repeat('8', 64), repeat('9', 64));
+  delete from public.crashlytics_installs where install_id = md5('alerts')::uuid;
+  update public.crashlytics_settings set max_alerts_per_hour = 30;
 end
 $$;
 

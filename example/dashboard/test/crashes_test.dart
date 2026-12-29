@@ -407,6 +407,19 @@ void main() {
       expect(find.text('None.'), findsOneWidget);
     });
 
+    testWidgets('one that is gone says so, with nothing to retry', (
+      tester,
+    ) async {
+      backend.answers['issue'] = backend.answers['issue_crashes'] =
+          const PostgrestException(
+            message: 'crashlytics: no issue 1',
+            code: 'P0002',
+          );
+      await open(tester);
+      expect(find.textContaining('This issue no longer exists'), findsWidgets);
+      expect(find.text('Retry'), findsNothing);
+    });
+
     testWidgets('sets its status and notes, then reads it again', (
       tester,
     ) async {

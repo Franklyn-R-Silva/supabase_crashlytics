@@ -43,24 +43,25 @@ select public.crashlytics_is_admin();
 
 | Object | What it is |
 |---|---|
-| 9 tables | The data, the settings, the admins and the IP ranges of countries: [Tables](#tables). Row level security on, no policies. |
+| 11 tables | The data, the settings, the admins, the IP ranges of countries, and the alert targets and their log: [Tables](#tables). Row level security on, no policies. |
 | `crashlytics_ingest(p_batch jsonb)` | The only function an app calls: validates a batch, stores what is valid, groups crashes into issues. [Security](security.md), [Limits](limits.md). |
 | `crashlytics_is_admin()` | True when the signed-in user is in `crashlytics_admins`. |
 | `crashlytics_unsymbolicated(p_build_id text default null, p_limit integer default 100, p_after_occurred_at timestamptz default null, p_after_id uuid default null)` | The obfuscated crashes with no readable trace yet, of one build or all, by `(occurred_at, id)`, a page at a time, for the symbolize command ([Symbolication](symbolication.md)). |
 | `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text, p_exception_type text default null)` | Stores a readable trace and moves the crash to the issue of its new fingerprint. |
 | `crashlytics_prune()` | Deletes what is older than `retention_days`: [Retention](#retention). |
-| 13 `crashlytics_dash_*` functions | What the dashboard reads and changes, for admins only: [Dashboard SQL](dashboard-sql.md). |
+| `crashlytics_issue_alert()` | The trigger on `crashlytics_issues` that sends the [alerts](dashboard.md#alerts). |
+| 17 `crashlytics_dash_*` functions | What the dashboard reads and changes, for admins only: [Dashboard SQL](dashboard-sql.md). |
 | 5 views | `crashlytics_crash_free_daily`, `crashlytics_top_issues`, `crashlytics_dau`, `crashlytics_event_counts_daily`, `crashlytics_trace_percentiles_daily`, for Studio: [Dashboard SQL](dashboard-sql.md#views). |
-| Helpers | `crashlytics_is_uuid`, `crashlytics_str_ok`, `crashlytics_number_ok`, `crashlytics_at`, `crashlytics_map_ok`, `crashlytics_frames_ok`, `crashlytics_app_ok`, `crashlytics_device_ok`, `crashlytics_item_error`, `crashlytics_auth_uid`, `crashlytics_country`, `crashlytics_require_admin`, `crashlytics_check_range`, `crashlytics_page_limit`, `crashlytics_days`, `crashlytics_percentiles`. They run inside the functions above; nobody may call them. |
+| Helpers | `crashlytics_is_uuid`, `crashlytics_str_ok`, `crashlytics_number_ok`, `crashlytics_at`, `crashlytics_map_ok`, `crashlytics_frames_ok`, `crashlytics_app_ok`, `crashlytics_device_ok`, `crashlytics_item_error`, `crashlytics_auth_uid`, `crashlytics_country`, `crashlytics_alert_url_ok`, `crashlytics_alert_body`, `crashlytics_alert_send`, `crashlytics_require_admin`, `crashlytics_check_range`, `crashlytics_page_limit`, `crashlytics_days`, `crashlytics_percentiles`. They run inside the functions above; nobody may call them. |
 | The pg_cron job `crashlytics_prune` | Only where pg_cron is enabled: [Retention](#retention). |
 
-Thirty-four functions in all, each with `set search_path = ''`.
+Forty-two functions in all, each with `set search_path = ''`.
 
 ## Tables
 
 | Table | Key | Holds |
 |---|---|---|
-| `crashlytics_settings` | `id boolean` (one row, always `true`) | `retention_days` (default 90), `max_calls_per_minute` (default 60), `github_repo` (default `null`), `source_url_template` (default `null`), `key_events` (`text[]`, default empty). |
+| `crashlytics_settings` | `id boolean` (one row, always `true`) | `retention_days` (default 90), `max_calls_per_minute` (default 60), `github_repo` (default `null`), `source_url_template` (default `null`), `key_events` (`text[]`, default empty), `dashboard_url` (default `null`), `max_alerts_per_hour` (default 30). |
 | `crashlytics_installs` | `install_id uuid` | One row per app install seen in the last `retention_days`: `first_seen_at`, `last_seen_at` (the server's time of its latest call), the `user_id` of its latest valid item, `auth_user_id` (the Supabase user of its latest signed-in call), `platform`, `os_version`, `model`, `manufacturer`, `locale`, `app_version`, `app_build` of its latest batch, `country` ([Countries](#countries)), `properties` (its user properties, at most 25), and the rate-limit counters `rate_window_started_at` and `rate_window_calls`. |
 | `crashlytics_sessions` | `id uuid` | `install_id`, `started_at`, `last_seen_at` (only moves forward), `app_version`, `app_build`, `platform`, `user_id`, `crashed` (a fatal crash of the session arrived, before or after the session row), `received_at`. |
 | `crashlytics_events` | `id uuid` | `install_id`, `session_id`, `name`, `params`, `user_id`, `app_version`, `platform`, `occurred_at`, `received_at`. |
@@ -69,6 +70,8 @@ Thirty-four functions in all, each with `set search_path = ''`.
 | `crashlytics_traces` | `id uuid` | `install_id`, `session_id`, `kind`, `name`, `duration_ms`, `attributes`, `metrics`, `app_version`, `platform`, `occurred_at`, `received_at`. |
 | `crashlytics_admins` | `user_id uuid`, references `auth.users` `on delete cascade` | Who may use the dashboard. |
 | `crashlytics_geoip` | `ip_from inet` | `ip_to`, `country`: which country a range of IP addresses is in. Empty until you load one: [Countries](#countries). |
+| `crashlytics_alert_targets` | `id bigint` (identity) | Where [alerts](dashboard.md#alerts) go: `name`, `kind` (`slack`, `discord`, `webhook`), `url`, `headers`, `events` (`new`, `regressed`), `fatal_only`, `enabled`, `created_at`. |
+| `crashlytics_alerts` | `id bigint` (identity) | One row per alert and target: `issue_id`, `target_id`, `event`, `status` (`sent`, `throttled`, `capped`, `no_sender`, `error`), `request_id` (its id in pg_net), `created_at`. Deleted with its issue or target. |
 
 A few rules hold across them:
 
@@ -100,7 +103,8 @@ Indexes: `crashlytics_installs (last_seen_at)`, `crashlytics_sessions
 `crashlytics_crashes (issue_id, occurred_at)`, `(occurred_at)`, a partial
 index on `(session_id) where fatal` and one on `(occurred_at, id)` for the
 unsymbolicated crashes (`crashlytics_crashes_unsymbolicated_page_idx`), `crashlytics_traces (kind, name, occurred_at)` and
-`(occurred_at)`.
+`(occurred_at)`, `crashlytics_alerts (issue_id, target_id, created_at)`,
+`(created_at)` and `(created_at) where status = 'sent'`.
 
 ## Settings
 
@@ -117,13 +121,16 @@ update public.crashlytics_settings set retention_days = 30, max_calls_per_minute
 | `github_repo` | `null` | `owner/name` of the repository where an issue's page opens a prefilled GitHub issue: [Dashboard](dashboard.md#github-issues). |
 | `source_url_template` | `null` | Where the dashboard links the frames of a crash to: [Source links](dashboard.md#source-links). |
 | `key_events` | `{}` | The events that count as a conversion: [Key events](dashboard.md#key-events). |
+| `dashboard_url` | `null` | The address of your dashboard, for the link of an [alert](dashboard.md#alerts). |
+| `max_alerts_per_hour` | 30 | Alerts sent per hour, to all targets together. 0 sends none. |
 
 A change applies to the next call: no restart, no reload. Running the file
 again keeps your values.
 
 Only `postgres` (the SQL editor, a migration) can change them, and admins
 `source_url_template`, on the dashboard's Settings page, and `key_events`, on
-its Analytics page: `service_role` may only read the tables.
+its Analytics page: `service_role` may only read the tables, and not
+`crashlytics_alert_targets`.
 
 ## Retention
 
@@ -135,9 +142,11 @@ its Analytics page: `service_role` may only read the tables.
 2. the sessions whose `started_at` is older, even if they were seen since,
 3. the events, traces and crashes whose `occurred_at` is older,
 4. then the issues left with no crash. An issue that keeps crashes keeps its
-   `first_seen_at` and `last_seen_at`: they say when, not how many.
+   `first_seen_at` and `last_seen_at`: they say when, not how many,
+5. and the alerts whose `created_at` is older.
 
-It does not delete admins, settings or the ranges of `crashlytics_geoip`.
+It does not delete admins, settings, alert targets or the ranges of
+`crashlytics_geoip`.
 
 **With pg_cron.** Where pg_cron is enabled when the file runs, it schedules
 the job `crashlytics_prune` at `17 3 * * *` (03:17 every day) with the command
@@ -266,8 +275,8 @@ second run changes nothing.
 
 ## Uninstall
 
-This deletes every crash, event, trace, session, setting and admin. There is
-no undo.
+This deletes every crash, event, trace, session, setting, admin and alert
+target. There is no undo.
 
 If pg_cron is enabled, remove the job first:
 
@@ -275,12 +284,14 @@ If pg_cron is enabled, remove the job first:
 select cron.unschedule(jobid) from cron.job where jobname = 'crashlytics_prune';
 ```
 
-Then drop the views, which read the tables; the functions, one of which
-returns rows of `crashlytics_crashes`; and the tables, `crashlytics_crashes`
-before the `crashlytics_issues` it references:
+Then drop the trigger; the views, which read the tables; the functions, some
+of which take or return rows of the tables; the tables, those that reference
+others first; and the two functions that a table checks its rows with:
 
 ```sql
 begin;
+
+drop trigger if exists crashlytics_issue_alert on public.crashlytics_issues;
 
 drop view if exists
   public.crashlytics_crash_free_daily,
@@ -298,6 +309,10 @@ drop function if exists
   public.crashlytics_dash_settings(),
   public.crashlytics_dash_set_settings(jsonb),
   public.crashlytics_dash_set_key_event(text, boolean),
+  public.crashlytics_dash_alert_targets(),
+  public.crashlytics_dash_set_alert_target(bigint, text, text, text, jsonb, text[], boolean, boolean),
+  public.crashlytics_dash_delete_alert_target(bigint),
+  public.crashlytics_dash_test_alert_target(bigint),
   public.crashlytics_dash_events(timestamptz, timestamptz, text, text, integer, integer, boolean),
   public.crashlytics_dash_event(text, timestamptz, timestamptz, text, text),
   public.crashlytics_dash_user_properties(timestamptz, timestamptz, text, text),
@@ -313,19 +328,23 @@ drop function if exists
   public.crashlytics_unsymbolicated(text, integer, timestamptz, uuid),
   public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text, text),
   public.crashlytics_prune(),
+  public.crashlytics_issue_alert(),
+  public.crashlytics_alert_send(public.crashlytics_alert_targets, jsonb),
+  public.crashlytics_alert_body(text, text, public.crashlytics_issues, public.crashlytics_crashes, text),
   public.crashlytics_item_error(jsonb),
   public.crashlytics_auth_uid(),
   public.crashlytics_country(text),
   public.crashlytics_device_ok(jsonb),
   public.crashlytics_app_ok(jsonb),
   public.crashlytics_frames_ok(jsonb),
-  public.crashlytics_map_ok(jsonb, integer, text, text[], integer),
   public.crashlytics_at(jsonb),
   public.crashlytics_number_ok(jsonb),
   public.crashlytics_str_ok(jsonb, integer),
   public.crashlytics_is_uuid(jsonb);
 
 drop table if exists
+  public.crashlytics_alerts,
+  public.crashlytics_alert_targets,
   public.crashlytics_crashes,
   public.crashlytics_issues,
   public.crashlytics_traces,
@@ -335,6 +354,10 @@ drop table if exists
   public.crashlytics_admins,
   public.crashlytics_geoip,
   public.crashlytics_settings;
+
+drop function if exists
+  public.crashlytics_alert_url_ok(text, text),
+  public.crashlytics_map_ok(jsonb, integer, text, text[], integer);
 
 commit;
 ```
