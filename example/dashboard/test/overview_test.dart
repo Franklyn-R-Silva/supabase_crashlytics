@@ -43,6 +43,64 @@ void main() {
     expect(find.textContaining('Nothing was recorded'), findsNothing);
   });
 
+  testWidgets('users, sessions and crash-free users per country', (
+    tester,
+  ) async {
+    final overview = backend.answers['overview']! as Map<String, dynamic>;
+    (overview['countries'] as List<dynamic>).add({
+      'country': null,
+      'users': 3,
+      'crash_free_users': 2,
+      'sessions': 7,
+    });
+    await pumpPage(tester, OverviewPage(backend: backend, filter: march));
+
+    expect(
+      [
+        for (final row in tester.widget<Table>(find.byType(Table)).children)
+          [
+            for (final cell in row.children)
+              ((cell as Padding).child! as Text).data,
+          ],
+      ],
+      [
+        ['Country', 'Users', 'Sessions', 'Crash-free users'],
+        ['US', '2', '5', '0.00%'],
+        ['BR', '1', '1', '100.00%'],
+        ['(none)', '3', '7', '66.67%'],
+      ],
+    );
+  });
+
+  testWidgets('no number of Countries breaks on a phone with large text', (
+    tester,
+  ) async {
+    await pumpPage(tester, OverviewPage(backend: backend, filter: march));
+    tester.view.physicalSize = const Size(390, 4000);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    final table = find.byType(Table);
+    await tester.scrollUntilVisible(
+      table,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    double height(String text) => tester
+        .getSize(find.descendant(of: table, matching: find.text(text)))
+        .height;
+    expect(height('100.00%'), height('BR'));
+  });
+
+  testWidgets('no Countries where the project has an older script', (
+    tester,
+  ) async {
+    (backend.answers['overview']! as Map<String, dynamic>).remove('countries');
+    await pumpPage(tester, OverviewPage(backend: backend, filter: march));
+    expect(find.text('Crashes per day'), findsOneWidget);
+    expect(find.text('Countries'), findsNothing);
+  });
+
   testWidgets('a spinner while it loads', (tester) async {
     final answer = Completer<Map<String, dynamic>>();
     backend.answers['overview'] = answer.future;

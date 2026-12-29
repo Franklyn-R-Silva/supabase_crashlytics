@@ -71,7 +71,8 @@ The Overview page.
  "dau": 2, "wau": 3, "mau": 4, "crashes": 8, "fatal_crashes": 2,
  "new_issues": 2, "regressed_issues": 1,
  "daily": [{"day": "2026-03-01", "active_users": 2, "users": 2, "crash_free_users": 1,
-            "sessions": 2, "crash_free_sessions": 1, "crashes": 2}]}
+            "sessions": 2, "crash_free_sessions": 1, "crashes": 2}],
+ "countries": [{"country": "US", "users": 2, "crash_free_users": 0, "sessions": 5}]}
 ```
 
 | Key | What it counts |
@@ -89,6 +90,8 @@ The Overview page.
 | `daily[].users`, `crash_free_users` | Installs with a session that started that day, and of those, the ones with no fatal crash that day. |
 | `daily[].sessions`, `crash_free_sessions` | Sessions that started that day, and of those, the ones not crashed. |
 | `daily[].crashes` | Crashes that day. |
+| `countries[].country` | The [country](database.md#countries) of the install as of its latest call, `null` when unknown. Every country, most users first. |
+| `countries[].users`, `crash_free_users`, `sessions` | `crash_free_users.total`, `crash_free_users.crash_free` and `crash_free_sessions.total`, of that country's installs. |
 
 An install whose only activity in the range was a crash, with no session, is
 not among the users. Sessions follow analytics consent, so an install with

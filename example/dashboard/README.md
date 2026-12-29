@@ -6,7 +6,8 @@ A Flutter web app that shows what supabase_crashlytics collected, through the
 Pages from `main`: https://franklyn-r-silva.github.io/supabase_crashlytics/.
 
 - **Overview**: crash-free users and sessions, active users (1, 7 and 30 days),
-  crashes, new and regressed issues, and charts per day.
+  crashes, new and regressed issues, charts per day, and users, sessions and
+  crash-free users per country.
 - **Crashes**: issues by crashes or users, by status, searched by title,
   exception type or file; an issue's versions, devices and OS versions, its
   crashes with the symbolicated trace when there is one, its frames linked to

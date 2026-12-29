@@ -18,7 +18,7 @@ With the anon key, signed in or not:
   they themselves are in `crashlytics_admins`, and the `crashlytics_dash_*`
   functions, which answer `42501` before reading anything unless they are.
 - **They cannot read or write any table.** Row level security is on with no
-  policies on all eight tables, and `anon` and `authenticated` have no
+  policies on all nine tables, and `anon` and `authenticated` have no
   privilege on them. Nobody can list crashes, events, installs or admins from
   an app.
 - **They cannot read the views.** The five Studio views are

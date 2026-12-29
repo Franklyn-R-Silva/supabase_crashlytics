@@ -103,6 +103,10 @@ Map<String, Object> fixtures() => {
       {"day": "2026-03-01", "active_users": 2, "users": 2, "crash_free_users": 1, "sessions": 2, "crash_free_sessions": 1, "crashes": 2},
       {"day": "2026-03-02", "active_users": 2, "users": 2, "crash_free_users": 2, "sessions": 2, "crash_free_sessions": 2, "crashes": 5},
       {"day": "2026-03-03", "active_users": 2, "users": 2, "crash_free_users": 1, "sessions": 2, "crash_free_sessions": 1, "crashes": 1}
+    ],
+    "countries": [
+      {"country": "US", "users": 2, "crash_free_users": 0, "sessions": 5},
+      {"country": "BR", "users": 1, "crash_free_users": 1, "sessions": 1}
     ]}'''),
   'issues': _json(
     '''{"total": 3, "issues": [

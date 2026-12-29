@@ -25,6 +25,10 @@
 --   - Nobody else: anon and authenticated have no privilege on any table, and
 --     the user_id an app sets is never trusted for anything.
 --
+-- Countries: each install has the country of its latest call, from
+-- crashlytics_geoip if you load a country database into it (docs/database.md
+-- has a recipe), else from its locale. The IP is never stored.
+--
 -- Settings, one row:
 --   update crashlytics_settings set retention_days = 30, max_calls_per_minute = 120;
 -- With github_repo ('owner/name'), an issue's page opens a GitHub issue
@@ -81,6 +85,9 @@ create table if not exists public.crashlytics_installs (
   rate_window_started_at timestamptz,
   rate_window_calls      integer not null default 0
 );
+-- As crashlytics_country found it for the latest call; null when unknown. No
+-- check: a value it refused would lose the batch.
+alter table public.crashlytics_installs add column if not exists country text;
 create index if not exists crashlytics_installs_last_seen_at_idx on public.crashlytics_installs (last_seen_at);
 
 -- No foreign key to sessions on the tables below: a session can arrive after
@@ -230,6 +237,15 @@ create table if not exists public.crashlytics_admins (
   user_id uuid primary key references auth.users (id) on delete cascade
 );
 
+-- The country of each range of IP addresses, both ends included. Empty until
+-- you load a country database; the ranges must not overlap.
+create table if not exists public.crashlytics_geoip (
+  ip_from inet primary key,
+  ip_to   inet not null,
+  -- ISO 3166-1 alpha-2; ZZ is a range of no country.
+  country text not null check (country ~ '^[A-Z]{2}$')
+);
+
 -- No policies on purpose: apps reach the data only through the functions
 -- below. service_role too, then only what it needs: it reads, and changes
 -- nothing by hand, so crash_count stays true.
@@ -241,14 +257,17 @@ alter table public.crashlytics_issues enable row level security;
 alter table public.crashlytics_crashes enable row level security;
 alter table public.crashlytics_traces enable row level security;
 alter table public.crashlytics_admins enable row level security;
+alter table public.crashlytics_geoip enable row level security;
 revoke all on table
   public.crashlytics_settings, public.crashlytics_installs, public.crashlytics_sessions, public.crashlytics_events,
-  public.crashlytics_issues, public.crashlytics_crashes, public.crashlytics_traces, public.crashlytics_admins
+  public.crashlytics_issues, public.crashlytics_crashes, public.crashlytics_traces, public.crashlytics_admins,
+  public.crashlytics_geoip
   from public, anon, authenticated, service_role;
 revoke all on sequence public.crashlytics_issues_id_seq from public, anon, authenticated, service_role;
 grant select on table
   public.crashlytics_settings, public.crashlytics_installs, public.crashlytics_sessions, public.crashlytics_events,
-  public.crashlytics_issues, public.crashlytics_crashes, public.crashlytics_traces, public.crashlytics_admins
+  public.crashlytics_issues, public.crashlytics_crashes, public.crashlytics_traces, public.crashlytics_admins,
+  public.crashlytics_geoip
   to service_role;
 
 -- =============================================================================
@@ -526,6 +545,36 @@ exception when others then
 end;
 $$;
 
+-- The country of the request's IP in crashlytics_geoip, or else the region of
+-- p_locale ('pt_BR' is BR), or null. The Supabase Platform sets
+-- cf-connecting-ip on every request; without it, or with one that is not an
+-- IP, the locale decides. The IP is read here and stored nowhere.
+create or replace function public.crashlytics_country(p_locale text)
+returns text
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v_ip inet;
+  v_country text;
+begin
+  begin
+    v_ip := (nullif(current_setting('request.headers', true), '')::jsonb ->> 'cf-connecting-ip')::inet;
+  exception when others then
+    null;
+  end;
+  -- Ranges do not overlap: only the last to start by the IP can hold it. By
+  -- the primary key.
+  select case when g.ip_to >= v_ip then nullif(g.country, 'ZZ') end into v_country
+    from public.crashlytics_geoip g
+   where g.ip_from <= v_ip
+   order by g.ip_from desc
+   limit 1;
+  return coalesce(v_country, substring(p_locale from '^[a-z]{2,3}(?:[_-][A-Z][a-z]{3})?[_-]([A-Z]{2})$'));
+end;
+$$;
+
 -- =============================================================================
 -- Ingest
 -- =============================================================================
@@ -780,6 +829,7 @@ begin
          model = v_device ->> 'model',
          manufacturer = v_device ->> 'manufacturer',
          locale = v_device ->> 'locale',
+         country = public.crashlytics_country(v_device ->> 'locale'),
          app_version = v_app ->> 'version',
          app_build = v_app ->> 'build',
          properties = v_props
@@ -1010,6 +1060,7 @@ revoke all on function
   public.crashlytics_device_ok(jsonb),
   public.crashlytics_item_error(jsonb),
   public.crashlytics_auth_uid(),
+  public.crashlytics_country(text),
   public.crashlytics_ingest(jsonb),
   public.crashlytics_is_admin(),
   public.crashlytics_unsymbolicated(text, integer, timestamptz, uuid),
@@ -1147,11 +1198,14 @@ $$;
 --     regressed now. Both count only issues with a crash in the range.
 --   daily: per day, active_users (as dau), users and crash_free_users,
 --     sessions and crash_free_sessions, crashes, counted within the day.
+--   countries: per country of the install as it is now (null when unknown),
+--     users, crash_free_users and sessions in the range, most users first.
 -- {"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
 --  "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
 --  "dau": 2, "wau": 3, "mau": 5, "crashes": 8, "fatal_crashes": 2, "new_issues": 2, "regressed_issues": 1,
 --  "daily": [{"day": "2026-03-01", "active_users": 2, "users": 2, "crash_free_users": 1,
---             "sessions": 2, "crash_free_sessions": 1, "crashes": 2}, ...]}
+--             "sessions": 2, "crash_free_sessions": 1, "crashes": 2}, ...],
+--  "countries": [{"country": "US", "users": 2, "crash_free_users": 0, "sessions": 5}, ...]}
 create or replace function public.crashlytics_dash_overview(p_from timestamptz, p_to timestamptz,
                                                             p_platform text default null, p_app_version text default null)
 returns jsonb
@@ -1227,7 +1281,16 @@ begin
                          left join daily_users du using (day)
                          left join (select s.day, count(*) as sessions, count(*) filter (where not s.crashed) as crash_free
                                       from sessions s group by s.day) ds using (day)
-                         left join (select c.day, count(*) as crashes from crashes c group by c.day) dc using (day)))
+                         left join (select c.day, count(*) as crashes from crashes c group by c.day) dc using (day)),
+             -- The installs by their key.
+             'countries', (select coalesce(jsonb_agg(to_jsonb(n) order by n.users desc, n.sessions desc, n.country), '[]')
+                             from (select i.country, count(*) as users,
+                                          count(*) filter (where f.install_id is null) as crash_free_users,
+                                          sum(u.sessions) as sessions
+                                     from (select s.install_id, count(*) as sessions from sessions s group by s.install_id) u
+                                     left join public.crashlytics_installs i using (install_id)
+                                     left join (select distinct c.install_id from crashes c where c.fatal) f using (install_id)
+                                    group by i.country) n))
       from (select count(distinct x.install_id) filter (where x.at >= p_to - interval '24 hours') as dau,
                    count(distinct x.install_id) filter (where x.at >= p_to - interval '7 days') as wau,
                    count(distinct x.install_id) filter (where x.at >= p_to - interval '30 days') as mau

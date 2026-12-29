@@ -89,8 +89,60 @@ class OverviewPage extends StatelessWidget {
               bars: true,
             ),
           ),
+          // Missing on a project that has not run the script again.
+          if (d['countries'] case final List<dynamic> countries)
+            Section(
+              title: 'Countries',
+              child: _Countries(countries.cast<Map<String, dynamic>>()),
+            ),
         ],
       );
     },
   );
+}
+
+class _Countries extends StatelessWidget {
+  const _Countries(this.rows);
+
+  final List<Map<String, dynamic>> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    if (rows.isEmpty) return const Text('—');
+    TableRow row(List<String> cells, [TextStyle? style]) => TableRow(
+      children: [
+        for (final (i, cell) in cells.indexed)
+          Padding(
+            padding: EdgeInsets.fromLTRB(i == 0 ? 0 : 24, 2, 0, 2),
+            child: Text(
+              cell,
+              style: style,
+              textAlign: i == 0 ? null : TextAlign.end,
+            ),
+          ),
+      ],
+    );
+    // Scrolls where large text does not fit, so no number breaks in two.
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Table(
+        defaultColumnWidth: const IntrinsicColumnWidth(),
+        children: [
+          row([
+            'Country',
+            'Users',
+            'Sessions',
+            'Crash-free users',
+          ], Theme.of(context).textTheme.labelMedium),
+          for (final r in rows)
+            row([
+              '${r['country'] ?? '(none)'}',
+              '${r['users']}',
+              '${r['sessions']}',
+              percent((r['crash_free_users'] as num) / (r['users'] as num)),
+            ]),
+        ],
+      ),
+    );
+  }
 }
