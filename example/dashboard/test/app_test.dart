@@ -8,7 +8,11 @@ import 'package:supabase_crashlytics_dashboard/main.dart';
 import 'package:supabase_crashlytics_dashboard/src/backend.dart';
 import 'package:supabase_crashlytics_dashboard/src/filter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
-    show AuthException, OAuthProvider, PostgrestException;
+    show
+        AuthException,
+        AuthRetryableFetchException,
+        OAuthProvider,
+        PostgrestException;
 
 import 'fake_backend.dart';
 import 'support.dart';
@@ -230,15 +234,31 @@ void main() {
       expect(backend.oauthSignIns, [OAuthProvider.github]);
     });
 
-    testWidgets('a link that failed says why', (tester) async {
+    testWidgets('a link that failed says why, once: a reload does not repeat '
+        'it', (tester) async {
       await start(tester);
+      expect(backend.returnUrlCleared, isFalse);
       backend.failAuth(Exception('Email link is invalid or has expired'));
       await tester.pumpAndSettle();
       expect(
         find.text('Exception: Email link is invalid or has expired'),
         findsOneWidget,
       );
+      expect(backend.returnUrlCleared, isTrue);
     });
+
+    testWidgets(
+      'a link the network failed is kept, for a reload to try again',
+      (tester) async {
+        await start(tester);
+        backend.failAuth(
+          AuthRetryableFetchException(message: 'Failed to fetch'),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Failed to fetch'), findsOneWidget);
+        expect(backend.returnUrlCleared, isFalse);
+      },
+    );
 
     testWidgets('signing out goes back to signing in', (tester) async {
       backend.userId = 'u-1';
@@ -423,6 +443,19 @@ void main() {
         );
       },
     );
+  });
+
+  test('a sign-in comes back to the same address however the page was '
+      'opened', () {
+    const url = 'https://example.com/supabase_crashlytics/';
+    for (final page in [
+      url,
+      '${url}index.html',
+      '$url?code=x',
+      '${url}index.html?error=access_denied#error=access_denied',
+    ]) {
+      expect('${dashboardUrl(Uri.parse(page))}', url, reason: page);
+    }
   });
 
   test('database and auth errors show their message', () {
