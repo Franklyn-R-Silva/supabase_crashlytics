@@ -34,14 +34,19 @@ class _ShellState extends State<Shell> {
   @override
   void initState() {
     super.initState();
-    unawaited(_openLinkedIssue());
+    unawaited(_openAlertLink());
   }
 
-  Future<void> _openLinkedIssue() async {
-    final id = await LinkedIssue.take();
-    if (id == null || !mounted) return;
+  Future<void> _openAlertLink() async {
+    final link = await AlertLink.take();
+    if (link == null || !mounted) return;
     // Or a reload would open it again, maybe in another project.
     widget.backend.clearReturnUrl();
+    final id = int.tryParse(link);
+    if (id == null) {
+      setState(() => _page = 3);
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => IssuePage(

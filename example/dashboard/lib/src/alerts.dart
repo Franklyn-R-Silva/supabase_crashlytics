@@ -7,7 +7,7 @@ import 'backend.dart';
 import 'brand.dart';
 import 'widgets.dart';
 
-/// Where new and regressed issues are sent, and the latest alerts
+/// Where alerts are sent, and the latest ones
 /// (`crashlytics_dash_alert_targets`).
 class AlertsSection extends StatefulWidget {
   /// The alert targets of [backend].
@@ -109,14 +109,28 @@ class _AlertsSectionState extends State<AlertsSection> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'A new issue, and a closed one that comes back, are sent to '
-              'these. The message carries the title and the exception message '
-              'of the issue, which everyone in the channel can read.',
+              'A new issue, a closed one that comes back, one that crashes '
+              'many sessions and a trace that gets slow are sent to these. '
+              'The message carries the title and the exception message of the '
+              'issue, which everyone in the channel can read.',
             ),
             if (d['pg_net'] != true)
               const _Note(
                 'No alert can be sent: enable pg_net under Database › '
                 'Extensions in Supabase.',
+              ),
+            // Null from a project whose SQL is older.
+            if (d['threshold_job'] == false &&
+                targets.any(
+                  (t) => (t['events'] as List<dynamic>).any(
+                    const {'velocity', 'trace'}.contains,
+                  ),
+                ))
+              const _Note(
+                'Nothing checks for issues that crash many sessions, nor for '
+                'slow traces: enable pg_cron under Database › Extensions in '
+                'Supabase and run supabase/crashlytics.sql again, or call '
+                'crashlytics_threshold_alerts() from a job of your own.',
               ),
             if (d['dashboard_url'] == null) ...[
               const _Note(
@@ -264,7 +278,8 @@ class _AlertTargetDialogState extends State<AlertTargetDialog> {
   final _headers = TextEditingController();
   late var _kind = widget.target?['kind'] as String? ?? 'slack';
   late final _events = {
-    ...(widget.target?['events'] as List<dynamic>? ?? ['new', 'regressed'])
+    ...(widget.target?['events'] as List<dynamic>? ??
+            ['new', 'regressed', 'velocity', 'trace'])
         .cast<String>(),
   };
   late var _fatalOnly = widget.target?['fatal_only'] == true;
@@ -399,6 +414,8 @@ class _AlertTargetDialogState extends State<AlertTargetDialog> {
                       for (final (event, label) in const [
                         ('new', 'New issues'),
                         ('regressed', 'Closed issues that come back'),
+                        ('velocity', 'Issues that crash many sessions'),
+                        ('trace', 'Traces slower than a rule set in SQL'),
                       ])
                         CheckboxListTile(
                           contentPadding: EdgeInsets.zero,

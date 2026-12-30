@@ -4,10 +4,10 @@ Everything this package collects goes to your own Supabase project, into the
 tables of [`supabase/crashlytics.sql`](database.md#tables). Nothing goes to a
 third party, unless you add an [alert](dashboard.md#alerts) target: it gets the
 title and subtitle of an issue, whose exception message may hold personal data,
-and the platform, version, OS version and model of a crash, never a user or
-install id, custom keys or logs. You are the controller of that data: this page
-lists what it is, how long it stays, how to delete one user's, and what your
-store listings must say.
+and the platform, version, OS version and model of a crash, or the name,
+version and duration of a slow trace, never a user or install id, custom keys
+or logs. You are the controller of that data: this page lists what it is, how
+long it stays, how to delete one user's, and what your store listings must say.
 
 ## What is collected
 

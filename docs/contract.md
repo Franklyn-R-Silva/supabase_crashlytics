@@ -295,7 +295,7 @@ functions below. `service_role` can read every table but
 
 | Table | Key | Holds |
 |---|---|---|
-| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60), `github_repo` (null; `owner/name`, where the dashboard opens prefilled GitHub issues), `source_url_template` (null; where the dashboard links stack frames to, section 9), `key_events` (`text[]`, empty; the event names that count as a conversion, section 9), `dashboard_url` (null; where the dashboard is, for the link of an alert), `max_alerts_per_hour` (30; section 3.1) |
+| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60), `github_repo` (null; `owner/name`, where the dashboard opens prefilled GitHub issues), `source_url_template` (null; where the dashboard links stack frames to, section 9), `key_events` (`text[]`, empty; the event names that count as a conversion, section 9), `dashboard_url` (null; where the dashboard is, for the link of an alert), `max_alerts_per_hour` (30; section 3.1), `velocity_percent` (1) and `velocity_min_sessions` (100; section 3.2) |
 | `crashlytics_installs` | `install_id uuid` | first/last seen, latest `user_id`, `auth_user_id`, platform, os_version, model, manufacturer, locale, `country` (ISO 3166-1 alpha-2, of the latest call), app version/build, `properties jsonb`, rate-limit window |
 | `crashlytics_sessions` | `id uuid` | install, started/last seen, app version/build, platform, `user_id`, `crashed boolean` (set when a fatal crash of that session arrives) |
 | `crashlytics_events` | `id uuid` | install, session, name, params, user_id, app version, platform, occurred/received |
@@ -304,8 +304,9 @@ functions below. `service_role` can read every table but
 | `crashlytics_traces` | `id uuid` | install, session, kind, name, duration, attributes, metrics, app version, platform, occurred/received |
 | `crashlytics_admins` | `user_id uuid references auth.users on delete cascade` | who may use the dashboard |
 | `crashlytics_geoip` | `ip_from inet` | `ip_to`, `country`: the country of each range of IP addresses, both ends included, no two overlapping. Empty until the project loads a country database |
-| `crashlytics_alert_targets` | `id bigint identity` | `name`, `kind` (`slack`, `discord`, `webhook`), `url`, `headers jsonb`, `events` (`new`, `regressed`), `fatal_only`, `enabled`: where alerts go (section 3.1). `service_role` cannot read it: URLs and headers are secrets |
-| `crashlytics_alerts` | `id bigint identity` | issue, target, `event`, `status` (`sent`, `throttled`, `capped`, `no_sender`, `error`), `request_id` (pg_net's), `created_at` |
+| `crashlytics_alert_targets` | `id bigint identity` | `name`, `kind` (`slack`, `discord`, `webhook`), `url`, `headers jsonb`, `events` (`new`, `regressed`, `velocity`, `trace`), `fatal_only`, `enabled`: where alerts go (section 3.1). `service_role` cannot read it: URLs and headers are secrets |
+| `crashlytics_trace_alerts` | `id bigint identity`, unique `(kind, name, percentile)` | `percentile` (50, 90 or 95), `threshold_ms`, `min_count` (20): when a trace alerts (section 3.2) |
+| `crashlytics_alerts` | `id bigint identity` | issue, or for `trace` the row of `crashlytics_trace_alerts`; target, `event`, `status` (`sent`, `throttled`, `capped`, `no_sender`, `error`), `request_id` (pg_net's), `created_at` |
 
 Issue rules, applied by `crashlytics_ingest` for each crash, and by
 `crashlytics_symbolicate` for a crash it moves to another issue:
@@ -328,13 +329,15 @@ Other functions (all `set search_path = ''`):
 | `crashlytics_unsymbolicated(p_build_id text default null, p_limit int default 100, p_after_occurred_at timestamptz default null, p_after_id uuid default null)` | service_role | whole rows (so `app_package` too) of the crashes with `obfuscated = true` and no `symbolicated_stack_trace`, of build `p_build_id` or all, ordered by `(occurred_at, id)`, at most `p_limit`. For the next page pass the `occurred_at` and `id` of the last row, so crashes that cannot be symbolicated do not come back; `p_after_occurred_at` alone starts after every crash at that time |
 | `crashlytics_symbolicate(p_crash_id uuid, p_stack_trace text, p_frames jsonb, p_fingerprint text, p_title text, p_subtitle text, p_exception_type text default null)` | service_role | stores the readable trace (at most 128 KiB) as `symbolicated_stack_trace`, replaces frames, fingerprint, title and subtitle (at most 200 characters each), and `exception_type` (at most 1024) when given; moves the crash to the issue of the new fingerprint (created if needed), which counts it and regresses by the issue rules above as for a new crash, the old issue's count drops and an issue left with no crashes is deleted. Returns the crash's issue id. `22023` for an argument out of these limits, `P0002` for an unknown crash, `40001` (call again) when another call moved it meanwhile |
 | `crashlytics_prune()` | service_role (and pg_cron) | deletes the installs not seen for `retention_days` (with their user properties; one that calls again starts over as new), events, traces, sessions (by `started_at`) and crashes older than that, then issues with no crashes left, then alerts older than that |
+| `crashlytics_threshold_alerts()` | service_role (and pg_cron) | alerts on what the last hour adds up to (section 3.2) |
 
 `crashlytics_ingest`, `crashlytics_symbolicate` and `crashlytics_prune` lock
 rows in one order, installs, sessions, issues (by `fingerprint`), crashes, so
-they never deadlock each other; an alert locks the settings row, after those.
-`crashlytics_symbolicate` reads the crash
-before locking its issues; when another call moved the crash in between, it
-changes nothing and fails with `40001`: call it again.
+they never deadlock each other; an alert locks the settings row, after those,
+and `crashlytics_threshold_alerts` locks its issues before it too.
+`crashlytics_symbolicate` reads the crash before locking its issues; when
+another call moved the crash in between, it changes nothing and fails with
+`40001`: call it again.
 
 `supabase/crashlytics.sql` is re-runnable: running it twice changes nothing
 that is already right.
@@ -352,7 +355,7 @@ targets, so its `crash_count` may be more than 1:
 
 | `status` | When |
 |---|---|
-| `throttled` | The same issue was `sent` to the same target in the last hour |
+| `throttled` | The same issue was `sent` to the same target in the last hour, by this trigger |
 | `capped` | `max_alerts_per_hour` alerts were `sent` in the last hour, to all targets together |
 | `no_sender` | pg_net is not installed |
 | `error` | Building or queuing the request failed; the Postgres log says why |
@@ -387,6 +390,53 @@ A `slack` URL starts with `https://hooks.slack.com/`, a `discord` one with
 `https://discord.com/api/webhooks/` (or `discordapp.com`), and a `webhook` one
 is `https://` and a host name with a dot, so not `localhost` or an IP address:
 the database makes the request.
+
+### 3.2 Threshold alerts
+
+`crashlytics_threshold_alerts()` alerts on the last hour, by the app's clock
+and up to the server's `now()`. Where pg_cron exists, the SQL file schedules it
+every 5 minutes as the job `crashlytics_alerts`, as it schedules
+`crashlytics_prune`. It has two events, sent to the enabled targets whose
+`events` has them, whatever `fatal_only` says:
+
+- `velocity`: an `open` or `regressed` issue whose fatal crashes in an app
+  version reach `velocity_percent` of the sessions that version started, once
+  it started `velocity_min_sessions`. Never a `muted` or `closed` issue.
+- `trace`: a row of `crashlytics_trace_alerts` whose percentile of
+  `duration_ms`, computed as the Performance page does, is above
+  `threshold_ms` in an app version with at least `min_count` such traces. The
+  rows are edited in SQL.
+
+When several versions are over, the alert is of the one with the most crashes
+or traces. Each issue and each rule is `sent` to a target once an hour at most,
+apart from the `new` and `regressed` alerts of the issue, and all of them count
+for `max_alerts_per_hour`. The `status` is as above, but one already sent in
+the hour is not logged as `throttled`, and a `capped`, `no_sender` or `error`
+one is tried again at the next run and logged once an hour.
+
+The message carries the rule, the value and the app version. The link of a
+`velocity` alert is that of the issue; a `trace` one has `?page=performance`,
+which opens the Performance page. To a `webhook` target, `velocity` is the body
+of section 3.1, where `crash` is the latest fatal one of that version, plus:
+
+```json
+{ "velocity": { "app_version": "1.4.0", "fatal_crashes": 12, "sessions": 400,
+                "percent": 3, "threshold_percent": 1 } }
+```
+
+A `trace` has no `issue` or `crash`:
+
+```json
+{ "v": 1, "event": "trace",
+  "trace": { "kind": "app_start", "name": "cold_start", "percentile": 90,
+             "threshold_ms": 3000, "value_ms": 3412.5, "app_version": "1.4.0",
+             "count": 250 },
+  "url": "https://<your dashboard>/?page=performance" }
+```
+
+`app_version` is null for an app that has none. So that no receiver gets a body
+without an issue unasked, a target from before these events keeps the `events`
+it had; a new one has all four.
 
 ## 4. Storage on the device
 
@@ -719,8 +769,9 @@ with `crashlytics_dash_set_alert_target`, `_test_alert_target` and
 `_delete_alert_target`. `crashlytics_dash_alert_targets` lists them with only
 the scheme, host and last 4 characters of the URL, and never the headers. A
 target moved to another host needs its headers again, so an admin cannot read
-them by sending them to a server of theirs. `dashboard_url` and
-`max_alerts_per_hour` are changed only in SQL.
+them by sending them to a server of theirs. `dashboard_url`,
+`max_alerts_per_hour`, `velocity_percent`, `velocity_min_sessions` and the rows
+of `crashlytics_trace_alerts` are changed only in SQL.
 
 The Events and Performance functions (`crashlytics_dash_events`, `_event`,
 `_performance`, `_trace`) read every event or trace of the range through an
