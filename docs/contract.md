@@ -262,8 +262,9 @@ row also gets `received_at = now()`.
   batch around them included (the client splits); the database allows 2 MiB
   of jsonb (section 2.3). One flush runs at a time.
 - Flush triggers: 30 seconds after the first unsent item (`flushInterval`),
-  50 unsent items, the app going to `paused`/`hidden`, a fatal Dart crash, and
-  `initialize` when the queue is not empty.
+  50 unsent items (any, with `CrashlyticsOptions.debugView`), the app going to
+  `paused`/`hidden`, a fatal Dart crash, and `initialize` when the queue is not
+  empty.
 - Network errors, HTTP 5xx and an answer that is not the object above: keep
   the items, retry with exponential backoff from 5 s doubling to 10 minutes,
   with ±20% jitter.
@@ -300,7 +301,7 @@ functions below. `service_role` can read every table but
 
 | Table | Key | Holds |
 |---|---|---|
-| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60), `github_repo` (null; `owner/name`, where the dashboard opens prefilled GitHub issues), `source_url_template` (null; where the dashboard links stack frames to, section 9), `key_events` (`text[]`, empty; the event names that count as a conversion, section 9), `dashboard_url` (null; where the dashboard is, for the link of an alert), `max_alerts_per_hour` (30; section 3.1), `velocity_percent` (1) and `velocity_min_sessions` (100; section 3.2) |
+| `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60), `github_repo` (null; `owner/name`, where the dashboard opens prefilled GitHub issues), `source_url_template` (null; where the dashboard links stack frames to, section 9), `key_events` (`text[]`, empty; the event names that count as a conversion, section 9), `dashboard_url` (null; where the dashboard is, for the link of an alert), `max_alerts_per_hour` (30; section 3.1), `velocity_percent` (1) and `velocity_min_sessions` (100; section 3.2), `live_enabled` (false; section 3.3) |
 | `crashlytics_installs` | `install_id uuid` | first/last seen, latest `user_id`, `auth_user_id`, platform, os_version, model, manufacturer, locale, `country` (ISO 3166-1 alpha-2, of the latest call), app version/build, `properties jsonb`, rate-limit window |
 | `crashlytics_sessions` | `id uuid` | install, started/last seen, `engagement_ms` (time in the foreground), app version/build, platform, `user_id`, `crashed boolean` (set when a fatal crash of that session arrives) |
 | `crashlytics_events` | `id uuid` | install, session, name, params, user_id, app version, platform, occurred/received |
@@ -442,6 +443,34 @@ A `trace` has no `issue` or `crash`:
 `app_version` is null for an app that has none. So that no receiver gets a body
 without an issue unasked, a target from before these events keeps the `events`
 it had; a new one has all four.
+
+### 3.3 Live view
+
+With the setting `live_enabled` on, each call of `crashlytics_ingest` that
+stored something sends one private Supabase Realtime Broadcast, with
+`realtime.send`, to the topic `crashlytics:live`, as the event `items`:
+
+```json
+{ "install_id": "8f1c…", "platform": "android",
+  "items": [ { "id": "…", "type": "event", "name": "purchase",
+               "params": { "value": 9.9, "currency": "BRL" },
+               "app_version": "1.4.0",
+               "at": "2026-12-11T14:03:07.123456+00:00" } ] }
+```
+
+- `items` are the valid ones of the call, in its order. A call of only
+  duplicates sends nothing; a duplicate in a call with new items is sent again
+  with the same `id`.
+- `name` is the name of an event, a user property or a trace, the
+  `exception_type` of a crash, and null for a session. `params` is null for all
+  but events. No `user_id`, message, key or log is sent.
+- A broadcast that fails never fails the ingest.
+
+Only admins may join the topic. Where the schema `realtime` exists, the SQL file
+creates three policies on `realtime.messages`: one lets `crashlytics_is_admin()`
+read, and two restrictive ones keep every other user and role from reading or
+writing this topic whatever other policy the project has. They leave the other
+topics alone.
 
 ## 4. Storage on the device
 
@@ -738,7 +767,7 @@ plus each `--in-app-package` (repeatable) for an app that sets
 `example/dashboard/` is a Flutter web app. It asks for the project URL and
 anon key (kept in the browser), signs in with Supabase Auth, calls
 `crashlytics_is_admin()` to show a signed-in user who is not an admin the SQL
-that makes them one, and reads only through `crashlytics_dash_*` functions, so
+that makes them one, and reads through `crashlytics_dash_*` functions, so
 a signed-in user who is not in `crashlytics_admins` sees nothing. It is deployed to GitHub Pages and works
 with any project that ran `supabase/crashlytics.sql`.
 
@@ -775,8 +804,13 @@ with `crashlytics_dash_set_alert_target`, `_test_alert_target` and
 the scheme, host and last 4 characters of the URL, and never the headers. A
 target moved to another host needs its headers again, so an admin cannot read
 them by sending them to a server of theirs. `dashboard_url`,
-`max_alerts_per_hour`, `velocity_percent`, `velocity_min_sessions` and the rows
-of `crashlytics_trace_alerts` are changed only in SQL.
+`max_alerts_per_hour`, `velocity_percent`, `velocity_min_sessions`,
+`live_enabled` and the rows of `crashlytics_trace_alerts` are changed only in
+SQL.
+
+The Live page reads `live_enabled` with `crashlytics_dash_settings` and, when it
+is on, listens to the topic of section 3.3 while it is open. It is the only page
+that reads anything but `crashlytics_dash_*` functions.
 
 The Events and Performance functions (`crashlytics_dash_events`, `_event`,
 `_performance`, `_trace`) read every event or trace of the range through an

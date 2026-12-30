@@ -656,8 +656,8 @@ begin
   update public.crashlytics_settings set retention_days = 90, max_calls_per_minute = 60, source_url_template = null;
   perform test.as_admin();
   v_before := public.crashlytics_dash_settings();
-  perform test.expect(v_before, '{"retention_days": 90, "max_calls_per_minute": 60, "source_url_template": null}'::jsonb,
-                      'the settings');
+  perform test.expect(v_before, '{"retention_days": 90, "max_calls_per_minute": 60, "source_url_template": null,
+                                 "live_enabled": false}'::jsonb, 'the settings');
   v := public.crashlytics_dash_set_settings(jsonb_build_object('source_url_template', v_all));
   perform test.expect(v, v_before || jsonb_build_object('source_url_template', v_all), 'every placeholder');
   v_long := v_long || repeat('x', 2048 - char_length(v_long));
@@ -679,7 +679,7 @@ begin
     '{"source_url_template": "https://github.com/acme/shop/blob/v{verison}/lib/{path}#L{line}"}',
     '{"source_url_template": "https://github.com/acme/shop/blob/v{}/lib/{path}#L{line}"}',
     '{"source_url_template": "https://github.com/acme/shop/blob/{version/lib/{path}#L{line}"}',
-    '{"source_url_templat": ""}', '{"retention_days": 1}', '{"max_calls_per_minute": 1}',
+    '{"source_url_templat": ""}', '{"retention_days": 1}', '{"max_calls_per_minute": 1}', '{"live_enabled": true}',
     '{"source_url_template": "", "retention_days": 1}']::jsonb[]
     || jsonb_build_object('source_url_template', v_long || 'x') loop
     perform test.expect_error(format('select public.crashlytics_dash_set_settings(%L)', v), '22023');

@@ -17,6 +17,9 @@ With the anon key, signed in or not:
 - **Signed-in users can call `crashlytics_is_admin()`**, which says whether
   they themselves are in `crashlytics_admins`, and the `crashlytics_dash_*`
   functions, which answer `42501` before reading anything unless they are.
+- **They cannot listen to the [live view](dashboard.md#live-view).** Its
+  Realtime topic is private, and restrictive policies keep everyone but the
+  admins out, also when your project has a policy that opens every topic.
 - **They cannot read or write any table.** Row level security is on with no
   policies on all twelve tables, and `anon` and `authenticated` have no
   privilege on them. Nobody can list crashes, events, installs or admins from
@@ -93,6 +96,9 @@ Write junk, within the limits:
   the dashboard, and the log says `capped`. Made-up crashes and slow traces can
   trip a [threshold](dashboard.md#thresholds) too, within the same cap, and
   made-up sessions can keep one from being reached.
+- **Realtime messages.** While `live_enabled` is on, each of their calls sends
+  one, which counts against your plan's quota: turn it off when you are not
+  testing.
 
 They cannot read anything, sign in as anyone, change an issue's status or
 notes, or delete data.
@@ -194,7 +200,8 @@ never put it in an app, and never in the dashboard.
 ## The dashboard
 
 The dashboard signs in with Supabase Auth and reads only through the
-`crashlytics_dash_*` functions, which check `crashlytics_admins` first. A
+`crashlytics_dash_*` functions, which check `crashlytics_admins` first, and, on
+the Live page, a Realtime topic whose policies check it too. A
 signed-in user who is not an admin sees nothing. It keeps the project URL and
 the anon key in the browser, never the service role key.
 

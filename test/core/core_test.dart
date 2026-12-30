@@ -557,6 +557,41 @@ void main() {
       });
     });
 
+    test('debugView sends every item right away and prints the install id', () {
+      fakeAsync((async) {
+        final ingest = FakeIngest();
+        final core = startedCore(
+          async,
+          ingest,
+          options: const CrashlyticsOptions(debugView: true),
+        );
+        expect(printed, ['supabase_crashlytics: install id ${core.installId}']);
+        record(async, core, 'event', {'name': 'one'});
+        record(async, core, 'event', {'name': 'two'});
+        expect(
+          [for (final batch in ingest.batches) batch['items']],
+          [hasLength(1), hasLength(1)],
+        );
+        expect(core.queuedItems, isEmpty);
+
+        // A failed call still backs off, and what comes meanwhile waits.
+        ingest.answer = (_) => throw Exception('offline');
+        record(async, core, 'event', {'name': 'three'});
+        record(async, core, 'event', {'name': 'four'});
+        expect(ingest.batches, hasLength(3));
+        ingest.answer = FakeIngest.accept;
+        async.elapse(const Duration(seconds: 5));
+        expect(ingest.batches.last['items'], hasLength(2));
+
+        settle(async, core.resetInstallId());
+        expect(
+          printed.last,
+          'supabase_crashlytics: install id ${core.installId}',
+        );
+        finish(async, core);
+      });
+    });
+
     test('flushInterval sets the wait', () {
       fakeAsync((async) {
         final ingest = FakeIngest();

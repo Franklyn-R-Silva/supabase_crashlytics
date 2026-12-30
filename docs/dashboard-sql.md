@@ -224,7 +224,8 @@ The [settings](database.md#settings), which hold no secret.
 
 ```json
 {"retention_days": 90, "max_calls_per_minute": 60,
- "source_url_template": "https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}"}
+ "source_url_template": "https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}",
+ "live_enabled": false}
 ```
 
 `source_url_template` is `null` until it is set.
@@ -243,9 +244,10 @@ Changes the settings that are keys of `p_settings`, and returns them all, as
   2048 characters, has no `{path}` or no `{line}`, or has a placeholder other
   than `{version}`, `{build}`, `{package}`, `{path}`, `{line}` and
   `{revision}`. What each one is: [Source links](dashboard.md#source-links).
-- Any other key is `22023`, and nothing changes. `retention_days` and
-  `max_calls_per_minute` are changed only [in SQL](database.md#settings): one
-  deletes data, the other shapes ingest.
+- Any other key is `22023`, and nothing changes. `retention_days`,
+  `max_calls_per_minute` and `live_enabled` are changed only
+  [in SQL](database.md#settings): the first deletes data, the second shapes
+  ingest, the third uses your Realtime quota.
 
 ## crashlytics_dash_set_key_event
 

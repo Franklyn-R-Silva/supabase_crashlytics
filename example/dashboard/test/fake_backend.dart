@@ -86,6 +86,12 @@ class FakeBackend implements Backend {
     throw answer ?? StateError('no answer for $name');
   }
 
+  /// What [live] gives: batches, null for connected, errors.
+  var liveBatches = StreamController<Map<String, dynamic>?>();
+
+  @override
+  Stream<Map<String, dynamic>?> live() => liveBatches.stream;
+
   @override
   Future<void> close() async => closed = true;
 }
@@ -156,10 +162,9 @@ Map<String, Object> fixtures() => {
      "platform": "android", "os_version": "15 (API 35)", "model": "Pixel 8", "install_id": "install-a",
      "session_id": "s2", "user_id": null, "symbolicated": false}]}'''),
   'set_issue': _json(_issueTwo),
-  'settings': _json(
-    '''{"retention_days": 90, "max_calls_per_minute": 60,
-    "source_url_template": "https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}"}''',
-  ),
+  'settings': _json('''{"retention_days": 90, "max_calls_per_minute": 60,
+    "source_url_template": "https://github.com/acme/shop/blob/v{version}/lib/{path}#L{line}",
+    "live_enabled": true}'''),
   'alert_targets': _json(
     '''{
     "pg_net": true, "threshold_job": true, "dashboard_url": "https://example.com/", "max_alerts_per_hour": 30,

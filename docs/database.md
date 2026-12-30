@@ -56,6 +56,7 @@ select public.crashlytics_is_admin();
 | Helpers | `crashlytics_is_uuid`, `crashlytics_str_ok`, `crashlytics_number_ok`, `crashlytics_at`, `crashlytics_map_ok`, `crashlytics_frames_ok`, `crashlytics_app_ok`, `crashlytics_device_ok`, `crashlytics_item_error`, `crashlytics_auth_uid`, `crashlytics_country`, `crashlytics_alert_url_ok`, `crashlytics_alert_body`, `crashlytics_alert_send`, `crashlytics_alerts_capped`, `crashlytics_require_admin`, `crashlytics_check_range`, `crashlytics_page_limit`, `crashlytics_days`, `crashlytics_percentiles`. They run inside the functions above; nobody may call them. |
 | The pg_cron job `crashlytics_prune` | Only where pg_cron is enabled: [Retention](#retention). |
 | The pg_cron job `crashlytics_alerts` | Likewise: calls `crashlytics_threshold_alerts()` every 5 minutes. |
+| 3 policies on `realtime.messages` | Only where Supabase Realtime is installed: only admins may listen to the topic of the [Live view](dashboard.md#live-view). |
 
 Forty-four functions in all, each with `set search_path = ''`.
 
@@ -63,7 +64,7 @@ Forty-four functions in all, each with `set search_path = ''`.
 
 | Table | Key | Holds |
 |---|---|---|
-| `crashlytics_settings` | `id boolean` (one row, always `true`) | `retention_days` (default 90), `max_calls_per_minute` (default 60), `github_repo` (default `null`), `source_url_template` (default `null`), `key_events` (`text[]`, default empty), `dashboard_url` (default `null`), `max_alerts_per_hour` (default 30), `velocity_percent` (default 1), `velocity_min_sessions` (default 100). |
+| `crashlytics_settings` | `id boolean` (one row, always `true`) | `retention_days` (default 90), `max_calls_per_minute` (default 60), `github_repo` (default `null`), `source_url_template` (default `null`), `key_events` (`text[]`, default empty), `dashboard_url` (default `null`), `max_alerts_per_hour` (default 30), `velocity_percent` (default 1), `velocity_min_sessions` (default 100), `live_enabled` (default `false`). |
 | `crashlytics_installs` | `install_id uuid` | One row per app install seen in the last `retention_days`: `first_seen_at`, `last_seen_at` (the server's time of its latest call), the `user_id` of its latest valid item, `auth_user_id` (the Supabase user of its latest signed-in call), `platform`, `os_version`, `model`, `manufacturer`, `locale`, `app_version`, `app_build` of its latest batch, `country` ([Countries](#countries)), `properties` (its user properties, at most 25), and the rate-limit counters `rate_window_started_at` and `rate_window_calls`. |
 | `crashlytics_sessions` | `id uuid` | `install_id`, `started_at`, `last_seen_at` (only moves forward), `engagement_ms` (the time in the foreground; only moves forward), `app_version`, `app_build`, `platform`, `user_id`, `crashed` (a fatal crash of the session arrived, before or after the session row), `received_at`. |
 | `crashlytics_events` | `id uuid` | `install_id`, `session_id`, `name`, `params`, `user_id`, `app_version`, `platform`, `occurred_at`, `received_at`. |
@@ -128,6 +129,7 @@ update public.crashlytics_settings set retention_days = 30, max_calls_per_minute
 | `max_alerts_per_hour` | 30 | Alerts sent per hour, to all targets together. 0 sends none. |
 | `velocity_percent` | 1 | The share of an app version's sessions in the last hour that the fatal crashes of an issue have to reach to alert: [Thresholds](dashboard.md#thresholds). |
 | `velocity_min_sessions` | 100 | How many sessions the version needs in that hour. |
+| `live_enabled` | `false` | Whether each ingest call is also sent to the dashboard's Live page: [Live view](dashboard.md#live-view). |
 
 A change applies to the next call: no restart, no reload. Running the file
 again keeps your values.
@@ -261,6 +263,10 @@ delete from public.crashlytics_admins
  where user_id = (select id from auth.users where email = 'you@example.com');
 ```
 
+A [Live page](dashboard.md#live-view) they have open keeps receiving until their
+access token is renewed or expires, an hour by default: Realtime checks who may
+listen only then.
+
 Deleting the Auth user removes the admin too (`on delete cascade`). Only
 `postgres` can add or remove admins: `service_role` may only read the table,
 and apps cannot touch it.
@@ -289,7 +295,8 @@ If pg_cron is enabled, remove the jobs first:
 select cron.unschedule(jobid) from cron.job where jobname in ('crashlytics_prune', 'crashlytics_alerts');
 ```
 
-Then drop the trigger; the views, which read the tables; the functions, some
+Then drop the trigger; the policies on Realtime's messages, which call a
+function; the views, which read the tables; the functions, some
 of which take or return rows of the tables; the tables, those that reference
 others first; and the two functions that a table checks its rows with:
 
@@ -297,6 +304,17 @@ others first; and the two functions that a table checks its rows with:
 begin;
 
 drop trigger if exists crashlytics_issue_alert on public.crashlytics_issues;
+
+-- Only where Realtime is installed.
+do $$
+begin
+  if to_regclass('realtime.messages') is not null then
+    drop policy if exists crashlytics_live_admins on realtime.messages;
+    drop policy if exists crashlytics_live_only_admins on realtime.messages;
+    drop policy if exists crashlytics_live_only_authenticated on realtime.messages;
+  end if;
+end
+$$;
 
 drop view if exists
   public.crashlytics_crash_free_daily,
