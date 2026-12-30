@@ -20,7 +20,8 @@ class DashboardApp extends StatefulWidget {
   /// Opens a project; tests pass a fake.
   final Connector connect;
 
-  /// The page's address, [Uri.base] when null; `?issue=<id>` opens that issue.
+  /// The page's address, [Uri.base] when null; `?issue=<id>` opens that issue,
+  /// `?page=performance` the Performance page.
   final Uri? page;
 
   @override
@@ -41,7 +42,7 @@ class _DashboardAppState extends State<DashboardApp> {
   }
 
   Future<void> _start() async {
-    await LinkedIssue.keep(widget.page ?? Uri.base);
+    await AlertLink.keep(widget.page ?? Uri.base);
     final kept = await Connection.load();
     if (kept != null) return _connect(kept);
     if (mounted) setState(() => _busy = false);

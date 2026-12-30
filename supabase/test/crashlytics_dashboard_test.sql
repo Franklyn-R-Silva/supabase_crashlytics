@@ -715,10 +715,11 @@ begin
                                                     p_headers => '{"Authorization": "Bearer t0ken"}') ->> 'id';
   v := public.crashlytics_dash_alert_targets();
   perform test.expect(v, jsonb_build_object(
-    'pg_net', true, 'dashboard_url', null, 'max_alerts_per_hour', 30, 'capped', 0, 'alerts', '[]'::jsonb,
+    'pg_net', true, 'threshold_job', false, 'dashboard_url', null, 'max_alerts_per_hour', 30, 'capped', 0,
+    'alerts', '[]'::jsonb,
     'targets', jsonb_build_array(jsonb_build_object(
       'id', v_id, 'name', 'mail', 'kind', 'webhook', 'url', 'https://ci.acme.dev/…x9Zk', 'has_headers', true,
-      'events', '["new", "regressed"]'::jsonb, 'fatal_only', false, 'enabled', true))), 'the new target');
+      'events', '["new", "regressed", "velocity", "trace"]'::jsonb, 'fatal_only', false, 'enabled', true))), 'the new target');
 
   perform public.crashlytics_dash_set_alert_target(v_id, p_name => 'e-mail', p_events => '{new}', p_fatal_only => true,
                                                    p_enabled => false);
@@ -736,7 +737,7 @@ begin
     'p_name => ''x'', p_kind => ''webhook'', p_url => ''https://localhost/''',
     'p_name => '''', p_kind => ''webhook'', p_url => ''https://acme.dev/''',
     format('%s, p_name => %L', v_id, repeat('x', 101)), format('%s, p_kind => ''slack''', v_id),
-    format('%s, p_events => ''{}''', v_id), format('%s, p_events => ''{new,velocity}''', v_id),
+    format('%s, p_events => ''{}''', v_id), format('%s, p_events => ''{new,crash}''', v_id),
     format('%s, p_events => ''{null}''', v_id),
     format('%s, p_headers => ''[]''', v_id), format('%s, p_headers => ''null''', v_id),
     format('%s, p_headers => ''{"a": 1}''', v_id), format('%s, p_headers => ''{"a b": "1"}''', v_id),
@@ -776,12 +777,56 @@ begin
   perform test.expect(v ->> 'capped', '1', 'how many were over the cap');
   perform test.expect(v::text !~ 'T0/B0|s3cret|t0ken', true, 'no secret in the answer');
 
+  -- One of a trace, which has no issue.
+  perform test.act_as('postgres');
+  with r as (
+    insert into public.crashlytics_trace_alerts (kind, name, percentile, threshold_ms) values ('app_start', 'cold_start', 90, 3000)
+    returning id
+  )
+  insert into public.crashlytics_alerts (trace_alert_id, target_id, event, status) select id, v_id, 'trace', 'no_sender' from r;
+  perform test.as_admin();
+  perform test.expect((public.crashlytics_dash_alert_targets() #> '{alerts,0}') - 'id' - 'created_at',
+                      '{"issue_id": null, "title": "app_start cold_start p90", "target": "e-mail", "event": "trace",
+                        "status": "no_sender", "status_code": null, "error_msg": null}'::jsonb, 'the alert of a trace');
+
+  -- Held back in two hours, then sent: tried again, unlike the new issue above.
+  perform test.act_as('postgres');
+  insert into public.crashlytics_alerts (trace_alert_id, target_id, event, status, created_at)
+  select id, v_id, 'trace', 'capped', now() - h * interval '1 hour' from public.crashlytics_trace_alerts, generate_series(1, 2) h;
+  perform test.as_admin();
+  perform test.expect(public.crashlytics_dash_alert_targets() ->> 'capped', '2', 'the new issue, and the trace once');
+  perform test.act_as('postgres');
+  insert into public.crashlytics_alerts (trace_alert_id, target_id, event, status)
+  select id, v_id, 'trace', 'sent' from public.crashlytics_trace_alerts;
+  perform test.as_admin();
+  perform test.expect(public.crashlytics_dash_alert_targets() ->> 'capped', '1', 'the trace was sent later');
+
+  -- pg_cron without the job, with one of another name, and with that one paused.
+  perform test.act_as('postgres');
+  create schema cron;
+  create table cron.job (command text, active boolean);
+  insert into cron.job values ('select public.crashlytics_prune()', true);
+  perform test.as_admin();
+  perform test.expect(public.crashlytics_dash_alert_targets() ->> 'threshold_job', 'false', 'pg_cron without the job');
+  perform test.act_as('postgres');
+  insert into cron.job values ('select public.crashlytics_threshold_alerts();', true);
+  perform test.as_admin();
+  perform test.expect(public.crashlytics_dash_alert_targets() ->> 'threshold_job', 'true', 'the job');
+  perform test.act_as('postgres');
+  update cron.job set active = false where command like '%threshold%';
+  perform test.as_admin();
+  perform test.expect(public.crashlytics_dash_alert_targets() ->> 'threshold_job', 'false', 'the job, paused');
+  perform test.act_as('postgres');
+  drop schema cron cascade;
+  perform test.as_admin();
+
   perform public.crashlytics_dash_delete_alert_target(v_id);
   v := public.crashlytics_dash_alert_targets();
   perform test.expect(row(v -> 'targets', v -> 'alerts')::text, row('[]'::jsonb, '[]'::jsonb)::text, 'deleted, with its alerts');
 
   -- The rest of this file counts only the fixture.
   perform test.act_as('postgres');
+  delete from public.crashlytics_trace_alerts;
   delete from public.crashlytics_crashes where install_id = md5('alerts')::uuid;
   delete from public.crashlytics_issues where fingerprint in (repeat('8', 64), repeat('9', 64));
   delete from public.crashlytics_installs where install_id = md5('alerts')::uuid;

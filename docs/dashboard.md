@@ -44,7 +44,7 @@ your data.
 | Crashes | Issues by crashes or by users, filtered by status and searched by title, exception type or file. An issue's versions, devices and OS versions; its crashes, each with its stack trace as frames, [linked to your source](#source-links), or as raw text (the symbolicated one when there is one), custom keys and logs; its status and notes. |
 | Analytics | Events per day and by name, each event's parameters and their values, the star that marks a [key event](#key-events), and the user properties of the users with a session in the range. |
 | Performance | App start, HTTP requests, screens and custom traces with their p50, p90 and p95, HTTP errors and slow and frozen frames; for each trace, per day, app version, attribute and metric. |
-| Settings | Where the frames of a crash link to: [Source links](#source-links). Where new and regressed issues are sent, and the latest [alerts](#alerts). |
+| Settings | Where the frames of a crash link to: [Source links](#source-links). Where [alerts](#alerts) are sent, and the latest ones. |
 
 Every page but Settings reads the same range, whole UTC days and at most 400
 of them, and the same platform and app version filters. What each number
@@ -135,7 +135,9 @@ address to the Redirect URLs.
 ## Alerts
 
 A new issue, and a closed one that gets a new crash, can be sent to Slack, to
-Discord or to any HTTPS endpoint, for web apps as for mobile ones.
+Discord or to any HTTPS endpoint, for web apps as for mobile ones. So can an
+issue that crashes many sessions, and a trace that gets slow:
+[Thresholds](#thresholds).
 
 1. Enable `pg_net` in the Supabase dashboard, under Database, Extensions: it
    makes the requests.
@@ -156,7 +158,8 @@ Discord or to any HTTPS endpoint, for web apps as for mobile ones.
    The link opens the issue after sign-in, in the project that browser is
    connected to.
 
-A target can get new issues, regressed ones or both, and only the fatal ones.
+A target can get new issues, regressed ones, only the fatal of those, crash
+velocity and slow traces, in any mix.
 In SQL instead of the Settings page:
 
 ```sql
@@ -167,7 +170,8 @@ values ('mobile team', 'slack', 'https://hooks.slack.com/services/...', true);
 What to know:
 
 - **Once per issue, not per crash.** The first crash of an issue alerts; the
-  next ones do not. A regression alerts again, at most once an hour per target.
+  next ones do not, unless they reach a [threshold](#thresholds). A regression
+  alerts again, at most once an hour per target.
   A target of only the fatal issues is alerted at the first fatal crash, also
   when the issue had others before.
 - **At most 30 an hour**, to all targets together: anyone with your anon key can
@@ -196,6 +200,52 @@ drop trigger if exists crashlytics_issue_new on public.crashlytics_issues;
 drop trigger if exists crashlytics_issue_regressed on public.crashlytics_issues;
 ```
 
+### Thresholds
+
+Every 5 minutes, a pg_cron job looks at the last hour, per app version. If you
+enabled pg_cron after running `supabase/crashlytics.sql`, run the file again;
+without it, call `select public.crashlytics_threshold_alerts();` from a job of
+your own.
+
+**Crash velocity** is on for every new target: an open or regressed issue
+alerts when its fatal crashes reach 1% of the sessions of a version that
+started at least 100. Change both with:
+
+```sql
+update public.crashlytics_settings set velocity_percent = 0.5, velocity_min_sessions = 500;
+```
+
+Mute an issue to stop its alerts. Sessions follow analytics consent
+([Analytics](analytics.md#consent)): a version with analytics off has too few to
+alert.
+
+**Slow traces** alert by your rules, one row each. App start with a p90 above
+3 seconds, and an endpoint with a p95 above one:
+
+```sql
+insert into public.crashlytics_trace_alerts (kind, name, percentile, threshold_ms)
+values ('app_start', 'cold_start', 90, 3000),
+       ('http', 'GET api.example.com/items/*', 95, 1000);
+```
+
+`kind` (`app_start`, `http`, `screen` or `custom`) and `name` are those the
+Performance page shows, and `percentile` is 50, 90 or 95. A version needs 20 of
+the traces in the hour; the column `min_count` changes that for a rule. To
+change or stop a rule, `update` or `delete` its row: deleting it deletes its
+alerts from the log.
+
+An issue or a rule that stays over its threshold alerts again every hour.
+
+A target you added before these existed does not get them until you check them
+on the Settings page, or in SQL:
+
+```sql
+update public.crashlytics_alert_targets set events = '{new,regressed,velocity,trace}' where kind <> 'webhook';
+```
+
+An endpoint of yours has to handle a `trace`, which has
+[no issue](contract.md#32-threshold-alerts), first.
+
 ### By email
 
 Send the alerts to an Edge Function, which sends the email. This one uses
@@ -207,7 +257,18 @@ Deno.serve(async (req) => {
   if (req.headers.get("x-alert-secret") !== Deno.env.get("ALERT_SECRET")) {
     return new Response("forbidden", { status: 403 });
   }
-  const { event, issue, crash, url } = await req.json();
+  const { event, issue, crash, velocity, trace, url } = await req.json();
+  const what = { new: "New issue", regressed: "Regressed issue", velocity: "Crash velocity" };
+  // A trace over its threshold has no issue.
+  const [subject, text] = trace
+    ? [`Slow trace: ${trace.kind} ${trace.name}`,
+      `p${trace.percentile} of ${trace.app_version ?? "?"}: ${trace.value_ms} ms, above ${trace.threshold_ms} ms`]
+    : [`${what[event]}: ${issue.title}`,
+      `${issue.subtitle ?? ""}\n${crash.platform} ${crash.app_version ?? "?"}, crashes: ${issue.crash_count}` +
+      (velocity
+        ? `\n${velocity.fatal_crashes} fatal crashes in ${velocity.sessions} sessions of the last hour: ` +
+          `${velocity.percent}%, the alert is at ${velocity.threshold_percent}%`
+        : "")];
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
@@ -217,10 +278,9 @@ Deno.serve(async (req) => {
     body: JSON.stringify({
       from: "Crashes <crashes@your-domain.com>",
       to: ["team@your-domain.com"],
-      subject: `${event === "new" ? "New" : "Regressed"} issue: ${issue.title}`,
+      subject,
       // text, not html: what a crash says is not trusted.
-      text: `${issue.subtitle ?? ""}\n${crash.platform} ${crash.app_version ?? "?"}, ` +
-        `crashes: ${issue.crash_count}\n${url ?? ""}`,
+      text: `${text}\n${url ?? ""}`,
     }),
   });
   return new Response(await res.text(), { status: res.status });
@@ -252,7 +312,10 @@ PagerDuty or Jira.
 - **No alert arrives.** The Settings page says when `pg_net` is not enabled, and
   under Latest alerts why one was not sent or what the other side answered. A
   test is not listed: if none arrives, check the target's URL and headers.
-  Nothing listed: no target is on for that event, or the issue is not new.
+  Nothing listed: no target is on for that event, or the issue is not new. For
+  crash velocity and slow traces, the page also says when no pg_cron job looks
+  for them, and this lists the job:
+  `select * from cron.job where jobname = 'crashlytics_alerts';`.
 - **The magic link opens the wrong site.** The dashboard's address is not in
   the project's Redirect URLs.
 - **"This sign-in link can't be used here".** The link was opened in another

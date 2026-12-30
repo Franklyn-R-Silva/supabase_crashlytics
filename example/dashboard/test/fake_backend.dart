@@ -162,7 +162,8 @@ Map<String, Object> fixtures() => {
   ),
   'alert_targets': _json(
     '''{
-    "pg_net": true, "dashboard_url": "https://example.com/", "max_alerts_per_hour": 30, "capped": 0,
+    "pg_net": true, "threshold_job": true, "dashboard_url": "https://example.com/", "max_alerts_per_hour": 30,
+    "capped": 0,
     "targets": [{"id": 1, "name": "mobile team", "kind": "slack", "url": "https://hooks.slack.com/…x9Zk",
                  "has_headers": false, "events": ["new", "regressed"], "fatal_only": false, "enabled": true},
                 {"id": 2, "name": "mail", "kind": "webhook", "url": "https://ci.acme.dev/…mail",

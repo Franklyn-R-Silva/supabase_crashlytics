@@ -283,6 +283,20 @@ void main() {
       expect(backend.calls.where((c) => c.$1 == 'issue'), hasLength(1));
     });
 
+    testWidgets('the link of a trace alert opens the Performance page after '
+        'sign-in, once', (tester) async {
+      await start(
+        tester,
+        page: Uri.parse('https://example.com/?page=performance'),
+      );
+      await signIn(tester, 'secret');
+      expect(backend.last('performance'), isNotEmpty);
+      expect(backend.returnUrlCleared, isTrue);
+      await tester.pumpWidget(const SizedBox());
+      await start(tester);
+      expect(backend.calls.where((c) => c.$1 == 'performance'), hasLength(1));
+    });
+
     testWidgets('signing out goes back to signing in', (tester) async {
       backend.userId = 'u-1';
       await start(tester);
