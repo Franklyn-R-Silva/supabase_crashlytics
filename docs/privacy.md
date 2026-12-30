@@ -32,7 +32,7 @@ store listings must say.
 
 | Item | Table | What it holds |
 |---|---|---|
-| `session` | `crashlytics_sessions` | When the session started and was last seen, and whether a fatal crash ended it. |
+| `session` | `crashlytics_sessions` | When the session started and was last seen, how long the app was in the foreground, and whether a fatal crash ended it. |
 | `event` | `crashlytics_events` | The event's name and its parameters (at most 25), as the app logged them. Automatic events: `first_open`, `session_start`, `screen_view` with the screen's name and class, `app_update` with the previous app version. |
 | `user_property` | `crashlytics_installs.properties` | Name and value (at most 36 characters) of up to 25 properties per install, as they are now. |
 | `crash` | `crashlytics_crashes` | Exception type, message and reason, the stack trace and its frames, the custom keys (at most 64) and the last log lines (at most 64) the app recorded before it, whether it was fatal, the build id. `crashlytics_issues` keeps the title and subtitle of an issue's first crash; the subtitle is `<exception type>: <message>`. |

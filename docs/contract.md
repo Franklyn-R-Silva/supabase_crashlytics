@@ -84,15 +84,20 @@ Every item has `type`, `id` (UUID), `session_id` (UUID or `null`), `at`
 again before every flush, so it rides along with sends that happen anyway
 and never makes a call of its own. `last_seen_at` is the time of that
 flush; going to the background flushes, so it ends as the time the app
-left:
+left. `engagement_ms` is how long the app was in the foreground in the
+session until then: the time its lifecycle state was `resumed` with
+analytics on, in whole milliseconds:
 
 ```json
 { "type": "session", "id": "<session_id>", "session_id": "<session_id>",
-  "at": "<started_at>", "last_seen_at": "…", "user_id": null }
+  "at": "<started_at>", "last_seen_at": "…", "engagement_ms": 95000,
+  "user_id": null }
 ```
 
-Upserted on `id`, which must equal `session_id`; `last_seen_at` only moves
-forward.
+Upserted on `id`, which must equal `session_id`; `last_seen_at` and
+`engagement_ms` only move forward. `engagement_ms` is a number from 0 to
+9223372036854775807, stored rounded; app versions from before it send none,
+and a missing or `null` one counts as 0.
 
 **`event`** – analytics:
 
@@ -297,7 +302,7 @@ functions below. `service_role` can read every table but
 |---|---|---|
 | `crashlytics_settings` | single row (`id boolean primary key default true check (id)`) | `retention_days` (90), `max_calls_per_minute` (60), `github_repo` (null; `owner/name`, where the dashboard opens prefilled GitHub issues), `source_url_template` (null; where the dashboard links stack frames to, section 9), `key_events` (`text[]`, empty; the event names that count as a conversion, section 9), `dashboard_url` (null; where the dashboard is, for the link of an alert), `max_alerts_per_hour` (30; section 3.1) |
 | `crashlytics_installs` | `install_id uuid` | first/last seen, latest `user_id`, `auth_user_id`, platform, os_version, model, manufacturer, locale, `country` (ISO 3166-1 alpha-2, of the latest call), app version/build, `properties jsonb`, rate-limit window |
-| `crashlytics_sessions` | `id uuid` | install, started/last seen, app version/build, platform, `user_id`, `crashed boolean` (set when a fatal crash of that session arrives) |
+| `crashlytics_sessions` | `id uuid` | install, started/last seen, `engagement_ms` (time in the foreground), app version/build, platform, `user_id`, `crashed boolean` (set when a fatal crash of that session arrives) |
 | `crashlytics_events` | `id uuid` | install, session, name, params, user_id, app version, platform, occurred/received |
 | `crashlytics_issues` | `id bigint identity`, unique `fingerprint` | title, subtitle, kind, `fatal` (any fatal occurrence), `status` (`open`, `closed`, `regressed`, `muted`), first/last seen, first/last version, `crash_count`, `closed_at`, `notes` |
 | `crashlytics_crashes` | `id uuid` | issue, install, session, user_id, every field of the crash item, `symbolicated_stack_trace`, app version/build and `app_package` (of the item's own `app` when it has one, so the symbolize command fingerprints with the package the client used), `app_revision` (`app.revision`, likewise), platform, os_version, model, occurred/received |

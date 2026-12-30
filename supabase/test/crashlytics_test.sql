@@ -487,7 +487,8 @@ do $$
 declare
   v_session uuid := gen_random_uuid();
   v_session_item jsonb := test.item('session', jsonb_build_object('id', v_session, 'user_id', 'u-42',
-                            'at', test.iso(now() - interval '10 minutes'), 'last_seen_at', test.iso(now() - interval '1 minute')));
+                            'at', test.iso(now() - interval '10 minutes'), 'last_seen_at', test.iso(now() - interval '1 minute'),
+                            'engagement_ms', 540000));
   v_event jsonb := test.item('event', jsonb_build_object('session_id', v_session, 'user_id', 'u-42'));
   v_property jsonb := test.item('user_property', jsonb_build_object('session_id', v_session, 'user_id', 'u-42'));
   v_crash jsonb := test.item('crash', jsonb_build_object('session_id', v_session, 'user_id', 'u-42', 'fatal', true,
@@ -502,6 +503,7 @@ begin
   perform test.expect((select to_jsonb(s) - 'received_at' from public.crashlytics_sessions s),
                       jsonb_build_object('id', v_session, 'install_id', test.install(),
                                          'started_at', now() - interval '10 minutes', 'last_seen_at', now() - interval '1 minute',
+                                         'engagement_ms', 540000,
                                          'app_version', '1.4.0', 'app_build', '37', 'platform', 'android', 'user_id', 'u-42',
                                          'crashed', true),
                       'the session');
@@ -690,6 +692,9 @@ begin
     (test.item('session', jsonb_build_object('session_id', gen_random_uuid())), 'session session_id'),
     (test.item('session') - 'last_seen_at', 'session last_seen_at'),
     (test.item('session', '{"last_seen_at": "now"}'), 'session last_seen_at'),
+    (test.item('session', '{"engagement_ms": "5000"}'), 'session engagement_ms'),
+    (test.item('session', '{"engagement_ms": -1}'), 'session engagement_ms'),
+    (test.item('session', '{"engagement_ms": 9223372036854775808}'), 'session engagement_ms'),
     -- event
     (test.item('event') - 'name', 'event name'),
     (test.item('event', '{"name": 5}'), 'event name'),
@@ -760,6 +765,7 @@ begin
     (test.item('event', '{"user_id": 1e131071}'), 'user_id'),
     (test.item('event', '{"app": {"version": 1e131071}}'), 'app'),
     (test.item('session', '{"last_seen_at": 1e131071}'), 'session last_seen_at'),
+    (test.item('session', '{"engagement_ms": 1e131071}'), 'session engagement_ms'),
     (test.item('event', '{"name": 1e131071}'), 'event name'),
     (test.item('event', '{"params": {"value": 1e131071}}'), 'event params'),
     (test.item('user_property', '{"name": 1e131071}'), 'user_property name'),
@@ -1205,6 +1211,34 @@ begin
                                                                                 'last_seen_at', test.iso(now() - interval '1 hour')))));
   perform test.expect((select count(*) from public.crashlytics_sessions where last_seen_at = started_at and started_at = now()),
                       1::bigint, 'a last_seen_at before at is at');
+end
+$$;
+
+\echo '== engagement_ms never goes back, and is 0 from an app that does not send it'
+do $$
+declare
+  v_item jsonb := test.item('session', jsonb_build_object('at', test.iso(now() - interval '1 hour')));
+  v_seen interval;
+  v_sent jsonb;
+  v_stored bigint;
+begin
+  perform test.reset();
+  for v_seen, v_sent, v_stored in values
+    (interval '9 minutes', null::jsonb, 0::bigint),
+    (interval '8 minutes', 'null', 0),
+    (interval '7 minutes', '60000', 60000),
+    -- An older copy, late.
+    (interval '8 minutes', '50000', 60000),
+    -- Seen later with less: a broken client, not a shorter session.
+    (interval '6 minutes', '30000', 60000),
+    (interval '5 minutes', null, 60000),
+    (interval '4 minutes', '90000.4', 90000),
+    (interval '3 minutes', '9223372036854775807', 9223372036854775807) loop
+    perform test.ingest(jsonb_build_array(v_item || jsonb_build_object('last_seen_at', test.iso(now() - v_seen))
+                                          || case when v_sent is null then '{}' else jsonb_build_object('engagement_ms', v_sent) end));
+    perform test.expect((select engagement_ms from public.crashlytics_sessions), v_stored,
+                        format('after engagement_ms %s, seen %s ago', v_sent, v_seen));
+  end loop;
 end
 $$;
 
@@ -2352,17 +2386,18 @@ end
 $$;
 
 \echo '== running the script on a table an earlier version made adds the columns it lacks, once'
--- crashlytics_crashes as the first version made it, with a crash in it.
+-- The tables as the first version made them, with a crash and a session.
 do $$
 begin
   perform test.reset();
-  perform test.ingest(jsonb_build_array(test.item('crash', '{"id": "00000000-0000-4000-8000-000000000001"}')));
+  perform test.ingest(jsonb_build_array(test.item('crash', '{"id": "00000000-0000-4000-8000-000000000001"}'), test.item('session')));
 end
 $$;
 alter table public.crashlytics_crashes drop column app_package, drop column app_revision;
 alter table public.crashlytics_settings drop column source_url_template, drop column key_events,
   drop column dashboard_url, drop column max_alerts_per_hour;
 alter table public.crashlytics_installs drop column country;
+alter table public.crashlytics_sessions drop column engagement_ms;
 \ir ../crashlytics.sql
 \ir ../crashlytics.sql
 do $$
@@ -2388,6 +2423,7 @@ begin
   perform test.expect((select array_agg(app_package) from public.crashlytics_crashes where id <> '00000000-0000-4000-8000-000000000001'),
                       array['com.example.app'], 'kept for the next crash');
   perform test.expect((select country from public.crashlytics_installs), 'BR', 'country added, set by the next batch');
+  perform test.expect((select engagement_ms from public.crashlytics_sessions), 0::bigint, 'engagement_ms added, 0 for a session before it');
 end
 $$;
 

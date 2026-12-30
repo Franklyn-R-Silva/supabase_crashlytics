@@ -23,6 +23,8 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    // Null until something sets it.
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     printed = [];
     debugPrint = (message, {wrapWidth}) => printed.add(message ?? '');
   });
@@ -139,6 +141,7 @@ void main() {
           'at': '2026-12-11T12:00:00.000Z',
           'user_id': null,
           'last_seen_at': '2026-12-11T12:00:00.000Z',
+          'engagement_ms': 0,
         });
         expect(events(core, core.session.id), ['first_open', 'session_start']);
         expect(stored(core), isTrue);
@@ -360,6 +363,7 @@ void main() {
           'at': '2026-12-11T12:00:00.000Z',
           'user_id': null,
           'last_seen_at': '2026-12-11T12:03:00.000Z',
+          'engagement_ms': 0,
         });
         finish(async, core);
       });
@@ -403,6 +407,127 @@ void main() {
         expect(ingest.batches.last['items'], [
           containsPair('last_seen_at', '2026-12-11T12:05:10.000Z'),
         ]);
+        finish(async, core);
+      });
+    });
+  });
+
+  group('engagement', () {
+    List<Object?> engagement(CrashlyticsCore core) => [
+      for (final item in items(core))
+        if (item['type'] == 'session') item['engagement_ms'],
+    ];
+
+    test('counts the time resumed: the background pauses it', () {
+      fakeAsync((async) {
+        final (core, _) = start(async);
+        async.elapse(const Duration(minutes: 5));
+        lifecycle(toBackground);
+        async.elapse(const Duration(minutes: 10));
+        lifecycle(toForeground);
+        async.elapse(const Duration(seconds: 30));
+        // Not resumed: the app switcher, a system dialog.
+        lifecycle([AppLifecycleState.inactive]);
+        async.elapse(const Duration(seconds: 20));
+        lifecycle([AppLifecycleState.resumed]);
+        async.elapse(const Duration(seconds: 1));
+        lifecycle(toBackground);
+        async.flushMicrotasks();
+
+        expect(engagement(core), [0, 300000, 331000]);
+        finish(async, core);
+      });
+    });
+
+    test('starts again from 0 with a new session', () {
+      fakeAsync((async) {
+        final (core, module) = start(async);
+        async.elapse(const Duration(minutes: 5));
+        lifecycle(toBackground);
+        async.elapse(const Duration(minutes: 30));
+        lifecycle(toForeground);
+        async.elapse(const Duration(seconds: 7));
+        settle(async, core.flush());
+        expect(engagement(core), [0, 300000, 7000]);
+
+        // A session that starts while the app is open.
+        settle(async, module.resetAnalyticsData());
+        async.elapse(const Duration(seconds: 3));
+        settle(async, core.flush());
+        expect(engagement(core).last, 3000);
+        finish(async, core);
+      });
+    });
+
+    test('is 0 for a launch in the background, until the app is resumed', () {
+      fakeAsync((async) {
+        lifecycle(toBackground);
+        final (core, _) = start(async);
+        async.elapse(const Duration(minutes: 5));
+        settle(async, core.flush());
+        lifecycle(toForeground);
+        async.elapse(const Duration(seconds: 2));
+        settle(async, core.flush());
+
+        expect(engagement(core).first, 0);
+        expect(engagement(core).last, 2000);
+        finish(async, core);
+      });
+    });
+
+    test('leaves out the time with collection off', () {
+      fakeAsync((async) {
+        final (core, _) = start(
+          async,
+          options: const CrashlyticsOptions(analyticsCollectionEnabled: false),
+        );
+        void collect(bool enabled) {
+          settle(async, core.setEnabled(CollectionKind.analytics, enabled));
+          async.flushMicrotasks();
+        }
+
+        async.elapse(const Duration(minutes: 5));
+        collect(true);
+        async.elapse(const Duration(seconds: 3));
+        settle(async, core.flush());
+        expect(engagement(core), [3000]);
+
+        // Off and on again in the same session, resumed in between too.
+        async.elapse(const Duration(seconds: 2));
+        collect(false);
+        async.elapse(const Duration(minutes: 10));
+        lifecycle(toBackground);
+        lifecycle(toForeground);
+        async.elapse(const Duration(minutes: 10));
+        collect(true);
+        async.elapse(const Duration(seconds: 1));
+        settle(async, core.flush());
+        expect(engagement(core).last, 6000);
+        finish(async, core);
+      });
+    });
+
+    test('never goes back with the clock', () {
+      fakeAsync((async) {
+        var offset = Duration.zero;
+        ingest = FakeIngest();
+        final core = CrashlyticsCore(
+          ingest: ingest.call,
+          native: NativeBridge(supported: false),
+          appInfo: testApp,
+          deviceInfo: testDevice,
+          now: () => epoch.add(async.elapsed + offset),
+          random: Random(seed++),
+        );
+        settle(async, core.start([AnalyticsModule()]));
+        async.elapse(const Duration(seconds: 5));
+        settle(async, core.flush());
+        offset = const Duration(hours: -1);
+        settle(async, core.flush());
+        async.elapse(const Duration(seconds: 2));
+        settle(async, core.flush());
+
+        expect(engagement(core), [0, 5000, 5000, 7000]);
         finish(async, core);
       });
     });

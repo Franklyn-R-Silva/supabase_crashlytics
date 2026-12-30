@@ -484,6 +484,17 @@ String millis(Object? ms) {
       : '${(v / 1000).toStringAsFixed(2)} s';
 }
 
+/// [ms] milliseconds of use, as `45s`, `2m 05s` or `1h 04m`; `—` when there
+/// is none, as when no app version in the range sends it.
+String timeSpent(Object? ms) {
+  if (ms == null || ms == 0) return '—';
+  final s = ((ms as num) / 1000).round();
+  String two(int n) => n.toString().padLeft(2, '0');
+  if (s < 60) return '${s}s';
+  if (s < 3600) return '${s ~/ 60}m ${two(s % 60)}s';
+  return '${s ~/ 3600}h ${two(s % 3600 ~/ 60)}m';
+}
+
 /// A number as the database sent it, without a trailing `.0`; `—` for none.
 /// A sum can be larger than an int holds (and on the web every number is a
 /// double), so whole doubles are printed as they are, never converted.
