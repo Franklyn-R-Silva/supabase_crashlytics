@@ -225,6 +225,11 @@ alter table public.crashlytics_settings
   add column if not exists source_url_template text
     check (source_url_template ~ '^https://[^/?#{}[:space:]]+/' and char_length(source_url_template) <= 2048);
 
+-- How long the app was in the foreground in the session. Only moves forward;
+-- 0 from app versions that do not send it.
+alter table public.crashlytics_sessions
+  add column if not exists engagement_ms bigint not null default 0;
+
 -- The events that count as a conversion.
 alter table public.crashlytics_settings
   add column if not exists key_events text[] not null default '{}';
@@ -505,6 +510,11 @@ as $$
     when p_item ->> 'type' = 'session' then case
       when (p_item ->> 'session_id')::uuid is distinct from (p_item ->> 'id')::uuid then 'session session_id'
       when public.crashlytics_at(p_item -> 'last_seen_at') is null then 'session last_seen_at'
+      -- App versions from before it send none.
+      when coalesce(jsonb_typeof(p_item -> 'engagement_ms'), 'null') = 'null' then null
+      when not public.crashlytics_number_ok(p_item -> 'engagement_ms') then 'session engagement_ms'
+      -- Up to the largest bigint.
+      when (p_item -> 'engagement_ms')::numeric not between 0 and 9223372036854775807 then 'session engagement_ms'
     end
 
     when p_item ->> 'type' = 'event' then case
@@ -1156,9 +1166,9 @@ begin
   -- Sessions. The app sends a session again each time it is seen, so a batch
   -- may hold it more than once: the latest wins. Never another install's.
   insert into public.crashlytics_sessions as s
-         (id, install_id, started_at, last_seen_at, app_version, app_build, platform, user_id, crashed)
-  select x.id, v_install, x.started_at, greatest(x.started_at, x.last_seen_at), x.app ->> 'version', x.app ->> 'build',
-         v_device ->> 'platform', x.user_id,
+         (id, install_id, started_at, last_seen_at, engagement_ms, app_version, app_build, platform, user_id, crashed)
+  select x.id, v_install, x.started_at, greatest(x.started_at, x.last_seen_at), x.engagement_ms,
+         x.app ->> 'version', x.app ->> 'build', v_device ->> 'platform', x.user_id,
          -- Its fatal crash may have come first, in this batch or an earlier one.
          exists (select from public.crashlytics_crashes c
                   where c.session_id = x.id and c.fatal and c.install_id = v_install)
@@ -1166,6 +1176,7 @@ begin
                  (i.e ->> 'id')::uuid as id,
                  public.crashlytics_at(i.e -> 'at') as started_at,
                  public.crashlytics_at(i.e -> 'last_seen_at') as last_seen_at,
+                 coalesce((i.e ->> 'engagement_ms')::numeric::bigint, 0) as engagement_ms,
                  i.e ->> 'user_id' as user_id,
                  case when jsonb_typeof(i.e -> 'app') = 'object' then i.e -> 'app' else v_app end as app
             from jsonb_array_elements(v_items) with ordinality as i(e, n)
@@ -1173,7 +1184,8 @@ begin
            order by id, last_seen_at desc, i.n desc) x
    order by x.id
   on conflict (id) do update
-     set last_seen_at = excluded.last_seen_at, user_id = excluded.user_id, crashed = s.crashed or excluded.crashed
+     set last_seen_at = excluded.last_seen_at, engagement_ms = greatest(s.engagement_ms, excluded.engagement_ms),
+         user_id = excluded.user_id, crashed = s.crashed or excluded.crashed
    where s.install_id = excluded.install_id and s.last_seen_at < excluded.last_seen_at;
   get diagnostics v_count = row_count;
   v_accepted := v_accepted + v_count;
@@ -1666,6 +1678,9 @@ $$;
 --     range, those with no fatal crash in the range.
 --   crash_free_sessions: of the sessions that started in the range, those
 --     not crashed.
+--   engagement_ms: how long the app was in the foreground in the sessions
+--     that started in the range, on average per session and per user (of the
+--     crash_free_users total), to the millisecond; null when there are none.
 --   rate: crash_free / total to six decimals, null when total is 0.
 --   dau, wau, mau: installs with a session that started in the 24 hours,
 --     7 days or 30 days before p_to, whatever p_from is.
@@ -1681,6 +1696,7 @@ $$;
 --     the crash_free_users total that is among those users.
 -- {"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
 --  "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
+--  "engagement_ms": {"per_session": 40000, "per_user": 80000},
 --  "dau": 2, "wau": 3, "mau": 5, "crashes": 8, "fatal_crashes": 2, "new_issues": 2, "regressed_issues": 1,
 --  "daily": [{"day": "2026-03-01", "active_users": 2, "users": 2, "crash_free_users": 1,
 --             "sessions": 2, "crash_free_sessions": 1, "crashes": 2}, ...],
@@ -1701,7 +1717,7 @@ begin
   return (
     with sessions as (
       -- crashlytics_sessions_started_at_idx
-      select s.install_id, s.crashed, (s.started_at at time zone 'UTC')::date as day
+      select s.install_id, s.crashed, s.engagement_ms, (s.started_at at time zone 'UTC')::date as day
         from public.crashlytics_sessions s
        where s.started_at >= p_from and s.started_at < p_to
          and (p_platform is null or s.platform = p_platform)
@@ -1750,6 +1766,9 @@ begin
                                                                'rate', round(s.crash_free::numeric / nullif(s.total, 0), 6))
                                        from (select count(*) as total, count(*) filter (where not s.crashed) as crash_free
                                                from sessions s) s),
+             'engagement_ms', (select jsonb_build_object('per_session', round(avg(s.engagement_ms)),
+                                                         'per_user', round(sum(s.engagement_ms) / (select nullif(u.total, 0) from users u)))
+                                 from sessions s),
              'dau', a.dau, 'wau', a.wau, 'mau', a.mau,
              'crashes', (select count(*) from crashes),
              'fatal_crashes', (select count(*) from crashes c where c.fatal),

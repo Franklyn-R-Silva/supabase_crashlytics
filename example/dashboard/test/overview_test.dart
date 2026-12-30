@@ -52,6 +52,48 @@ void main() {
     expect(find.textContaining('Nothing was recorded'), findsNothing);
   });
 
+  testWidgets('the average engagement per session and per user', (
+    tester,
+  ) async {
+    await pumpPage(tester, OverviewPage(backend: backend, filter: march));
+    for (final (label, value) in [
+      ('Engagement per session', '40s'),
+      ('Engagement per user', '1m 20s'),
+    ]) {
+      expect(
+        find.descendant(
+          of: find.widgetWithText(StatTile, label),
+          matching: find.text(value),
+        ),
+        findsOneWidget,
+        reason: label,
+      );
+    }
+  });
+
+  testWidgets('no engagement time while no app version sends it', (
+    tester,
+  ) async {
+    (backend.answers['overview']! as Map<String, dynamic>)['engagement_ms'] = {
+      'per_session': 0,
+      'per_user': 0,
+    };
+    await pumpPage(tester, OverviewPage(backend: backend, filter: march));
+    expect(find.text('—'), findsNWidgets(2));
+    expect(find.textContaining('0 for older apps'), findsNWidgets(2));
+  });
+
+  testWidgets('no engagement where the project has an older script', (
+    tester,
+  ) async {
+    (backend.answers['overview']! as Map<String, dynamic>).remove(
+      'engagement_ms',
+    );
+    await pumpPage(tester, OverviewPage(backend: backend, filter: march));
+    expect(find.text('Crashes per day'), findsOneWidget);
+    expect(find.textContaining('Engagement'), findsNothing);
+  });
+
   testWidgets('users, sessions and crash-free users per country', (
     tester,
   ) async {
@@ -148,6 +190,7 @@ void main() {
     backend.answers['overview'] = {
       'crash_free_users': {'total': 0, 'crash_free': 0, 'rate': null},
       'crash_free_sessions': {'total': 0, 'crash_free': 0, 'rate': null},
+      'engagement_ms': {'per_session': null, 'per_user': null},
       'dau': 0,
       'wau': 0,
       'mau': 0,
@@ -169,7 +212,7 @@ void main() {
     };
     await pumpPage(tester, OverviewPage(backend: backend, filter: march));
     expect(find.textContaining('Nothing was recorded'), findsOneWidget);
-    expect(find.text('—'), findsNWidgets(2));
+    expect(find.text('—'), findsNWidgets(4));
     expect(find.textContaining('Key events'), findsNothing);
   });
 }

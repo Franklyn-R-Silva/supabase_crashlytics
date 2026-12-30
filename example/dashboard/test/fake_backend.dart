@@ -99,6 +99,7 @@ Map<String, Object> fixtures() => {
     '''{
     "crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
     "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
+    "engagement_ms": {"per_session": 40000, "per_user": 80000},
     "dau": 2, "wau": 3, "mau": 5, "crashes": 8, "fatal_crashes": 2, "new_issues": 2, "regressed_issues": 1,
     "daily": [
       {"day": "2026-03-01", "active_users": 2, "users": 2, "crash_free_users": 1, "sessions": 2, "crash_free_sessions": 1, "crashes": 2},

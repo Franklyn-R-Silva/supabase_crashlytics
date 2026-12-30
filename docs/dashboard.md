@@ -40,7 +40,7 @@ your data.
 
 | Page | What it shows |
 |---|---|
-| Overview | Crash-free users and sessions, active users over 1, 7 and 30 days, crashes, new and regressed issues, the [key events](#key-events), charts per day, and users, sessions and crash-free users per [country](database.md#countries). |
+| Overview | Crash-free users and sessions, active users over 1, 7 and 30 days, the average [engagement time](analytics.md#sessions) per session and per user, crashes, new and regressed issues, the [key events](#key-events), charts per day, and users, sessions and crash-free users per [country](database.md#countries). |
 | Crashes | Issues by crashes or by users, filtered by status and searched by title, exception type or file. An issue's versions, devices and OS versions; its crashes, each with its stack trace as frames, [linked to your source](#source-links), or as raw text (the symbolicated one when there is one), custom keys and logs; its status and notes. |
 | Analytics | Events per day and by name, each event's parameters and their values, the star that marks a [key event](#key-events), and the user properties of the users with a session in the range. |
 | Performance | App start, HTTP requests, screens and custom traces with their p50, p90 and p95, HTTP errors and slow and frozen frames; for each trace, per day, app version, attribute and metric. |
@@ -51,6 +51,10 @@ of them, and the same platform and app version filters. What each number
 counts exactly is in [Dashboard SQL](dashboard-sql.md). "Users" are installs,
 and active users are installs with a session in the window, so installs with
 analytics off are not counted ([Analytics](analytics.md#consent)).
+
+Sessions of app versions that do not send the engagement time count as 0, so
+its averages are too low until users update: filter by a version that sends
+it. They show `—` when there is none at all.
 
 Closing an issue in the Crashes page marks it fixed: a crash that happened
 after that reopens it as `regressed`. Muting it keeps it quiet whatever
@@ -301,8 +305,8 @@ PagerDuty or Jira.
   `crashlytics_admins`: run the SQL the page shows, then Check again.
 - **"This project's SQL is older than this page".** The hosted page is newer
   than the project's SQL. [Upgrade](database.md#upgrade) it; until then,
-  frames show without links, no event can be marked as a key event, and there
-  are no alerts.
+  frames show without links, no event can be marked as a key event, the
+  Overview has no engagement time, and there are no alerts.
 - **Every page is empty.** The range is before your first data, or the
   platform or version filter matches nothing.
 - **No alert arrives.** The Settings page says when `pg_net` is not enabled, and

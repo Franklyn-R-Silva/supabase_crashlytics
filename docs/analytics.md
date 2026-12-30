@@ -238,7 +238,11 @@ Each session logs a `session_start` event and records a `session` item when
 it starts and again before every flush, so the item rides along with sends
 that happen anyway and never makes a call of its own. Its `last_seen_at` is
 the time of the last flush; going to the background flushes, so it ends as
-the time the user left the app. Every event, crash and trace
+the time the user left the app. Its `engagement_ms` is how long the app was
+in the foreground until then: the time in the background does not count,
+nor does the time the app is `inactive` (behind a system dialog, or in a
+window without focus) or analytics is [off](#consent). The dashboard shows
+its average per session and per user. Every event, crash and trace
 carries the id of its session, so you can see in SQL what a user did before a
 crash:
 

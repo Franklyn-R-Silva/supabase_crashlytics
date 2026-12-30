@@ -5,8 +5,8 @@ import 'backend.dart';
 import 'filter.dart';
 import 'widgets.dart';
 
-/// Crash-free users and sessions, active users, crashes, issues and key events
-/// (`crashlytics_dash_overview`).
+/// Crash-free users and sessions, active users, engagement time, crashes,
+/// issues and key events (`crashlytics_dash_overview`).
 class OverviewPage extends StatelessWidget {
   /// The overview of [backend] for [filter].
   const OverviewPage({super.key, required this.backend, required this.filter});
@@ -37,6 +37,7 @@ class OverviewPage extends StatelessWidget {
               ? null
               : 100 * (day[part] as num) / (day[total] as num),
       ];
+      const engagementCaption = 'average; 0 for older apps';
       return ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -59,6 +60,20 @@ class OverviewPage extends StatelessWidget {
             StatTile('Active users, last day', '${d['dau']}'),
             StatTile('Active users, 7 days', '${d['wau']}'),
             StatTile('Active users, 30 days', '${d['mau']}'),
+            // Missing on a project that has not run the script again.
+            if (d['engagement_ms']
+                case final Map<String, dynamic> engagement) ...[
+              StatTile(
+                'Engagement per session',
+                timeSpent(engagement['per_session']),
+                caption: engagementCaption,
+              ),
+              StatTile(
+                'Engagement per user',
+                timeSpent(engagement['per_user']),
+                caption: engagementCaption,
+              ),
+            ],
             StatTile(
               'Crashes',
               '${d['crashes']}',

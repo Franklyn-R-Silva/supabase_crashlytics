@@ -70,6 +70,7 @@ The Overview page.
 ```json
 {"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
  "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
+ "engagement_ms": {"per_session": 40000, "per_user": 80000},
  "dau": 2, "wau": 3, "mau": 4, "crashes": 8, "fatal_crashes": 2,
  "new_issues": 2, "regressed_issues": 1,
  "daily": [{"day": "2026-03-01", "active_users": 2, "users": 2, "crash_free_users": 1,
@@ -84,6 +85,7 @@ The Overview page.
 | `crash_free_users.crash_free` | Of those, the ones with no fatal crash in the range. |
 | `crash_free_sessions.total` | Sessions that started in the range. |
 | `crash_free_sessions.crash_free` | Of those, the ones not marked `crashed` (no fatal crash of that session ever arrived). |
+| `engagement_ms.per_session`, `per_user` | How long the app was in the foreground in those sessions, in milliseconds: the average per session, and per user of `crash_free_users.total`. `null` when there are none. Sessions of app versions that do not send it count as 0, so filter by a version that does. |
 | `rate` | `crash_free / total`, to six decimals; `null` when `total` is 0. |
 | `dau`, `wau`, `mau` | Installs with a session that started in the 24 hours, 7 days or 30 days before `p_to`, whatever `p_from` is. Events do not count: reading the events table for a 30-day MAU on every load would be the slowest query of the dashboard. |
 | `crashes`, `fatal_crashes` | Crashes in the range, and how many of them were fatal. |

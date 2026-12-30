@@ -5,6 +5,16 @@ import 'package:supabase_crashlytics_dashboard/src/widgets.dart';
 import 'support.dart';
 
 void main() {
+  test('timeSpent, by seconds, minutes and hours', () {
+    expect(timeSpent(null), '—');
+    expect(timeSpent(0), '—');
+    expect(timeSpent(1000), '1s');
+    expect(timeSpent(59499), '59s');
+    expect(timeSpent(59500), '1m 00s');
+    expect(timeSpent(125000), '2m 05s');
+    expect(timeSpent(3840000), '1h 04m');
+  });
+
   group('the y axis of a daily chart', () {
     Future<List<String>> labels(
       WidgetTester tester,

@@ -59,7 +59,7 @@ which jsonb cannot hold.
 
 | Item | Limit | Where | Past it |
 |---|---|---|---|
-| `session` | `session_id` equals `id`; `last_seen_at` a valid time like `at` (earlier than `at` is stored as `at`) | Server | Rejected: `session session_id`, `session last_seen_at` |
+| `session` | `session_id` equals `id`; `last_seen_at` a valid time like `at` (earlier than `at` is stored as `at`); `engagement_ms` absent, `null` or a number from 0 to 9223372036854775807 | Server | Rejected: `session session_id`, `session last_seen_at`, `session engagement_ms` |
 | `event` | `name` matches `^[A-Za-z][A-Za-z0-9_]{0,39}$` (1 to 40 characters) | Server and client | Rejected: `event name`; refused by `logEvent` |
 | `event` | `first_open`, `session_start`, `screen_view`, `app_update` are logged by the package only | Client | Refused by `logEvent`; the server accepts them |
 | `event` | `params`: at most 25 keys (default parameters included) matching the name pattern; values strings of at most 100 characters, numbers or booleans; no `null`, objects or lists | Server and client | Rejected: `event params`; refused by `logEvent` |

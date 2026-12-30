@@ -31,8 +31,9 @@ end
 $$;
 
 -- Ids are md5 of a name, so the tests can name them.
-create function test.dash_session(p_name text, p_at text) returns jsonb language sql as $$
-  select test.item('session', jsonb_build_object('id', md5(p_name)::uuid, 'at', p_at, 'last_seen_at', p_at))
+create function test.dash_session(p_name text, p_at text, p_engagement_ms integer default null) returns jsonb language sql as $$
+  select test.item('session', jsonb_build_object('id', md5(p_name)::uuid, 'at', p_at, 'last_seen_at', p_at,
+                                                 'engagement_ms', p_engagement_ms))
 $$;
 
 create function test.dash_event(p_session text, p_at text, p_name text, p_params jsonb) returns jsonb language sql as $$
@@ -166,6 +167,7 @@ $$;
 --   C: http 400 ms D2 "0" (no response, no bytes), screen /cart 3000 ms D2 (frames 180/9/1)
 --   F: http 10000 ms 02-20, outside R.
 -- Countries, from the locale: C is BR, D has none, the others are US.
+-- Engagement, in seconds: s1 60, s2 30, s4 90, s5 15, s6 45; the others send none.
 -- User properties: A plan=pro level=3, B plan=free, C plan=pro, D plan=pro, F plan=free.
 -- Issue 3 is closed before z2 arrives, so it is regressed. k2 is symbolicated.
 \echo '== the fixture, sent through crashlytics_ingest'
@@ -178,8 +180,8 @@ begin
   insert into public.crashlytics_admins (user_id) values (md5('alice')::uuid);
 
   perform test.dash_ingest('A', 'android', '1.4.0', 'Pixel 8', '15 (API 35)', jsonb_build_array(
-    test.dash_session('s1', '2026-03-01T10:00:00Z'),
-    test.dash_session('s2', '2026-03-02T09:00:00Z'),
+    test.dash_session('s1', '2026-03-01T10:00:00Z', 60000),
+    test.dash_session('s2', '2026-03-02T09:00:00Z', 30000),
     test.dash_session('s3', '2026-03-03T12:00:00Z'),
     test.dash_event('s1', '2026-03-01T10:05:00Z', 'purchase', '{"value": 10, "currency": "BRL"}'),
     test.dash_event('s2', '2026-03-02T09:10:00Z', 'purchase', '{"value": 20, "currency": "BRL"}'),
@@ -194,8 +196,8 @@ begin
     test.dash_property('plan', 'pro'),
     test.dash_property('level', '3')));
   perform test.dash_ingest('B', 'android', '1.4.0', 'Pixel 7', '14 (API 34)', jsonb_build_array(
-    test.dash_session('s4', '2026-03-01T11:00:00Z'),
-    test.dash_session('s5', '2026-03-03T08:00:00Z'),
+    test.dash_session('s4', '2026-03-01T11:00:00Z', 90000),
+    test.dash_session('s5', '2026-03-03T08:00:00Z', 15000),
     test.dash_event('s4', '2026-03-01T11:05:00Z', 'purchase', '{"value": 10, "currency": "USD"}'),
     test.dash_event('s5', '2026-03-03T08:01:00Z', 'screen_view', '{"screen_name": "/home"}'),
     test.dash_crash('k2', 's5', '2026-03-03T08:10:00Z', '1', true),
@@ -206,7 +208,7 @@ begin
     test.dash_trace('2026-03-03T08:05:00Z', 'custom', 'checkout', 110),
     test.dash_property('plan', 'free')));
   perform test.dash_ingest('C', 'ios', '1.5.0', 'iPhone15,2', '18.2', jsonb_build_array(
-    test.dash_session('s6', '2026-03-02T14:00:00Z'),
+    test.dash_session('s6', '2026-03-02T14:00:00Z', 45000),
     test.dash_event('s6', '2026-03-02T14:01:00Z', 'purchase', '{"value": 30, "currency": "BRL", "first": true}'),
     test.dash_event('s6', '2026-03-02T14:02:00Z', 'screen_view', '{"screen_name": "/cart"}'),
     test.dash_crash('k4', 's6', '2026-03-02T14:05:00Z', '2', false),
@@ -365,10 +367,11 @@ begin
   -- active.
   -- Crashes in R: k1, k3, k2 (issue 1), k4..k7 (issue 2), z2 (issue 3) = 8,
   -- k1 and k2 fatal. New: issues 1 and 2 (issue 3 was first seen on 02-15).
-  -- Regressed: issue 3.
+  -- Regressed: issue 3. Engagement: 240 s in 6 sessions of 3 users.
   v := public.crashlytics_dash_overview(v_from, v_to);
   perform test.expect(v - 'daily' - 'countries', '{"crash_free_users": {"total": 3, "crash_free": 1, "rate": 0.333333},
                                      "crash_free_sessions": {"total": 6, "crash_free": 4, "rate": 0.666667},
+                                     "engagement_ms": {"per_session": 40000, "per_user": 80000},
                                      "dau": 2, "wau": 3, "mau": 4, "crashes": 8, "fatal_crashes": 2,
                                      "new_issues": 2, "regressed_issues": 1, "key_events": []}'::jsonb, 'overview of R');
   -- D1: active A, B; users A, B, crash-free B (A had k1 that day); sessions
@@ -394,9 +397,11 @@ begin
   -- Android: users A, B, both with a fatal crash: 0/2; sessions s1..s5,
   -- crash-free s2, s3, s4: 3/5. dau A, B; wau A, B; mau A, B, D. Crashes
   -- k1, k2, k3, z2. New: issue 1 (issue 2 is iOS only). Regressed: issue 3.
+  -- Engagement: 195 s.
   v := public.crashlytics_dash_overview(v_from, v_to, 'android');
   perform test.expect(v - 'daily' - 'countries', '{"crash_free_users": {"total": 2, "crash_free": 0, "rate": 0},
                                      "crash_free_sessions": {"total": 5, "crash_free": 3, "rate": 0.6},
+                                     "engagement_ms": {"per_session": 39000, "per_user": 97500},
                                      "dau": 2, "wau": 2, "mau": 3, "crashes": 4, "fatal_crashes": 2,
                                      "new_issues": 1, "regressed_issues": 1, "key_events": []}'::jsonb,
                       'overview of R on android');
@@ -404,12 +409,14 @@ begin
   v := public.crashlytics_dash_overview(v_from, v_to, null, '1.5.0');
   perform test.expect(v - 'daily' - 'countries', '{"crash_free_users": {"total": 1, "crash_free": 1, "rate": 1},
                                      "crash_free_sessions": {"total": 1, "crash_free": 1, "rate": 1},
+                                     "engagement_ms": {"per_session": 45000, "per_user": 45000},
                                      "dau": 0, "wau": 1, "mau": 1, "crashes": 4, "fatal_crashes": 0,
                                      "new_issues": 1, "regressed_issues": 0, "key_events": []}'::jsonb, 'overview of R for 1.5.0');
   -- Nothing matches: no rate, and a day for each day all the same.
   v := public.crashlytics_dash_overview(v_from, v_to, 'ios', '1.4.0');
   perform test.expect(v, '{"crash_free_users": {"total": 0, "crash_free": 0, "rate": null},
                            "crash_free_sessions": {"total": 0, "crash_free": 0, "rate": null},
+                           "engagement_ms": {"per_session": null, "per_user": null},
                            "dau": 0, "wau": 0, "mau": 0, "crashes": 0, "fatal_crashes": 0,
                            "new_issues": 0, "regressed_issues": 0, "key_events": [], "countries": [], "daily": [
     {"day": "2026-03-01", "active_users": 0, "users": 0, "crash_free_users": 0, "sessions": 0, "crash_free_sessions": 0, "crashes": 0},
@@ -423,6 +430,7 @@ begin
   v := public.crashlytics_dash_overview(v_from + interval '1 day', v_from + interval '2 days');
   perform test.expect(v, '{"crash_free_users": {"total": 2, "crash_free": 2, "rate": 1},
                            "crash_free_sessions": {"total": 2, "crash_free": 2, "rate": 1},
+                           "engagement_ms": {"per_session": 37500, "per_user": 37500},
                            "dau": 2, "wau": 3, "mau": 4, "crashes": 5, "fatal_crashes": 0,
                            "new_issues": 1, "regressed_issues": 0, "key_events": [],
                            "countries": [{"country": "BR", "users": 1, "crash_free_users": 1, "sessions": 1},

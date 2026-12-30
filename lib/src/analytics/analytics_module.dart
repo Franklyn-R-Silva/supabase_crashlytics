@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
 import '../core/core.dart';
 import '../core/ids.dart';
@@ -13,7 +14,8 @@ import 'event_validation.dart';
 ///
 /// Each session gets a `session` item when it starts, recorded again before
 /// every flush so that each send carries the time the session was last
-/// seen, and the automatic events of [dueAutomaticEvents]. Both also run
+/// seen and its engagement (how long the app was resumed in it), and the
+/// automatic events of [dueAutomaticEvents]. Both also run
 /// when analytics collection is turned on, so an app that asks for consent
 /// first still gets them.
 class AnalyticsModule extends CrashlyticsModule {
@@ -30,16 +32,33 @@ class AnalyticsModule extends CrashlyticsModule {
   var _defaults = <String, Object>{};
   // Decided this run, ahead of the stored flags, which follow the queue.
   AutomaticEventsState? _decided;
+  // How long the app was resumed in this session with analytics on, counted
+  // up to _resumedAt, which is null while either is not so.
+  var _engagement = Duration.zero;
+  DateTime? _resumedAt;
 
   @override
   Future<void> attach(CrashlyticsCore core) async => _core = core;
 
   @override
-  void onSessionStart(CrashlyticsSession session) => _sessionSeen();
+  void onSessionStart(CrashlyticsSession session) {
+    _engagement = Duration.zero;
+    _setResumed(WidgetsBinding.instance.lifecycleState);
+    _sessionSeen();
+  }
+
+  @override
+  void onLifecycleChange(AppLifecycleState state) {
+    _countEngagement();
+    _setResumed(state);
+  }
 
   @override
   void onConsentChange(CollectionKind kind, bool enabled) {
-    if (kind == CollectionKind.analytics && enabled) _sessionSeen();
+    if (kind != CollectionKind.analytics) return;
+    _countEngagement();
+    _setResumed(WidgetsBinding.instance.lifecycleState);
+    if (enabled) _sessionSeen();
   }
 
   // The session rides along with every send, which the core makes anyway
@@ -181,13 +200,30 @@ class AnalyticsModule extends CrashlyticsModule {
     await queued['session_start'];
   }
 
+  void _setResumed(AppLifecycleState? state) => _resumedAt =
+      state == AppLifecycleState.resumed &&
+          _core.isEnabled(CollectionKind.analytics)
+      ? _core.now()
+      : null;
+
+  void _countEngagement() {
+    final since = _resumedAt;
+    if (since == null) return;
+    final now = _core.now();
+    // The wall clock can go back; the database refuses a negative time.
+    if (now.isAfter(since)) _engagement += now.difference(since);
+    _resumedAt = now;
+  }
+
   // Replaces the session's queued item, if any: the queue keeps one per id.
   Future<void> _recordSession() {
+    _countEngagement();
     final session = _core.session;
     return _core.record('session', {
       'id': session.id,
       'at': isoTimestamp(session.startedAt),
       'last_seen_at': isoTimestamp(_core.now()),
+      'engagement_ms': _engagement.inMilliseconds,
     });
   }
 
