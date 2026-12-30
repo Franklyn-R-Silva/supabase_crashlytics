@@ -31,7 +31,7 @@ void main() {
     connected = [];
   });
 
-  Future<void> start(WidgetTester tester, {Object? fail}) async {
+  Future<void> start(WidgetTester tester, {Object? fail, Uri? page}) async {
     useLargeWindow(tester);
     await tester.pumpWidget(
       DashboardApp(
@@ -40,6 +40,7 @@ void main() {
           if (fail != null) throw fail;
           return backend;
         },
+        page: page,
       ),
     );
     await tester.pumpAndSettle();
@@ -260,6 +261,27 @@ void main() {
         expect(backend.returnUrlCleared, isFalse);
       },
     );
+
+    testWidgets('the link of an alert opens its issue after sign-in, once', (
+      tester,
+    ) async {
+      await start(tester, page: Uri.parse('https://example.com/?issue=42'));
+      expect(backend.calls, isEmpty);
+      // A sign-in link comes back to a new page, without the query.
+      await tester.pumpWidget(const SizedBox());
+      await start(tester, page: Uri.parse('https://example.com/?code=c0de'));
+      await signIn(tester, 'secret');
+      expect(backend.last('issue')['p_issue_id'], 42);
+      expect(backend.returnUrlCleared, isTrue);
+      expect(find.text('cart.dart - CartPage.build'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Overview'), findsWidgets);
+      await tester.pumpWidget(const SizedBox());
+      await start(tester);
+      expect(backend.calls.where((c) => c.$1 == 'issue'), hasLength(1));
+    });
 
     testWidgets('signing out goes back to signing in', (tester) async {
       backend.userId = 'u-1';

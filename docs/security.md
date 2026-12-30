@@ -18,7 +18,7 @@ With the anon key, signed in or not:
   they themselves are in `crashlytics_admins`, and the `crashlytics_dash_*`
   functions, which answer `42501` before reading anything unless they are.
 - **They cannot read or write any table.** Row level security is on with no
-  policies on all nine tables, and `anon` and `authenticated` have no
+  policies on all eleven tables, and `anon` and `authenticated` have no
   privilege on them. Nobody can list crashes, events, installs or admins from
   an app.
 - **They cannot read the views.** The five Studio views are
@@ -85,6 +85,12 @@ Write junk, within the limits:
   from another install is never updated.
 - **Volume.** Each made-up install can send 60 calls of 2 MiB a minute by
   default. Your database grows until pruning catches up.
+- **Alerts.** A made-up new issue [alerts](dashboard.md#alerts) your channels
+  like a real one, with a title and message of their choice. It cannot ping
+  anyone or hide a link behind other text in Slack and Discord, and at most
+  `max_alerts_per_hour` (default 30) alerts are sent an hour. Once a flood used
+  them up, real new issues do not alert until the hour is over; they are on
+  the dashboard, and the log says `capped`.
 
 They cannot read anything, sign in as anyone, change an issue's status or
 notes, or delete data.
@@ -173,8 +179,9 @@ make the data trustworthy: keep pruning on.
 
 ## The service role key
 
-`service_role` reads every table and view, and calls
-`crashlytics_unsymbolicated`, `crashlytics_symbolicate` and
+`service_role` reads every view and every table but
+`crashlytics_alert_targets`, whose webhook URLs and headers are secrets, and
+calls `crashlytics_unsymbolicated`, `crashlytics_symbolicate` and
 `crashlytics_prune`. It cannot write the tables by hand, call
 `crashlytics_ingest`, or call the `crashlytics_dash_*` functions.
 
@@ -193,8 +200,12 @@ An admin sees everything: user ids, custom keys, logs, event parameters. Make
 admins only of people who may see that ([Database](database.md#dashboard-admins)).
 Admins can change an issue's status and notes, and, for every admin, the
 address that the frames of a crash link to
-([Source links](dashboard.md#source-links)) and which events are
-[key events](dashboard.md#key-events); nothing else.
+([Source links](dashboard.md#source-links)), which events are
+[key events](dashboard.md#key-events), and where [alerts](dashboard.md#alerts)
+go; nothing else. They choose any `https://` host name for an alert, and your
+database makes the request, so add only admins you trust with that. The
+dashboard shows only the host and last 4 characters of a target's URL and
+never its headers; in the database both are plain text, for `postgres`.
 
 ## On the device
 

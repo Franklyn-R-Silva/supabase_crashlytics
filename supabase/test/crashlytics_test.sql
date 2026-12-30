@@ -194,8 +194,10 @@ $$;
 create function test.reset() returns void language plpgsql as $$
 begin
   truncate public.crashlytics_installs, public.crashlytics_sessions, public.crashlytics_events,
-           public.crashlytics_crashes, public.crashlytics_issues, public.crashlytics_traces, public.crashlytics_geoip;
-  update public.crashlytics_settings set retention_days = 90, max_calls_per_minute = 1000000;
+           public.crashlytics_crashes, public.crashlytics_issues, public.crashlytics_traces, public.crashlytics_geoip,
+           public.crashlytics_alert_targets, public.crashlytics_alerts;
+  update public.crashlytics_settings
+     set retention_days = 90, max_calls_per_minute = 1000000, dashboard_url = null, max_alerts_per_hour = 30;
 end
 $$;
 
@@ -224,14 +226,18 @@ declare
   v_tables regclass[] := array['public.crashlytics_settings', 'public.crashlytics_installs', 'public.crashlytics_sessions',
                                'public.crashlytics_events', 'public.crashlytics_issues', 'public.crashlytics_crashes',
                                'public.crashlytics_traces', 'public.crashlytics_admins',
-                               'public.crashlytics_geoip']::regclass[];
+                               'public.crashlytics_geoip', 'public.crashlytics_alert_targets',
+                               'public.crashlytics_alerts']::regclass[];
   v_all text := 'select, insert, update, delete, truncate, references, trigger';
-  v_dash text := 'crashlytics_dash_event crashlytics_dash_events crashlytics_dash_issue crashlytics_dash_issue_crashes '
-                 'crashlytics_dash_issues crashlytics_dash_overview crashlytics_dash_performance crashlytics_dash_set_issue '
-                 'crashlytics_dash_set_key_event crashlytics_dash_set_settings crashlytics_dash_settings crashlytics_dash_trace crashlytics_dash_user_properties';
+  v_dash text := 'crashlytics_dash_alert_targets crashlytics_dash_delete_alert_target '
+                 'crashlytics_dash_event crashlytics_dash_events crashlytics_dash_issue crashlytics_dash_issue_crashes '
+                 'crashlytics_dash_issues crashlytics_dash_overview crashlytics_dash_performance '
+                 'crashlytics_dash_set_alert_target crashlytics_dash_set_issue '
+                 'crashlytics_dash_set_key_event crashlytics_dash_set_settings crashlytics_dash_settings '
+                 'crashlytics_dash_test_alert_target crashlytics_dash_trace crashlytics_dash_user_properties';
 begin
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
-                         and proname like 'crashlytics\_%'), 34::bigint, 'functions, no duplicates');
+                         and proname like 'crashlytics\_%'), 42::bigint, 'functions, no duplicates');
   perform test.expect((select bool_and(relrowsecurity) from pg_class where oid = any (v_tables)), true, 'RLS on every table');
   perform test.expect((select count(*) from pg_policies where tablename like 'crashlytics\_%'), 0::bigint, 'policies');
   perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
@@ -240,7 +246,7 @@ begin
                       null, 'functions without an empty search_path');
   perform test.expect((select string_agg(proname, ' ' order by proname) from pg_proc
                         where pronamespace = 'public'::regnamespace and proname like 'crashlytics\_%' and prosecdef),
-                      v_dash || ' crashlytics_ingest crashlytics_is_admin crashlytics_prune crashlytics_symbolicate',
+                      v_dash || ' crashlytics_ingest crashlytics_is_admin crashlytics_issue_alert crashlytics_prune crashlytics_symbolicate',
                       'security definer functions');
 
   -- Who may call what, the same in both passes.
@@ -261,7 +267,8 @@ begin
                           and a.grantee = 0),
                       null, 'functions anyone may call');
 
-  -- Tables: nothing for anon and authenticated, select for service_role.
+  -- Tables: nothing for anon and authenticated, select for service_role on all
+  -- but the alert targets, whose URLs are secrets.
   perform test.expect((select string_agg(c.relname || ':' || r.rolname, ' ') from pg_class c, pg_roles r
                         where c.oid = any (v_tables) and r.rolname in ('anon', 'authenticated')
                           and has_table_privilege(r.rolname, c.oid, v_all)),
@@ -270,11 +277,14 @@ begin
                         where c.oid = any (v_tables) and a.grantee = 'service_role'::regrole),
                       'SELECT', 'table privileges of service_role');
   perform test.expect((select count(*) from pg_class c, aclexplode(c.relacl) a
-                        where c.oid = any (v_tables) and a.grantee = 'service_role'::regrole), 9::bigint,
-                      'service_role reads every table');
-  perform test.expect((select string_agg(r.rolname, ' ') from pg_roles r
-                        where r.rolname in ('anon', 'authenticated', 'service_role')
-                          and has_sequence_privilege(r.rolname, 'public.crashlytics_issues_id_seq', 'usage, select, update')),
+                        where c.oid = any (v_tables) and a.grantee = 'service_role'::regrole), 10::bigint,
+                      'service_role reads every table but one');
+  perform test.expect(has_table_privilege('service_role', 'public.crashlytics_alert_targets', v_all), false,
+                      'service_role and the alert targets');
+  perform test.expect((select string_agg(s.relname || ':' || r.rolname, ' ') from pg_class s, pg_roles r
+                        where s.relkind = 'S' and s.relnamespace = 'public'::regnamespace and s.relname like 'crashlytics\_%'
+                          and r.rolname in ('anon', 'authenticated', 'service_role')
+                          and has_sequence_privilege(r.rolname, s.oid, 'usage, select, update')),
                       null, 'sequence privileges');
 
   perform test.expect((select count(*) from pg_indexes where schemaname = 'public' and indexdef in (
@@ -299,14 +309,14 @@ declare
   -- A column of each table, for the update.
   v_columns jsonb := '{"settings": "retention_days", "installs": "user_id", "sessions": "user_id", "events": "name",
                        "issues": "notes", "crashes": "title", "traces": "name", "admins": "user_id",
-                       "geoip": "country"}';
+                       "geoip": "country", "alert_targets": "url", "alerts": "status"}';
 begin
   perform test.reset();
   perform test.ingest(jsonb_build_array(test.item('session'), test.item('event'), test.item('crash'), test.item('trace')));
   foreach v_role in array array['anon', 'authenticated'] loop
     perform test.act_as(v_role, case when v_role = 'authenticated' then md5('alice')::uuid end);
     foreach v_table in array array['settings', 'installs', 'sessions', 'events', 'issues', 'crashes', 'traces', 'admins',
-                                   'geoip'] loop
+                                   'geoip', 'alert_targets', 'alerts'] loop
       perform test.expect_error(format('select * from public.crashlytics_%s', v_table), '42501');
       perform test.expect_error(format('insert into public.crashlytics_%s default values', v_table), '42501');
       perform test.expect_error(format('update public.crashlytics_%1$s set %2$I = %2$I', v_table, v_columns ->> v_table),
@@ -331,10 +341,11 @@ begin
 
   perform test.act_as('service_role');
   foreach v_table in array array['settings', 'installs', 'sessions', 'events', 'issues', 'crashes', 'traces', 'admins',
-                                   'geoip'] loop
+                                   'geoip', 'alerts'] loop
     execute format('select count(*) from public.crashlytics_%s', v_table);
     perform test.expect_error(format('delete from public.crashlytics_%s', v_table), '42501');
   end loop;
+  perform test.expect_error('select * from public.crashlytics_alert_targets', '42501');
   perform test.expect_error('update public.crashlytics_issues set crash_count = 0', '42501');
   perform test.expect_error('select public.crashlytics_ingest(''{}'')', '42501');
   perform public.crashlytics_unsymbolicated();
@@ -1724,6 +1735,10 @@ begin
     test.item('crash', jsonb_build_object('fingerprint', v_b, 'at', v_old))));
   perform test.ingest(jsonb_build_array(test.item('user_property')), md5('old')::uuid);
   perform test.ingest(jsonb_build_array(test.item('user_property')), md5('kept')::uuid);
+  insert into public.crashlytics_alert_targets (name, kind, url) values ('ci', 'webhook', 'https://ci.acme.dev/');
+  insert into public.crashlytics_alerts (issue_id, target_id, event, status, created_at)
+  select (test.issue(f)).id, t.id, 'new', 'sent', a::timestamptz
+    from public.crashlytics_alert_targets t, (values (v_a, v_old), (v_a, v_kept), (v_b, v_kept)) x(f, a);
   update public.crashlytics_installs set last_seen_at = v_old::timestamptz where install_id = md5('old')::uuid;
   update public.crashlytics_installs set last_seen_at = v_kept::timestamptz where install_id = md5('kept')::uuid;
 
@@ -1748,6 +1763,9 @@ begin
                       'the issue that keeps crashes counts two, and keeps when it was seen');
   perform test.expect((select count(*) from public.crashlytics_issues where fingerprint = v_b), 0::bigint,
                       'the issue left with none is deleted');
+  perform test.expect((select string_agg(left(i.fingerprint, 1) || ':' || a.created_at, ' ')
+                         from public.crashlytics_alerts a join public.crashlytics_issues i on i.id = a.issue_id),
+                      'a:' || (now() - interval '30 days'), 'the alerts older than that, and those of a deleted issue, are gone');
   perform test.expect_counts_true();
 
   update public.crashlytics_settings set retention_days = 31;
@@ -1942,6 +1960,333 @@ end
 $$;
 
 -- =============================================================================
+-- Alerts
+-- =============================================================================
+
+-- Adds an alert target; every other column has its default.
+create function test.target(p_name text, p_kind text default 'webhook', p_url text default 'https://ci.acme.dev/hook?key=s3cret')
+returns bigint language sql as $$
+  insert into public.crashlytics_alert_targets (name, kind, url) values (p_name, p_kind, p_url) returning id
+$$;
+
+create function test.crash(p_issue text, p_fields jsonb default '{}') returns jsonb language sql as $$
+  select test.item('crash', jsonb_build_object('fingerprint', repeat(p_issue, 64)) || p_fields)
+$$;
+
+-- Every alert, as "<issue> <event> <target> <status>".
+create function test.alerts() returns text language sql as $$
+  select coalesce(string_agg(concat_ws(' ', left(i.fingerprint, 1), a.event, t.name, a.status), ', ' order by a.id), '')
+    from public.crashlytics_alerts a
+    join public.crashlytics_issues i on i.id = a.issue_id
+    join public.crashlytics_alert_targets t on t.id = a.target_id
+$$;
+
+\echo '== without pg_net an alert is logged as no_sender, and the crash is stored'
+do $$
+begin
+  perform test.reset();
+  perform test.target('hook');
+  perform test.expect(test.ingest(jsonb_build_array(test.crash('a'))), test.answer(1, 0), 'the answer');
+  perform test.expect(test.alerts(), 'a new hook no_sender', 'the alert');
+  perform test.expect_counts_true();
+end
+$$;
+
+-- pg_net's schema, cut down to what the script touches, with the signature
+-- and the columns of pg_net 0.20. http_post raises for a host that has 'down'
+-- in it. crashlytics_dashboard_test.sql uses it too.
+create schema net;
+create table net.calls (id bigint generated always as identity primary key, url text, body jsonb, headers jsonb);
+create table net._http_response (id bigint, status_code integer, content_type text, headers jsonb, content text,
+                                 timed_out bool, error_msg text, created timestamptz not null default now());
+create function net.http_post(url text, body jsonb default '{}', params jsonb default '{}',
+                              headers jsonb default '{"Content-Type": "application/json"}',
+                              timeout_milliseconds integer default 5000)
+returns bigint language plpgsql as $$
+declare
+  v_id bigint;
+begin
+  if http_post.url like '%down%' then
+    raise exception 'the pg_net background worker is not up';
+  end if;
+  insert into net.calls (url, body, headers) values (http_post.url, http_post.body, http_post.headers) returning id into v_id;
+  return v_id;
+end
+$$;
+
+\echo '== a new issue alerts each target that wants it, once; another crash of it, or the same batch, alerts nobody'
+do $$
+declare
+  v_batch jsonb := jsonb_build_array(
+    test.crash('a', jsonb_build_object('at', test.iso(now() - interval '1 hour'), 'app', '{"version": "1.3.0", "build": "30"}'::jsonb)),
+    test.crash('a', jsonb_build_object('id', md5('latest')::uuid)));
+  v_issue bigint;
+begin
+  perform test.reset();
+  perform test.target('one');
+  update public.crashlytics_alert_targets set headers = '{"Authorization": "Bearer t0ken"}';
+  perform test.target('off');
+  update public.crashlytics_alert_targets set enabled = false where name = 'off';
+  perform test.target('fatal');
+  update public.crashlytics_alert_targets set fatal_only = true where name = 'fatal';
+  perform test.target('regressed');
+  update public.crashlytics_alert_targets set events = '{regressed}' where name = 'regressed';
+  perform test.target('two');
+  update public.crashlytics_settings set dashboard_url = 'https://acme.dev/crashes/';
+
+  -- As the app calls it, whose role may not touch any of this.
+  perform test.act_as('anon');
+  perform test.ingest(v_batch);
+  perform test.act_as('postgres');
+  v_issue := (test.issue(repeat('a', 64))).id;
+  perform test.expect(test.alerts(), 'a new one sent, a new two sent', 'the alerts of a non-fatal issue');
+  perform test.expect((select array_agg(request_id order by id) from public.crashlytics_alerts),
+                      (select array_agg(id order by id) from net.calls), 'the requests of pg_net');
+  perform test.expect((select row(url, headers)::text from net.calls order by id limit 1),
+                      row('https://ci.acme.dev/hook?key=s3cret', '{"Authorization": "Bearer t0ken"}'::jsonb)::text,
+                      'where it was sent');
+  -- The crash of the same statement, the latest of the two, and both counted.
+  perform test.expect((select body #- '{crash,occurred_at}'
+                         from net.calls order by id limit 1),
+                      jsonb_build_object(
+                        'v', 1, 'event', 'new', 'url', 'https://acme.dev/crashes/?issue=' || v_issue,
+                        'issue', jsonb_build_object('id', v_issue, 'title', 'cart.dart - CartPage.build',
+                          'subtitle', 'StateError: Bad state: No element', 'kind', 'dart', 'fatal', false, 'status', 'open',
+                          'first_version', '1.3.0', 'last_version', '1.4.0', 'crash_count', 2),
+                        'crash', jsonb_build_object('id', md5('latest')::uuid, 'platform', 'android', 'app_version', '1.4.0',
+                          'app_build', '37', 'os_version', '15 (API 35)', 'model', 'Pixel 8')), 'the body');
+
+  perform test.ingest(jsonb_build_array(test.crash('a')));
+  perform test.ingest(v_batch);
+  perform test.expect(test.alerts(), 'a new one sent, a new two sent', 'after another crash and the batch again');
+
+  perform test.ingest(jsonb_build_array(test.crash('b', '{"fatal": true}')));
+  perform test.expect(test.alerts(), 'a new one sent, a new two sent, b new one sent, b new fatal sent, b new two sent',
+                      'a fatal issue');
+end
+$$;
+
+\echo '== an issue that becomes fatal alerts, once, the targets of fatal issues; a closed or muted one does not'
+do $$
+begin
+  perform test.reset();
+  perform test.target('all');
+  perform test.target('fatal');
+  update public.crashlytics_alert_targets set fatal_only = true, events = '{new}' where name = 'fatal';
+  perform test.target('back');
+  update public.crashlytics_alert_targets set fatal_only = true, events = '{regressed}' where name = 'back';
+  perform test.ingest(jsonb_build_array(test.crash('a')));
+  perform test.expect(test.alerts(), 'a new all sent', 'not fatal yet');
+  perform test.ingest(jsonb_build_array(test.crash('a', '{"fatal": true}')));
+  perform test.expect(test.alerts(), 'a new all sent, a new fatal sent', 'its first fatal crash');
+  perform test.ingest(jsonb_build_array(test.crash('a', '{"fatal": true}')));
+  perform test.expect(test.alerts(), 'a new all sent, a new fatal sent', 'its second');
+
+  -- One that regresses with its first fatal crash.
+  perform test.ingest(jsonb_build_array(test.crash('b'), test.crash('c'), test.crash('d')));
+  truncate public.crashlytics_alerts;
+  update public.crashlytics_issues set status = 'closed', closed_at = now() - interval '1 day' where fingerprint like 'b%';
+  perform test.ingest(jsonb_build_array(test.crash('b', '{"fatal": true}')));
+  perform test.expect(test.alerts(), 'b regressed all sent, b new fatal sent, b regressed back sent', 'regressed and fatal');
+
+  update public.crashlytics_issues set status = 'closed', closed_at = now() - interval '1 day' where fingerprint like 'c%';
+  update public.crashlytics_issues set status = 'muted' where fingerprint like 'd%';
+  perform test.ingest(jsonb_build_array(
+    test.crash('c', jsonb_build_object('fatal', true, 'at', test.iso(now() - interval '2 days'))),
+    test.crash('d', '{"fatal": true}')));
+  perform test.expect((select count(*) from public.crashlytics_alerts), 3::bigint, 'closed since, and muted');
+end
+$$;
+
+\echo '== a crash all of whose copies are duplicates makes an issue for a moment, and no alert'
+do $$
+declare
+  v_crash jsonb := test.crash('f', '{"obfuscated": true}');
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(v_crash));
+  perform test.target('hook');
+  perform public.crashlytics_symbolicate((v_crash ->> 'id')::uuid, 'readable', '[]', repeat('a', 64), 'title', null);
+  perform test.expect(test.alerts(), 'a new hook sent', 'a crash symbolicated into a new issue');
+  -- Its first fingerprint has no issue anymore.
+  perform test.expect(test.ingest(jsonb_build_array(v_crash)), test.answer(0, 1), 'sent again');
+  perform test.expect(test.alerts(), 'a new hook sent', 'after a duplicate');
+end
+$$;
+
+\echo '== a closed issue that regresses alerts, at most once an hour per target; one from before it was closed, or muted, does not'
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(test.crash('a')));
+  perform test.target('hook');
+  update public.crashlytics_issues set status = 'closed', closed_at = now() - interval '1 day';
+  perform test.ingest(jsonb_build_array(test.crash('a', jsonb_build_object('at', test.iso(now() - interval '2 days')))));
+  perform test.expect(test.alerts(), '', 'a crash from before it was closed');
+  perform test.ingest(jsonb_build_array(test.crash('a')));
+  perform test.expect(test.alerts(), 'a regressed hook sent', 'a crash from since');
+  perform test.ingest(jsonb_build_array(test.crash('a')));
+  perform test.expect(test.alerts(), 'a regressed hook sent', 'another one');
+
+  update public.crashlytics_issues set status = 'closed';
+  perform test.ingest(jsonb_build_array(test.crash('a')));
+  perform test.expect(test.alerts(), 'a regressed hook sent, a regressed hook throttled', 'again within the hour');
+  update public.crashlytics_alerts set created_at = created_at - interval '1 hour';
+  update public.crashlytics_issues set status = 'closed';
+  perform test.ingest(jsonb_build_array(test.crash('a')));
+  perform test.expect(test.alerts(), 'a regressed hook sent, a regressed hook throttled, a regressed hook sent', 'an hour later');
+
+  update public.crashlytics_issues set status = 'muted';
+  perform test.ingest(jsonb_build_array(test.crash('a')));
+  perform test.expect((select count(*) from public.crashlytics_alerts), 3::bigint, 'a muted issue');
+end
+$$;
+
+\echo '== at most max_alerts_per_hour are sent; a failing send is logged, and neither loses the crash'
+do $$
+begin
+  perform test.reset();
+  perform test.target('hook');
+  update public.crashlytics_settings set max_alerts_per_hour = 1;
+  perform test.ingest(jsonb_build_array(test.crash('a'), test.crash('b')));
+  perform test.expect(test.alerts(), 'a new hook sent, b new hook capped', 'two new issues');
+  update public.crashlytics_alerts set created_at = created_at - interval '1 hour';
+  perform test.ingest(jsonb_build_array(test.crash('c')));
+  perform test.expect(test.alerts(), 'a new hook sent, b new hook capped, c new hook sent', 'an hour later');
+
+  perform test.reset();
+  perform test.target('down', 'webhook', 'https://down.acme.dev/');
+  perform test.target('up');
+  set local client_min_messages = error;
+  perform test.expect(test.ingest(jsonb_build_array(test.crash('a'))), test.answer(1, 0), 'the answer');
+  perform test.expect(test.alerts(), 'a new down error, a new up sent', 'the target that fails, and the next');
+  perform test.expect_counts_true();
+end
+$$;
+
+\echo '== two calls at once do not both send the last alert of the hour'
+do $$
+begin
+  perform test.reset();
+  perform test.target('hook');
+  update public.crashlytics_settings set max_alerts_per_hour = 1;
+end
+$$;
+do $$
+declare
+  v_call text := 'select public.crashlytics_ingest(%L)::text';
+  v_second_pid integer;
+begin
+  perform test.dblink_connect('first', 'dbname=' || current_database());
+  perform test.dblink_connect('second', 'dbname=' || current_database());
+  v_second_pid := test.backend('second');
+  perform test.dblink_exec('first', 'begin');
+  perform * from test.dblink('first', format(v_call, test.batch(jsonb_build_array(test.crash('a'))))) as t(x text);
+  perform test.dblink_send_query('second', format(v_call, test.batch(jsonb_build_array(test.crash('b')), md5('other')::uuid)));
+  perform test.wait_for_lock(v_second_pid);
+  perform test.dblink_exec('first', 'commit');
+  perform test.expect(test.dblink_answer('second'), test.answer(1, 0)::text, 'the second call');
+  perform test.dblink_disconnect('first');
+  perform test.dblink_disconnect('second');
+  perform test.expect(test.alerts(), 'a new hook sent, b new hook capped', 'the alerts');
+end
+$$;
+
+\echo '== the messages: what a crash says is escaped for Slack and Discord, and stays within their limits'
+do $$
+declare
+  v_issue public.crashlytics_issues := jsonb_populate_record(null::public.crashlytics_issues,
+    '{"id": 42, "title": "a_b.dart - <!channel> & [x](https://evil.dev)", "subtitle": "E: @everyone", "fatal": true,
+      "status": "open", "crash_count": 3}');
+  v_crash public.crashlytics_crashes := jsonb_populate_record(null::public.crashlytics_crashes,
+    '{"platform": "ios", "app_version": "1.4.0", "app_build": "37", "obfuscated": true}');
+  v_link text := 'https://acme.dev/?issue=42';
+  v jsonb;
+begin
+  v := public.crashlytics_alert_body('slack', 'new', v_issue, v_crash, v_link);
+  perform test.expect(v ->> 'text',
+                      E'New fatal issue\na_b.dart - &lt;!channel&gt; &amp; [x](https://evil.dev)\nE: @everyone\n'
+                      'ios · 1.4.0 (37) · crashes: 3\nFrom an obfuscated build, not symbolicated yet.', 'the text for Slack');
+  perform test.expect(v -> 'blocks', jsonb_build_array(
+    jsonb_build_object('type', 'section', 'text', jsonb_build_object('type', 'mrkdwn', 'text', v ->> 'text', 'verbatim', true)),
+    jsonb_build_object('type', 'section', 'text', jsonb_build_object('type', 'mrkdwn',
+                                                                     'text', '<' || v_link || '|Open in the dashboard>'))),
+    'its blocks');
+
+  v := public.crashlytics_alert_body('discord', 'regressed', v_issue, v_crash, v_link);
+  perform test.expect(v, jsonb_build_object('allowed_mentions', '{"parse": []}'::jsonb, 'embeds', jsonb_build_array(jsonb_build_object(
+    'title', 'Regressed issue', 'url', v_link,
+    'description', 'a\_b.dart - \<!channel\> & \[x\]\(https://evil.dev\)' || E'\n'
+                   'E: @everyone' || E'\nFrom an obfuscated build, not symbolicated yet.',
+    'fields', '[{"name": "Platform", "value": "ios", "inline": true}, {"name": "Version", "value": "1.4.0 (37)", "inline": true},
+                {"name": "Crashes", "value": "3", "inline": true}]'::jsonb))), 'the message for Discord');
+
+  -- With no dashboard_url there is no link, and with no version no field for it.
+  v_crash.app_version := null;
+  v_crash.app_build := null;
+  v_crash.symbolicated_stack_trace := 'readable';
+  v_issue.fatal := false;
+  v := public.crashlytics_alert_body('slack', 'new', v_issue, v_crash, null);
+  perform test.expect(row(jsonb_array_length(v -> 'blocks'), split_part(v ->> 'text', E'\n', 1), split_part(v ->> 'text', E'\n', 4),
+                          split_part(v ->> 'text', E'\n', 5))::text,
+                      row(1, 'New non-fatal issue', 'ios · crashes: 3', '')::text, 'Slack, with less to say');
+  v := public.crashlytics_alert_body('discord', 'new', v_issue, v_crash, null) #> '{embeds,0}';
+  perform test.expect(row(v ? 'url', jsonb_array_length(v -> 'fields'))::text, '(f,2)', 'Discord, with less to say');
+
+  -- The longest a crash can make them.
+  v_issue.title := repeat('&', 200);
+  v_issue.subtitle := repeat('&', 200);
+  v_crash.app_version := repeat('&', 256);
+  v_crash.app_build := repeat('&', 256);
+  v_crash.symbolicated_stack_trace := null;
+  v := public.crashlytics_alert_body('slack', 'new', v_issue, v_crash, v_link);
+  perform test.expect(char_length(v ->> 'text') <= 3000, true, 'at most 3000 characters for Slack');
+end
+$$;
+
+\echo '== a target takes only the address of its kind, over https and to a host name'
+do $$
+declare
+  v_kind text;
+  v_url text;
+  v_ok boolean;
+begin
+  for v_kind, v_url, v_ok in values
+    ('slack', 'https://hooks.slack.com/services/T0/B0/x9Zk', true),
+    ('slack', 'https://hooks.slack.com.evil.dev/services/T0', false),
+    ('slack', 'https://evil.dev/https://hooks.slack.com/', false),
+    ('discord', 'https://discord.com/api/webhooks/1/x', true),
+    ('discord', 'https://discordapp.com/api/webhooks/1/x', true),
+    ('discord', 'https://discord.com/invite/x', false),
+    ('webhook', 'https://abc.supabase.co/functions/v1/crashlytics-alert', true),
+    ('webhook', 'https://ci.acme.dev:8443?key=1', true),
+    ('webhook', 'https://acme.dev', true),
+    ('webhook', 'http://acme.dev/', false),
+    ('webhook', 'https://localhost/', false),
+    ('webhook', 'https://LOCALHOST:5432/', false),
+    ('webhook', 'https://x.LocalHost/', false),
+    ('webhook', 'https://localhost.acme.dev/', true),
+    ('webhook', 'https://127.0.0.1/', false),
+    ('webhook', 'https://127.1/', false),
+    ('webhook', 'https://2130706433/', false),
+    ('webhook', 'https://0x7f.0.0.0x1/', false),
+    ('webhook', 'https://[::1]/', false),
+    ('webhook', 'https://acme.dev@127.0.0.1/', false),
+    ('webhook', 'https://user:pass@acme.dev/', false),
+    ('webhook', 'https://kong/', false),
+    ('webhook', 'https://acme.dev/a b', false),
+    ('webhook', 'https://acme.dev/' || repeat('x', 2031), true),
+    ('webhook', 'https://acme.dev/' || repeat('x', 2032), false),
+    ('email', 'https://acme.dev/', false)
+  loop
+    perform test.expect(public.crashlytics_alert_url_ok(v_kind, v_url), v_ok, left(v_kind || ' ' || v_url, 80));
+  end loop;
+  perform test.expect_error('select test.target(''x'', ''webhook'', ''https://localhost/'')', '23514');
+  perform test.expect_error('update public.crashlytics_settings set dashboard_url = ''https://acme.dev/?a=1''', '23514');
+end
+$$;
+
+-- =============================================================================
 -- Running the script again
 -- =============================================================================
 
@@ -1953,6 +2298,9 @@ begin
   perform test.ingest(jsonb_build_array(test.item('session'), test.item('event'), test.item('crash'), test.item('trace'),
                                         test.item('user_property')));
   insert into public.crashlytics_admins (user_id) values (md5('bob')::uuid);
+  insert into public.crashlytics_alert_targets (name, kind, url)
+  values ('team', 'slack', 'https://hooks.slack.com/services/T0/B0/x9Zk');
+  perform test.ingest(jsonb_build_array(test.item('crash', jsonb_build_object('fingerprint', repeat('b', 64)))));
   perform set_config('test.before', (select jsonb_build_object(
     'settings', (select jsonb_agg(to_jsonb(s)) from public.crashlytics_settings s),
     'installs', (select jsonb_agg(to_jsonb(i)) from public.crashlytics_installs i),
@@ -1961,6 +2309,8 @@ begin
     'issues', (select jsonb_agg(to_jsonb(i)) from public.crashlytics_issues i),
     'crashes', (select jsonb_agg(to_jsonb(c)) from public.crashlytics_crashes c),
     'traces', (select jsonb_agg(to_jsonb(t)) from public.crashlytics_traces t),
+    'alert_targets', (select jsonb_agg(to_jsonb(t)) from public.crashlytics_alert_targets t),
+    'alerts', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_alerts a),
     'admins', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_admins a)))::text, false);
 end
 $$;
@@ -1987,6 +2337,8 @@ begin
     'issues', (select jsonb_agg(to_jsonb(i)) from public.crashlytics_issues i),
     'crashes', (select jsonb_agg(to_jsonb(c)) from public.crashlytics_crashes c),
     'traces', (select jsonb_agg(to_jsonb(t)) from public.crashlytics_traces t),
+    'alert_targets', (select jsonb_agg(to_jsonb(t)) from public.crashlytics_alert_targets t),
+    'alerts', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_alerts a),
     'admins', (select jsonb_agg(to_jsonb(a)) from public.crashlytics_admins a))),
     current_setting('test.before')::jsonb, 'every row after running the script again');
   perform test.expect(row(to_regprocedure('public.crashlytics_unsymbolicated(text, integer)'),
@@ -1995,7 +2347,7 @@ begin
                           to_regclass('public.crashlytics_crashes_unsymbolicated_page_idx'))::text,
                       '(,,,crashlytics_crashes_unsymbolicated_page_idx)', 'the first version''s signatures and index replaced');
   perform test.expect((select count(*) from pg_proc where pronamespace = 'public'::regnamespace
-                         and proname like 'crashlytics\_%'), 34::bigint, 'functions after running the script again');
+                         and proname like 'crashlytics\_%'), 42::bigint, 'functions after running the script again');
 end
 $$;
 
@@ -2008,7 +2360,8 @@ begin
 end
 $$;
 alter table public.crashlytics_crashes drop column app_package, drop column app_revision;
-alter table public.crashlytics_settings drop column source_url_template, drop column key_events;
+alter table public.crashlytics_settings drop column source_url_template, drop column key_events,
+  drop column dashboard_url, drop column max_alerts_per_hour;
 alter table public.crashlytics_installs drop column country;
 \ir ../crashlytics.sql
 \ir ../crashlytics.sql
@@ -2019,6 +2372,8 @@ begin
                           and not attisdropped),
                       1::bigint, 'app_package added');
   perform test.expect((select key_events from public.crashlytics_settings), '{}'::text[], 'key_events added, none yet');
+  perform test.expect((select row(dashboard_url, max_alerts_per_hour)::text from public.crashlytics_settings), '(,30)',
+                      'dashboard_url and max_alerts_per_hour added');
   perform test.expect((select count(*) from pg_constraint
                         where conrelid in ('public.crashlytics_crashes'::regclass, 'public.crashlytics_settings'::regclass)
                           and contype = 'c' and pg_get_constraintdef(oid) ~ 'app_revision|source_url_template'),

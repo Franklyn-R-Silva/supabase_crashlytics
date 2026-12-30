@@ -2,9 +2,12 @@
 
 Everything this package collects goes to your own Supabase project, into the
 tables of [`supabase/crashlytics.sql`](database.md#tables). Nothing goes to a
-third party. You are the controller of that data: this page lists what it is,
-how long it stays, how to delete one user's, and what your store listings must
-say.
+third party, unless you add an [alert](dashboard.md#alerts) target: it gets the
+title and subtitle of an issue, whose exception message may hold personal data,
+and the platform, version, OS version and model of a crash, never a user or
+install id, custom keys or logs. You are the controller of that data: this page
+lists what it is, how long it stays, how to delete one user's, and what your
+store listings must say.
 
 ## What is collected
 
@@ -84,7 +87,9 @@ carries the metadata of the run that hung.
 
 `crashlytics_prune` deletes the installs not seen for `retention_days`
 (default 90), with their user properties, the sessions, events, traces and
-crashes older than that, then the issues left with no crash. Where pg_cron is
+crashes older than that, then the issues left with no crash, and the alerts
+older than that. An alert already sent stays in the channel or service that got
+it: neither this nor the script below deletes it there. Where pg_cron is
 enabled it runs daily ([Database](database.md#retention)). An install that
 comes back after its row was deleted starts a new one, with no user properties
 until the app sets them again.

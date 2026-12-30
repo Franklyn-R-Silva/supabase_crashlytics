@@ -22,7 +22,8 @@ Pages from `main`: https://franklyn-r-silva.github.io/supabase_crashlytics/.
   p50, p90 and p95, HTTP errors and slow frames; per trace, per day, version,
   attribute and metric.
 - **Settings**: the address in your repository that frames link to
-  ([source links](../../docs/dashboard.md#source-links)).
+  ([source links](../../docs/dashboard.md#source-links)), and where new and
+  regressed issues are sent ([alerts](../../docs/dashboard.md#alerts)).
 
 Every page but Settings reads the same range (whole UTC days, at most 400) and
 the same platform and app version filters. Long ranges are slower on big

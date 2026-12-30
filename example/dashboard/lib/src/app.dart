@@ -14,11 +14,14 @@ import 'widgets.dart';
 
 /// The dashboard: connect to a project, sign in, and, for admins, the pages.
 class DashboardApp extends StatefulWidget {
-  /// The app, opening projects with [connect].
-  const DashboardApp({super.key, this.connect = connectSupabase});
+  /// The app at [page], opening projects with [connect].
+  const DashboardApp({super.key, this.connect = connectSupabase, this.page});
 
   /// Opens a project; tests pass a fake.
   final Connector connect;
+
+  /// The page's address, [Uri.base] when null; `?issue=<id>` opens that issue.
+  final Uri? page;
 
   @override
   State<DashboardApp> createState() => _DashboardAppState();
@@ -38,6 +41,7 @@ class _DashboardAppState extends State<DashboardApp> {
   }
 
   Future<void> _start() async {
+    await LinkedIssue.keep(widget.page ?? Uri.base);
     final kept = await Connection.load();
     if (kept != null) return _connect(kept);
     if (mounted) setState(() => _busy = false);
