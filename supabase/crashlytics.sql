@@ -48,6 +48,14 @@
 --   update crashlytics_settings set dashboard_url = 'https://<your dashboard>/';
 -- crashlytics_alerts logs each one. An issue is sent to a target once an hour
 -- at most, and all alerts together max_alerts_per_hour times (default 30).
+-- crashlytics_threshold_alerts() alerts, once an hour at most for each, when
+-- an issue crashes velocity_percent of a version's sessions of the last hour
+-- (default 1), once there are velocity_min_sessions (default 100), and when a
+-- trace is slower than a rule of yours:
+--   insert into crashlytics_trace_alerts (kind, name, percentile, threshold_ms)
+--   values ('app_start', 'cold_start', 90, 3000);
+-- Where pg_cron exists this script schedules it every 5 minutes as the job
+-- 'crashlytics_alerts'; elsewhere call it yourself.
 --
 -- Symbolication: `dart run supabase_crashlytics:symbolize`, with the service
 -- role key, reads crashlytics_unsymbolicated() and hands each readable trace
@@ -221,7 +229,8 @@ alter table public.crashlytics_settings
 alter table public.crashlytics_settings
   add column if not exists key_events text[] not null default '{}';
 
--- Where the dashboard is, for the link of an alert: ?issue=<id> goes after it.
+-- Where the dashboard is, for the link of an alert: ?issue=<id> or
+-- ?page=performance goes after it.
 alter table public.crashlytics_settings
   add column if not exists dashboard_url text
     check (dashboard_url ~ '^https?://[^?#[:space:]]+$' and char_length(dashboard_url) <= 2048);
@@ -229,6 +238,13 @@ alter table public.crashlytics_settings
 -- make new issues.
 alter table public.crashlytics_settings
   add column if not exists max_alerts_per_hour integer not null default 30 check (max_alerts_per_hour >= 0);
+-- The share of an app version's sessions of the last hour that the fatal
+-- crashes of one issue have to reach to alert, and how many sessions the
+-- version needs for that.
+alter table public.crashlytics_settings
+  add column if not exists velocity_percent numeric not null default 1
+    check (velocity_percent > 0 and velocity_percent <= 100),
+  add column if not exists velocity_min_sessions integer not null default 100 check (velocity_min_sessions >= 1);
 
 create index if not exists crashlytics_crashes_issue_id_occurred_at_idx on public.crashlytics_crashes (issue_id, occurred_at);
 create index if not exists crashlytics_crashes_occurred_at_idx on public.crashlytics_crashes (occurred_at);
@@ -637,7 +653,7 @@ create table if not exists public.crashlytics_alert_targets (
                     and public.crashlytics_map_ok(headers, 20, '^[A-Za-z0-9_-]{1,100}$', '{string}', 4096)),
   events     text[] not null default '{new,regressed}'
              check (cardinality(events) > 0 and events <@ '{new,regressed}'),
-  -- Only the issues with a fatal crash.
+  -- Of the new and regressed issues, only those with a fatal crash.
   fatal_only boolean not null default false,
   enabled    boolean not null default true,
   created_at timestamptz not null default now(),
@@ -664,24 +680,63 @@ create index if not exists crashlytics_alerts_created_at_idx on public.crashlyti
 -- For the cap: a flood of new issues leaves many capped rows, never many sent.
 create index if not exists crashlytics_alerts_sent_at_idx on public.crashlytics_alerts (created_at) where status = 'sent';
 
+-- The traces to alert on: when the percentile of their durations in the last
+-- hour is above threshold_ms for an app version. Edited in SQL.
+create table if not exists public.crashlytics_trace_alerts (
+  id           bigint generated always as identity primary key,
+  kind         text not null check (kind in ('custom', 'http', 'screen', 'app_start')),
+  name         text not null,
+  -- Those of the Performance page.
+  percentile   integer not null check (percentile in (50, 90, 95)),
+  threshold_ms integer not null check (threshold_ms >= 0),
+  -- Traces the version needs in the hour. Of fewer than 20, the p95 is little
+  -- more than the slowest one.
+  min_count    integer not null default 20 check (min_count >= 1),
+  unique (kind, name, percentile)
+);
+
+-- The events of crashlytics_threshold_alerts. A target from before them keeps
+-- the events it has: what it receives must know an alert without an issue.
+alter table public.crashlytics_alert_targets
+  drop constraint if exists crashlytics_alert_targets_events_check,
+  add constraint crashlytics_alert_targets_events_check
+    check (cardinality(events) > 0 and events <@ '{new,regressed,velocity,trace}'),
+  alter column events set default '{new,regressed,velocity,trace}';
+alter table public.crashlytics_alerts
+  add column if not exists trace_alert_id bigint references public.crashlytics_trace_alerts (id) on delete cascade,
+  alter column issue_id drop not null,
+  drop constraint if exists crashlytics_alerts_event_check,
+  add constraint crashlytics_alerts_event_check
+    check (case when event = 'trace' then trace_alert_id is not null
+                else event in ('new', 'regressed', 'velocity') and issue_id is not null end);
+
 -- As the other tables, but service_role cannot read the targets: the
 -- symbolize command runs in CI with that key.
 alter table public.crashlytics_alert_targets enable row level security;
 alter table public.crashlytics_alerts enable row level security;
-revoke all on table public.crashlytics_alert_targets, public.crashlytics_alerts
+alter table public.crashlytics_trace_alerts enable row level security;
+revoke all on table public.crashlytics_alert_targets, public.crashlytics_alerts, public.crashlytics_trace_alerts
   from public, anon, authenticated, service_role;
-revoke all on sequence public.crashlytics_alert_targets_id_seq, public.crashlytics_alerts_id_seq
+revoke all on sequence public.crashlytics_alert_targets_id_seq, public.crashlytics_alerts_id_seq,
+  public.crashlytics_trace_alerts_id_seq
   from public, anon, authenticated, service_role;
-grant select on table public.crashlytics_alerts to service_role;
+grant select on table public.crashlytics_alerts, public.crashlytics_trace_alerts to service_role;
 
 -- What is posted to a target of p_kind (docs/contract.md, section 3.1).
 -- p_crash is the issue's latest crash, p_link its page on the dashboard or
 -- null. Whoever has the anon key writes the title and the subtitle, so they
 -- are escaped: they cannot ping a channel or hide a link behind other text.
 -- Versions are cut so that a message stays within the limits of Slack (3000
--- characters a block) and Discord (1024 a field).
+-- characters a block) and Discord (1024 a field). p_rule is what
+-- crashlytics_threshold_alerts found: for 'velocity' {"app_version",
+-- "fatal_crashes", "sessions", "percent", "threshold_percent"}, for 'trace',
+-- which has no issue or crash, {"kind", "name", "percentile", "threshold_ms",
+-- "value_ms", "app_version", "count"}.
+-- The signature before p_rule: replaced, not overloaded.
+drop function if exists public.crashlytics_alert_body(text, text, public.crashlytics_issues, public.crashlytics_crashes, text);
 create or replace function public.crashlytics_alert_body(p_kind text, p_event text, p_issue public.crashlytics_issues,
-                                                          p_crash public.crashlytics_crashes, p_link text)
+                                                          p_crash public.crashlytics_crashes, p_link text,
+                                                          p_rule jsonb default null)
 returns jsonb
 language plpgsql
 immutable
@@ -689,17 +744,28 @@ set search_path = ''
 set timezone = 'UTC'
 as $$
 declare
-  v_what text := case when p_event = 'regressed' then 'Regressed issue'
+  v_what text := case when p_event = 'velocity' then 'Issue crashing many sessions'
+                      when p_event = 'trace' then 'Slow trace'
+                      when p_event = 'regressed' then 'Regressed issue'
                       when p_issue.fatal then 'New fatal issue'
                       else 'New non-fatal issue' end;
-  v_version text := nullif(btrim(concat(left(p_crash.app_version, 64), ' (' || left(p_crash.app_build, 64) || ')')), '');
+  v_title text := case when p_event = 'trace' then concat(p_rule ->> 'kind', ' ', p_rule ->> 'name') else p_issue.title end;
+  v_version text := nullif(btrim(concat(left(coalesce(p_crash.app_version, p_rule ->> 'app_version'), 64),
+                                        ' (' || left(p_crash.app_build, 64) || ')')), '');
+  v_rule text := case p_event
+    when 'velocity' then format('%s fatal crashes in %s sessions of this version in the last hour: %s%%, the alert is at %s%%.',
+                                p_rule ->> 'fatal_crashes', p_rule ->> 'sessions', p_rule ->> 'percent',
+                                p_rule ->> 'threshold_percent')
+    when 'trace' then format('p%s of %s traces in the last hour: %s ms, the alert is above %s ms.', p_rule ->> 'percentile',
+                             p_rule ->> 'count', p_rule ->> 'value_ms', p_rule ->> 'threshold_ms') end;
   v_note text := case when p_crash.obfuscated and p_crash.symbolicated_stack_trace is null
                       then 'From an obfuscated build, not symbolicated yet.' end;
   v_text text;
 begin
   if p_kind = 'slack' then
-    v_text := concat_ws(E'\n', p_issue.title, p_issue.subtitle,
-                        concat_ws(' · ', p_crash.platform, v_version, 'crashes: ' || p_issue.crash_count), v_note);
+    v_text := concat_ws(E'\n', v_title, p_issue.subtitle,
+                        nullif(concat_ws(' · ', p_crash.platform, v_version, 'crashes: ' || p_issue.crash_count), ''),
+                        v_rule, v_note);
     v_text := v_what || E'\n' || replace(replace(replace(v_text, '&', '&amp;'), '<', '&lt;'), '>', '&gt;');
     -- verbatim: Slack links no bare address or channel name in it.
     return jsonb_build_object(
@@ -714,13 +780,15 @@ begin
       'embeds', jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
         'title', v_what,
         'url', p_link,
-        'description', concat_ws(E'\n', regexp_replace(concat_ws(E'\n', p_issue.title, p_issue.subtitle),
-                                                       '([\\*_~`|<>\[\]()#])', '\\\1', 'g'), v_note),
+        'description', concat_ws(E'\n', regexp_replace(concat_ws(E'\n', v_title, p_issue.subtitle),
+                                                       '([\\*_~`|<>\[\]()#])', '\\\1', 'g'), v_rule, v_note),
         'fields', (select jsonb_agg(jsonb_build_object('name', f.name, 'value', f.value, 'inline', true) order by f.n)
                      from (values (1, 'Platform', p_crash.platform), (2, 'Version', v_version),
                                   (3, 'Crashes', p_issue.crash_count::text)) f(n, name, value)
                     where f.value is not null)))),
       'allowed_mentions', '{"parse": []}'::jsonb);
+  elsif p_event = 'trace' then
+    return jsonb_build_object('v', 1, 'event', p_event, 'trace', p_rule, 'url', p_link);
   end if;
   return jsonb_build_object(
     'v', 1,
@@ -732,7 +800,8 @@ begin
     'crash', jsonb_build_object(
       'id', p_crash.id, 'platform', p_crash.platform, 'app_version', p_crash.app_version, 'app_build', p_crash.app_build,
       'os_version', p_crash.os_version, 'model', p_crash.model, 'occurred_at', p_crash.occurred_at),
-    'url', p_link);
+    'url', p_link)
+    || case when p_event = 'velocity' then jsonb_build_object('velocity', p_rule) else '{}' end;
 end;
 $$;
 
@@ -752,6 +821,26 @@ begin
 end;
 $$;
 
+-- Whether max_alerts_per_hour alerts were sent in the last hour, to all
+-- targets together. Locks the settings until the transaction ends, so that
+-- calls at the same time cannot each send the last alert of the hour: call it
+-- after every other lock of crashlytics_ingest and crashlytics_symbolicate, so
+-- that it cannot deadlock them.
+create or replace function public.crashlytics_alerts_capped()
+returns boolean
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_max integer;
+begin
+  select s.max_alerts_per_hour into v_max from public.crashlytics_settings s for no key update;
+  -- crashlytics_alerts_sent_at_idx
+  return (select count(*) from public.crashlytics_alerts a
+           where a.status = 'sent' and a.created_at > now() - interval '1 hour') >= v_max;
+end;
+$$;
+
 -- Alerts every target that wants the event, and logs what became of each.
 -- Whatever fails here, the crash that caused it is stored.
 create or replace function public.crashlytics_issue_alert()
@@ -766,7 +855,6 @@ declare
                         when new.status = 'regressed' and old.status <> 'regressed' then 'regressed' end;
   v_event text;
   v_target public.crashlytics_alert_targets;
-  v_settings public.crashlytics_settings;
   v_crash public.crashlytics_crashes;
   v_status text;
   v_request bigint;
@@ -784,26 +872,18 @@ begin
     begin
       if exists (select from public.crashlytics_alerts a
                   where a.issue_id = new.id and a.target_id = v_target.id and a.status = 'sent'
-                    and a.created_at > now() - interval '1 hour') then
+                    and a.event <> 'velocity' and a.created_at > now() - interval '1 hour') then
         v_status := 'throttled';
+      elsif public.crashlytics_alerts_capped() then
+        v_status := 'capped';
       else
-        -- Locked until the transaction ends, so that calls at the same time
-        -- cannot each send the last alert of the hour. After every other lock
-        -- of crashlytics_ingest and crashlytics_symbolicate, so it cannot
-        -- deadlock them.
-        select * into v_settings from public.crashlytics_settings s for no key update;
-        -- crashlytics_alerts_sent_at_idx
-        if (select count(*) from public.crashlytics_alerts a
-             where a.status = 'sent' and a.created_at > now() - interval '1 hour') >= v_settings.max_alerts_per_hour then
-          v_status := 'capped';
-        else
-          -- crashlytics_crashes_issue_id_occurred_at_idx, backwards.
-          select * into v_crash from public.crashlytics_crashes c
-           where c.issue_id = new.id order by c.occurred_at desc, c.id desc limit 1;
-          v_request := public.crashlytics_alert_send(v_target, public.crashlytics_alert_body(
-            v_target.kind, v_event, new, v_crash, v_settings.dashboard_url || '?issue=' || new.id));
-          v_status := case when v_request is null then 'no_sender' else 'sent' end;
-        end if;
+        -- crashlytics_crashes_issue_id_occurred_at_idx, backwards.
+        select * into v_crash from public.crashlytics_crashes c
+         where c.issue_id = new.id order by c.occurred_at desc, c.id desc limit 1;
+        v_request := public.crashlytics_alert_send(v_target, public.crashlytics_alert_body(
+          v_target.kind, v_event, new, v_crash,
+          (select s.dashboard_url from public.crashlytics_settings s) || '?issue=' || new.id));
+        v_status := case when v_request is null then 'no_sender' else 'sent' end;
       end if;
     exception when others then
       raise warning 'crashlytics: alert for issue % to target % failed: %', new.id, v_target.id, sqlerrm;
@@ -832,6 +912,133 @@ create or replace trigger crashlytics_issue_alert
         or (new.status = 'regressed' and old.status is distinct from 'regressed')
         or (new.fatal and not old.fatal and new.status not in ('closed', 'muted')))
   execute function public.crashlytics_issue_alert();
+
+-- Alerts on what the last hour adds up to, for pg_cron to call:
+--   velocity: an open or regressed issue whose fatal crashes in an app version
+--     reach velocity_percent of the sessions the version started, once it has
+--     velocity_min_sessions of them.
+--   trace: a rule of crashlytics_trace_alerts whose percentile is above its
+--     threshold_ms in an app version with min_count of the traces.
+-- When several versions are over, the alert is of the one with the most
+-- crashes or traces. Each issue and each rule is sent to a target once an hour
+-- at most. One that could not be sent is tried again at the next call, and
+-- logged once an hour, not at every call.
+create or replace function public.crashlytics_threshold_alerts()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_from timestamptz := now() - interval '1 hour';
+  v_settings public.crashlytics_settings;
+  v_hits jsonb;
+  v_hit record;
+  v_target public.crashlytics_alert_targets;
+  v_issue public.crashlytics_issues;
+  v_crash public.crashlytics_crashes;
+  v_capped boolean;
+  v_logged text[];
+  v_status text;
+  v_request bigint;
+begin
+  select * into v_settings from public.crashlytics_settings s;
+
+  -- Up to now(): a device whose clock is ahead must not count for a day.
+  with sessions as (
+    -- crashlytics_sessions_started_at_idx
+    select s.app_version, count(*) as n
+      from public.crashlytics_sessions s
+     where s.started_at > v_from and s.started_at <= now()
+     group by s.app_version
+    having count(*) >= v_settings.velocity_min_sessions
+  ), crashes as (
+    -- crashlytics_crashes_occurred_at_idx
+    select c.issue_id, c.app_version, count(*) as n
+      from public.crashlytics_crashes c
+     where c.fatal and c.occurred_at > v_from and c.occurred_at <= now()
+     group by c.issue_id, c.app_version
+  ), velocity as (
+    select distinct on (c.issue_id) c.issue_id, c.app_version, c.n as crashes, s.n as sessions
+      from crashes c
+      join sessions s on s.app_version is not distinct from c.app_version
+      join public.crashlytics_issues i on i.id = c.issue_id and i.status in ('open', 'regressed')
+     where c.n * 100 >= v_settings.velocity_percent * s.n
+     order by c.issue_id, c.n desc, c.app_version
+  ), traces as (
+    -- crashlytics_traces_kind_name_occurred_at_idx
+    select r.id, r.kind, r.name, r.percentile, r.threshold_ms, t.app_version, count(*) as n,
+           percentile_cont(r.percentile / 100.0) within group (order by t.duration_ms) as ms
+      from public.crashlytics_trace_alerts r
+      join public.crashlytics_traces t on t.kind = r.kind and t.name = r.name
+                                      and t.occurred_at > v_from and t.occurred_at <= now()
+     group by r.id, t.app_version
+    having count(*) >= r.min_count
+  ), slow as (
+    select distinct on (t.id) t.* from traces t where t.ms > t.threshold_ms order by t.id, t.n desc, t.app_version
+  )
+  select jsonb_agg(h) into v_hits
+    from (select 'velocity' as event, v.issue_id, null::bigint as trace_alert_id,
+                 jsonb_build_object('app_version', v.app_version, 'fatal_crashes', v.crashes, 'sessions', v.sessions,
+                                    'percent', trim_scale(round(v.crashes * 100.0 / v.sessions, 2)),
+                                    'threshold_percent', v_settings.velocity_percent) as rule
+            from velocity v
+          union all
+          select 'trace', null, t.id,
+                 jsonb_build_object('kind', t.kind, 'name', t.name, 'percentile', t.percentile, 'threshold_ms', t.threshold_ms,
+                                    'value_ms', trim_scale(round(t.ms::numeric, 3)), 'app_version', t.app_version, 'count', t.n)
+            from slow t) h;
+
+  -- The alerts below refer to the issues. Locked before the settings and in
+  -- fingerprint order, as crashlytics_symbolicate and crashlytics_prune do.
+  perform 1 from public.crashlytics_issues i
+   where i.id in (select (h ->> 'issue_id')::bigint from jsonb_array_elements(v_hits) h)
+   order by i.fingerprint
+     for key share;
+
+  for v_hit in select * from jsonb_to_recordset(v_hits) h(event text, issue_id bigint, trace_alert_id bigint, rule jsonb) loop
+    -- Both null for a trace.
+    select * into v_issue from public.crashlytics_issues i where i.id = v_hit.issue_id;
+    -- Deleted since.
+    continue when not found and v_hit.event = 'velocity';
+    -- crashlytics_crashes_issue_id_occurred_at_idx, backwards.
+    select * into v_crash from public.crashlytics_crashes c
+     where c.issue_id = v_hit.issue_id and c.fatal and c.app_version is not distinct from v_hit.rule ->> 'app_version'
+     order by c.occurred_at desc, c.id desc limit 1;
+    for v_target in select * from public.crashlytics_alert_targets t
+                     where t.enabled and v_hit.event = any (t.events)
+                     order by t.id
+                       for key share loop
+      -- Its lock first: a call at the same time has logged what it sent.
+      v_capped := public.crashlytics_alerts_capped();
+      select array_agg(a.status) into v_logged
+        from public.crashlytics_alerts a
+       where a.target_id = v_target.id and a.event = v_hit.event
+         and (a.issue_id = v_hit.issue_id or a.trace_alert_id = v_hit.trace_alert_id)
+         and a.created_at > v_from;
+      continue when 'sent' = any (v_logged);
+      v_request := null;
+      begin
+        if v_capped then
+          v_status := 'capped';
+        else
+          v_request := public.crashlytics_alert_send(v_target, public.crashlytics_alert_body(
+            v_target.kind, v_hit.event, v_issue, v_crash,
+            v_settings.dashboard_url || coalesce('?issue=' || v_hit.issue_id, '?page=performance'), v_hit.rule));
+          v_status := case when v_request is null then 'no_sender' else 'sent' end;
+        end if;
+      exception when others then
+        raise warning 'crashlytics: % alert to target % failed: %', v_hit.event, v_target.id, sqlerrm;
+        v_status := 'error';
+        v_request := null;
+      end;
+      continue when v_status = any (v_logged);
+      insert into public.crashlytics_alerts (issue_id, trace_alert_id, target_id, event, status, request_id)
+      values (v_hit.issue_id, v_hit.trace_alert_id, v_target.id, v_hit.event, v_status, v_request);
+    end loop;
+  end loop;
+end;
+$$;
 
 -- =============================================================================
 -- Ingest
@@ -1323,9 +1530,11 @@ revoke all on function
   public.crashlytics_auth_uid(),
   public.crashlytics_country(text),
   public.crashlytics_alert_url_ok(text, text),
-  public.crashlytics_alert_body(text, text, public.crashlytics_issues, public.crashlytics_crashes, text),
+  public.crashlytics_alert_body(text, text, public.crashlytics_issues, public.crashlytics_crashes, text, jsonb),
   public.crashlytics_alert_send(public.crashlytics_alert_targets, jsonb),
+  public.crashlytics_alerts_capped(),
   public.crashlytics_issue_alert(),
+  public.crashlytics_threshold_alerts(),
   public.crashlytics_ingest(jsonb),
   public.crashlytics_is_admin(),
   public.crashlytics_unsymbolicated(text, integer, timestamptz, uuid),
@@ -1338,16 +1547,17 @@ grant execute on function public.crashlytics_is_admin() to authenticated;
 grant execute on function
   public.crashlytics_unsymbolicated(text, integer, timestamptz, uuid),
   public.crashlytics_symbolicate(uuid, text, jsonb, text, text, text, text),
-  public.crashlytics_prune()
+  public.crashlytics_prune(),
+  public.crashlytics_threshold_alerts()
   to service_role;
 
 -- =============================================================================
--- Scheduled pruning
+-- Scheduled jobs
 -- =============================================================================
 
 -- Only where pg_cron is installed: plain Postgres has no cron schema. Run this
--- script again after enabling it. The job has a fixed name and is replaced,
--- so running the script again never makes a second one.
+-- script again after enabling it. The jobs have fixed names and are replaced,
+-- so running the script again never makes a second one of either.
 do $install$
 begin
   if to_regclass('cron.job') is null
@@ -1356,8 +1566,9 @@ begin
     return;
   end if;
 
-  perform cron.unschedule(jobid) from cron.job where jobname = 'crashlytics_prune';
+  perform cron.unschedule(jobid) from cron.job where jobname in ('crashlytics_prune', 'crashlytics_alerts');
   perform cron.schedule('crashlytics_prune', '17 3 * * *', 'select public.crashlytics_prune()');
+  perform cron.schedule('crashlytics_alerts', '*/5 * * * *', 'select public.crashlytics_threshold_alerts()');
 end
 $install$;
 
@@ -1909,10 +2120,14 @@ $$;
 -- any: neither is ever returned whole. status_code and error_msg are what
 -- pg_net got for the alert, null when it has nothing (it keeps responses for
 -- 6 hours). capped is the number of alerts of the last 24 hours that
--- max_alerts_per_hour held back; pg_net is false when it is not installed.
--- {"pg_net": true, "dashboard_url": null, "max_alerts_per_hour": 30, "capped": 0,
+-- max_alerts_per_hour held back, a velocity or trace one once however often it
+-- was tried, and not when it was sent later; pg_net is false when it is not installed, and
+-- threshold_job when no active job of pg_cron calls
+-- crashlytics_threshold_alerts. An alert of a trace has a null issue_id, and the
+-- trace and the percentile as its title.
+-- {"pg_net": true, "threshold_job": true, "dashboard_url": null, "max_alerts_per_hour": 30, "capped": 0,
 --  "targets": [{"id": 1, "name": "mobile team", "kind": "slack", "url": "https://hooks.slack.com/…x9Zk", "has_headers": false,
---               "events": ["new", "regressed"], "fatal_only": false, "enabled": true}, ...],
+--               "events": ["new", "regressed", "velocity", "trace"], "fatal_only": false, "enabled": true}, ...],
 --  "alerts": [{"id": 7, "issue_id": 42, "title": "cart.dart - CartPage.build", "target": "mobile team", "event": "new",
 --              "status": "sent", "created_at": "2026-03-01T10:30:00+00:00", "status_code": 200, "error_msg": null}, ...]}
 create or replace function public.crashlytics_dash_alert_targets()
@@ -1926,8 +2141,14 @@ as $$
 declare
   -- {"<alert id>": {"status_code": ..., "error_msg": ...}}
   v_responses jsonb := '{}';
+  v_threshold_job boolean := false;
 begin
   perform public.crashlytics_require_admin();
+  if to_regclass('cron.job') is not null then
+    -- By its command: the job may be one of their own, with another name.
+    v_threshold_job := exists (select from cron.job j
+                                where j.active and j.command like '%crashlytics_threshold_alerts%');
+  end if;
   if to_regclass('net._http_response') is not null then
     -- created: pg_net's ids start over when its tables are emptied.
     select coalesce(jsonb_object_agg(a.id, jsonb_build_object('status_code', r.status_code, 'error_msg', r.error_msg)), '{}')
@@ -1938,10 +2159,20 @@ begin
   return (
     select jsonb_build_object(
              'pg_net', to_regprocedure('net.http_post(text,jsonb,jsonb,jsonb,integer)') is not null,
+             'threshold_job', v_threshold_job,
              'dashboard_url', s.dashboard_url,
              'max_alerts_per_hour', s.max_alerts_per_hour,
-             'capped', (select count(*) from public.crashlytics_alerts a
-                         where a.status = 'capped' and a.created_at > now() - interval '24 hours'),
+             -- A threshold alert is tried again: count it once, and not when it was sent after.
+             'capped', (select count(distinct (a.target_id, a.event, a.issue_id, a.trace_alert_id,
+                                               case when a.event in ('new', 'regressed') then a.id end))
+                          from public.crashlytics_alerts a
+                         where a.status = 'capped' and a.created_at > now() - interval '24 hours'
+                           and not exists (select from public.crashlytics_alerts s
+                                            where a.event in ('velocity', 'trace') and s.status = 'sent'
+                                              and s.created_at >= a.created_at
+                                              and s.target_id = a.target_id and s.event = a.event
+                                              and s.issue_id is not distinct from a.issue_id
+                                              and s.trace_alert_id is not distinct from a.trace_alert_id)),
              'targets', (select coalesce(jsonb_agg(jsonb_build_object(
                                   'id', t.id, 'name', t.name, 'kind', t.kind,
                                   'url', substring(t.url from '^https://[^/?]+') || '/…' || right(t.url, 4),
@@ -1949,11 +2180,14 @@ begin
                                   'enabled', t.enabled) order by t.id), '[]')
                            from public.crashlytics_alert_targets t),
              'alerts', (select coalesce(jsonb_agg(jsonb_build_object(
-                                 'id', a.id, 'issue_id', a.issue_id, 'title', i.title, 'target', t.name, 'event', a.event,
+                                 'id', a.id, 'issue_id', a.issue_id,
+                                 'title', coalesce(i.title, concat(r.kind, ' ', r.name, ' p', r.percentile)),
+                                 'target', t.name, 'event', a.event,
                                  'status', a.status, 'created_at', a.created_at, 'status_code', null, 'error_msg', null)
                                  || coalesce(v_responses -> a.id::text, '{}') order by a.id desc), '[]')
                           from (select * from public.crashlytics_alerts a order by a.id desc limit 50) a
-                          join public.crashlytics_issues i on i.id = a.issue_id
+                          left join public.crashlytics_issues i on i.id = a.issue_id
+                          left join public.crashlytics_trace_alerts r on r.id = a.trace_alert_id
                           join public.crashlytics_alert_targets t on t.id = a.target_id))
       from public.crashlytics_settings s
   );
@@ -1992,7 +2226,7 @@ begin
   v_new.kind := coalesce(p_kind, v_old.kind);
   v_new.url := coalesce(p_url, v_old.url);
   v_new.headers := coalesce(p_headers, v_old.headers, '{}');
-  v_new.events := coalesce(p_events, v_old.events, '{new,regressed}');
+  v_new.events := coalesce(p_events, v_old.events, '{new,regressed,velocity,trace}');
   v_new.fatal_only := coalesce(p_fatal_only, v_old.fatal_only, false);
   v_new.enabled := coalesce(p_enabled, v_old.enabled, true);
 
@@ -2009,8 +2243,8 @@ begin
   elsif jsonb_typeof(v_new.headers) <> 'object'
         or not public.crashlytics_map_ok(v_new.headers, 20, '^[A-Za-z0-9_-]{1,100}$', '{string}', 4096) then
     raise exception 'crashlytics: headers must be an object of at most 20 names, each with a text value' using errcode = '22023';
-  elsif (cardinality(v_new.events) > 0 and v_new.events <@ '{new,regressed}') is not true then
-    raise exception 'crashlytics: events must be new, regressed or both' using errcode = '22023';
+  elsif (cardinality(v_new.events) > 0 and v_new.events <@ '{new,regressed,velocity,trace}') is not true then
+    raise exception 'crashlytics: events must be one or more of new, regressed, velocity and trace' using errcode = '22023';
   elsif p_headers is null and v_old.headers <> '{}'
         and substring(v_new.url from '^https://[^/?]+') <> substring(v_old.url from '^https://[^/?]+') then
     raise exception 'crashlytics: the headers were set for another host, enter them again' using errcode = '22023';

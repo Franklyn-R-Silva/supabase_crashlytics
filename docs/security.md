@@ -18,7 +18,7 @@ With the anon key, signed in or not:
   they themselves are in `crashlytics_admins`, and the `crashlytics_dash_*`
   functions, which answer `42501` before reading anything unless they are.
 - **They cannot read or write any table.** Row level security is on with no
-  policies on all eleven tables, and `anon` and `authenticated` have no
+  policies on all twelve tables, and `anon` and `authenticated` have no
   privilege on them. Nobody can list crashes, events, installs or admins from
   an app.
 - **They cannot read the views.** The five Studio views are
@@ -90,7 +90,9 @@ Write junk, within the limits:
   anyone or hide a link behind other text in Slack and Discord, and at most
   `max_alerts_per_hour` (default 30) alerts are sent an hour. Once a flood used
   them up, real new issues do not alert until the hour is over; they are on
-  the dashboard, and the log says `capped`.
+  the dashboard, and the log says `capped`. Made-up crashes and slow traces can
+  trip a [threshold](dashboard.md#thresholds) too, within the same cap, and
+  made-up sessions can keep one from being reached.
 
 They cannot read anything, sign in as anyone, change an issue's status or
 notes, or delete data.
@@ -181,8 +183,8 @@ make the data trustworthy: keep pruning on.
 
 `service_role` reads every view and every table but
 `crashlytics_alert_targets`, whose webhook URLs and headers are secrets, and
-calls `crashlytics_unsymbolicated`, `crashlytics_symbolicate` and
-`crashlytics_prune`. It cannot write the tables by hand, call
+calls `crashlytics_unsymbolicated`, `crashlytics_symbolicate`,
+`crashlytics_prune` and `crashlytics_threshold_alerts`. It cannot write the tables by hand, call
 `crashlytics_ingest`, or call the `crashlytics_dash_*` functions.
 
 The symbolize command needs it ([Symbolication](symbolication.md)). Keep it on

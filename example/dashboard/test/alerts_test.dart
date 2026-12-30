@@ -48,7 +48,10 @@ void main() {
     expect(find.text('The headers are not valid JSON.'), findsOneWidget);
 
     await tester.enterText(headers, '{"x-key": "k"}');
+    await tester.ensureVisible(find.text('Fatal issues only'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Closed issues that come back'));
+    await tester.tap(find.text('Traces slower than a rule set in SQL'));
     await tester.tap(find.text('Fatal issues only'));
     await save(tester);
     expect(backend.last('set_alert_target'), {
@@ -57,7 +60,7 @@ void main() {
       'p_kind': 'webhook',
       'p_url': 'https://acme.dev/mail',
       'p_headers': {'x-key': 'k'},
-      'p_events': ['new'],
+      'p_events': ['new', 'velocity'],
       'p_fatal_only': true,
       'p_enabled': true,
     });
@@ -202,6 +205,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(reads(), 1);
+  });
+
+  testWidgets('says when no job looks for what a target gets', (tester) async {
+    final d = backend.answers['alert_targets']! as Map<String, dynamic>;
+    final target =
+        (d['targets'] as List<dynamic>).first as Map<String, dynamic>;
+    final note = find.textContaining('enable pg_cron');
+    for (final (job, event, shown) in [
+      (false, 'velocity', findsOneWidget),
+      (false, 'trace', findsOneWidget),
+      (false, 'new', findsNothing),
+      (true, 'velocity', findsNothing),
+      // SQL from before the field.
+      (null, 'velocity', findsNothing),
+    ]) {
+      d['threshold_job'] = job;
+      target['events'] = [event];
+      await pumpPage(tester, const SizedBox());
+      await open(tester);
+      expect(note, shown, reason: '$job, $event');
+    }
   });
 
   testWidgets('says what keeps alerts from arriving, and what became of each', (

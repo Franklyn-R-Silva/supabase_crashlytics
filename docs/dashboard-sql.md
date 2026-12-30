@@ -266,10 +266,11 @@ The alert targets, oldest first, and the 50 latest alerts, newest first. What
 sends them: [Alerts](dashboard.md#alerts).
 
 ```json
-{"pg_net": true, "dashboard_url": null, "max_alerts_per_hour": 30, "capped": 0,
+{"pg_net": true, "threshold_job": true, "dashboard_url": null, "max_alerts_per_hour": 30, "capped": 0,
  "targets": [{"id": 1, "name": "mobile team", "kind": "slack",
               "url": "https://hooks.slack.com/…x9Zk", "has_headers": false,
-              "events": ["new", "regressed"], "fatal_only": false, "enabled": true}],
+              "events": ["new", "regressed", "velocity", "trace"], "fatal_only": false,
+              "enabled": true}],
  "alerts": [{"id": 7, "issue_id": 42, "title": "cart.dart - CartPage.build",
              "target": "mobile team", "event": "new", "status": "sent",
              "created_at": "2026-03-01T10:30:00+00:00", "status_code": 200, "error_msg": null}]}
@@ -277,11 +278,18 @@ sends them: [Alerts](dashboard.md#alerts).
 
 - `url` is the scheme, the host and the last 4 characters; the headers are
   never returned, only whether there are any.
+- An alert of a slow trace has a null `issue_id`, and the trace and its
+  percentile as `title`, such as `app_start cold_start p90`.
 - `status` is one of the [contract](contract.md#31-alerts). `status_code` and
   `error_msg` are the answer pg_net got, `null` before it comes and after the
   6 hours pg_net keeps it.
 - `capped` counts the alerts of the last 24 hours that `max_alerts_per_hour`
-  held back. `pg_net` is false when it is not enabled.
+  held back. A `velocity` or `trace` alert counts once however often it was
+  tried, and not when it was sent later. `pg_net` is false when it is not
+  enabled.
+- `threshold_job` is false when no active pg_cron job calls
+  `crashlytics_threshold_alerts()`: see
+  [Thresholds](dashboard.md#thresholds).
 
 ## crashlytics_dash_set_alert_target
 

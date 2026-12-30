@@ -46,26 +46,27 @@ class Connection {
   }
 }
 
-/// The issue an alert links to (`?issue=<id>`), kept in the browser until the
-/// dashboard opens it: a sign-in link or a provider brings the user back
-/// without the query.
-class LinkedIssue {
-  static const _key = 'supabase_crashlytics_dashboard.linked_issue';
+/// What an alert links to, an issue (`?issue=<id>`) or the Performance page
+/// (`?page=performance`), kept in the browser until the dashboard opens it: a
+/// sign-in link or a provider brings the user back without the query.
+class AlertLink {
+  static const _key = 'supabase_crashlytics_dashboard.alert_link';
 
-  /// Keeps the issue that [page]'s address names, if it names one.
+  /// Keeps what [page]'s address links to, if it links to something.
   static Future<void> keep(Uri page) async {
     final id = int.tryParse(page.queryParameters['issue'] ?? '');
-    if (id == null) return;
+    if (id == null && page.queryParameters['page'] != 'performance') return;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_key, id);
+    await prefs.setString(_key, id == null ? 'performance' : '$id');
   }
 
-  /// The issue kept, or null; it is forgotten, so it opens once.
-  static Future<int?> take() async {
+  /// The id of the issue kept, `performance`, or null; it is forgotten, so it
+  /// opens once.
+  static Future<String?> take() async {
     final prefs = await SharedPreferences.getInstance();
-    final id = prefs.getInt(_key);
-    if (id != null) await prefs.remove(_key);
-    return id;
+    final link = prefs.getString(_key);
+    if (link != null) await prefs.remove(_key);
+    return link;
   }
 }
 

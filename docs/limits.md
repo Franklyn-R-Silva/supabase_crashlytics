@@ -137,11 +137,15 @@ or `null`: they are stored empty.
 | `key_events` | `{}` | Event names |
 | `dashboard_url` | `null` | An `http://` or `https://` address of at most 2048 characters, without `?` or `#` |
 | `max_alerts_per_hour` | 30 | At least 0 |
+| `velocity_percent` | 1 | Above 0, at most 100 |
+| `velocity_min_sessions` | 100 | At least 1 |
 
 ## Alerts
 
 | Limit | Value | Where | Past it |
 |---|---|---|---|
 | Alerts of one issue to one target | 1 an hour | Server | Not sent, logged as `throttled` |
+| Crash velocity of one issue, or one trace rule, to one target | 1 an hour | Server | Not sent, not logged |
+| Trace rule | `percentile` 50, 90 or 95; `threshold_ms` at least 0; `min_count` (default 20) at least 1; one rule per `kind`, `name` and `percentile` | Server | The `insert` fails |
 | Alerts in all | `max_alerts_per_hour` | Server | Not sent, logged as `capped` |
 | Time for the target to answer | 5 seconds, once: pg_net does not retry | Server | The log on the Settings page shows the error |

@@ -44,12 +44,13 @@ Check it worked in the SQL editor. The settings table has one row:
 
 ```sql
 select * from crashlytics_settings;
--- id | retention_days | max_calls_per_minute | github_repo | source_url_template | key_events | dashboard_url | max_alerts_per_hour
--- t  | 90             | 60                   |             |                     | {}         |               | 30
+-- id | retention_days | max_calls_per_minute | github_repo | source_url_template | key_events | dashboard_url | max_alerts_per_hour | velocity_percent | velocity_min_sessions
+-- t  | 90             | 60                   |             |                     | {}         |               | 30                  | 1                | 100
 ```
 
 Where pg_cron is enabled, the file also schedules the daily job that deletes
-data older than 90 days ([retention](database.md#retention)).
+data older than 90 days ([retention](database.md#retention)), and the one that
+checks the [alert thresholds](dashboard.md#thresholds) every 5 minutes.
 
 What each table and function is for, and who can read what, is in
 [the database](database.md) and [security](security.md). In short: apps can
