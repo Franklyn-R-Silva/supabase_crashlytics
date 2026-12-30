@@ -146,7 +146,8 @@ end-to-end tests.
 ### Dashboard
 
 - **A web app** — hosted on GitHub Pages or by you; it reads only through
-  functions that answer the admins you name.
+  functions, and a private Realtime topic for the live view, that answer the
+  admins you name.
 
 <p align="center"><img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_crashlytics/main/screenshots/overview.png" alt="The dashboard overview: crash-free users and sessions, active users and crash-free rate per day" width="860"></p>
 

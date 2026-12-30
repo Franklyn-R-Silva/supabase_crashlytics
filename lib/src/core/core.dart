@@ -236,6 +236,7 @@ class CrashlyticsCore {
     if (storedId == null) {
       await _prefs.setString(prefsKey('install_id'), _installId);
     }
+    _printInstallId();
     _app = _appInfo ?? await AppInfo.load();
     final nativeInfo = await native.initialize();
     _device = (_deviceInfo ?? DeviceInfo.fromDart()).withNative(nativeInfo);
@@ -269,8 +270,9 @@ class CrashlyticsCore {
   /// Crashes are recorded even with crash collection off, and kept unsent
   /// until [sendHeldCrashes] or collection is turned on. When the queue is
   /// full, older items are dropped (see `ItemQueue.dropOrder`). The flush
-  /// triggers then apply: [flushAtCount] sendable items start a flush, and
-  /// otherwise the first unsent item starts the `flushInterval` timer.
+  /// triggers then apply: [flushAtCount] sendable items start a flush, or any
+  /// with `CrashlyticsOptions.debugView`, and otherwise the first unsent item
+  /// starts the `flushInterval` timer.
   ///
   /// Throws an [ArgumentError] for an unknown [type], an `id` that is not a
   /// string, a `session` whose `id` and `session_id` differ, [fields] that
@@ -449,6 +451,7 @@ class CrashlyticsCore {
   /// queued are sent under the new id.
   Future<void> resetInstallId() async {
     _installId = uuidV4(random);
+    _printInstallId();
     final stored = _newSession();
     _metadataChanged();
     _each('onSessionStart', (module) => module.onSessionStart(_session));
@@ -595,7 +598,7 @@ class CrashlyticsCore {
       return;
     }
     final sendable = _sendable().length;
-    if (sendable >= flushAtCount) {
+    if (sendable >= (options.debugView ? 1 : flushAtCount)) {
       unawaited(flush());
     } else if (sendable > 0) {
       _flushTimer ??= Timer(options.flushInterval, () {
@@ -717,6 +720,12 @@ class CrashlyticsCore {
   void _print(String message) {
     if (kDebugMode || options.debugPrintReports) {
       debugPrint('supabase_crashlytics: $message');
+    }
+  }
+
+  void _printInstallId() {
+    if (options.debugView) {
+      debugPrint('supabase_crashlytics: install id $_installId');
     }
   }
 

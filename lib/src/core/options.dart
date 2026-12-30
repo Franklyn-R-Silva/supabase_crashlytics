@@ -19,6 +19,7 @@ class CrashlyticsOptions {
     this.performanceSampleRate = 1.0,
     this.catchErrors = true,
     this.debugPrintReports = false,
+    this.debugView = false,
     this.sourceRevision,
   }) : assert(
          performanceSampleRate >= 0 && performanceSampleRate <= 1,
@@ -58,6 +59,15 @@ class CrashlyticsOptions {
   /// Whether every queued item and every answer of the server is printed
   /// with `debugPrint`, to see what the app sends while developing it.
   final bool debugPrintReports;
+
+  /// Whether every item is sent as soon as it is recorded instead of in a
+  /// batch, to see it at once on the dashboard's Live page, and the install
+  /// id to filter that page by is printed with `debugPrint`.
+  ///
+  /// For a device under test only: each item becomes a call, and past the
+  /// database's `max_calls_per_minute` (60 by default) items wait for the
+  /// next minute.
+  final bool debugView;
 
   /// The commit the app is built from, at most 64 characters: it is kept
   /// with every crash, and the dashboard's source links use it for

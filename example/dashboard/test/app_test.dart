@@ -359,7 +359,7 @@ void main() {
       tester,
     ) async {
       await start(tester);
-      // A layout overflow fails the test: the five pages must fit 390 px.
+      // A layout overflow fails the test: the pages must fit 390 px.
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
       expect(find.byType(NavigationBar), findsOneWidget);
@@ -368,6 +368,7 @@ void main() {
         'Crashes',
         'Analytics',
         'Performance',
+        'Live',
         'Settings',
         'Overview',
       ]) {

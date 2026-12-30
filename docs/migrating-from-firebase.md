@@ -54,7 +54,8 @@ completed, so await it before `runApp`.
 | `logLogin`, `logSignUp`, `logPurchase`, `logAddToCart`, `logAppOpen` and the other `log...` helpers | `logEvent` with the same event and parameter names, such as `logEvent(name: 'login', parameters: {'method': 'email'})`. Reports keep working if the names match |
 | Key events (conversions) marked in the console | The star of an event on the dashboard's Analytics page ([key events](dashboard.md#key-events)) |
 | Average engagement time | The dashboard's overview, per session and per user ([sessions](analytics.md#sessions)) |
-| DebugView | `CrashlyticsOptions(debugPrintReports: true)` prints what the app sends |
+| DebugView | The dashboard's [Live page](dashboard.md#live-view), filtered by install id, with `CrashlyticsOptions(debugView: true)` on the test device. `debugPrintReports: true` prints what the app sends |
+| Realtime report | The [Live page](dashboard.md#live-view) lists the items as they arrive, without counts |
 | Automatic `first_open`, `session_start`, `app_update`, `screen_view` | The same four, with the same names |
 
 ## Performance

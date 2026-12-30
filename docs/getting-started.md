@@ -44,8 +44,8 @@ Check it worked in the SQL editor. The settings table has one row:
 
 ```sql
 select * from crashlytics_settings;
--- id | retention_days | max_calls_per_minute | github_repo | source_url_template | key_events | dashboard_url | max_alerts_per_hour | velocity_percent | velocity_min_sessions
--- t  | 90             | 60                   |             |                     | {}         |               | 30                  | 1                | 100
+-- id | retention_days | max_calls_per_minute | github_repo | source_url_template | key_events | dashboard_url | max_alerts_per_hour | velocity_percent | velocity_min_sessions | live_enabled
+-- t  | 90             | 60                   |             |                     | {}         |               | 30                  | 1                | 100                   | f
 ```
 
 Where pg_cron is enabled, the file also schedules the daily job that deletes
@@ -134,6 +134,7 @@ await SupabaseCrashlytics.initialize(
     performanceSampleRate: 1.0,
     catchErrors: true,
     debugPrintReports: false,
+    debugView: false,
     sourceRevision: String.fromEnvironment('SUPABASE_CRASHLYTICS_REVISION'),
   ),
 );
@@ -150,6 +151,7 @@ await SupabaseCrashlytics.initialize(
 | `performanceSampleRate` | `1.0` | The fraction of sessions, from 0 to 1, whose traces are recorded ([sampling](performance.md#sampling)). |
 | `catchErrors` | `true` | Whether uncaught Dart and Flutter errors are recorded as crashes ([what is caught](crash-reporting.md#what-is-caught-automatically)). |
 | `debugPrintReports` | `false` | Prints every queued item and every answer of the server with `debugPrint`. |
+| `debugView` | `false` | Sends every item right away instead of in a batch, and prints the install id, to follow a test device on the dashboard's [Live page](dashboard.md#live-view). |
 | `sourceRevision` | `null` | The commit the app is built from, for the dashboard's links to your source ([the commit of a build](crash-reporting.md#the-commit-of-a-build)). |
 
 The three `...CollectionEnabled` options are defaults. Once the app turns a

@@ -92,7 +92,7 @@ or `null`: they are stored empty.
 | Limit | Value | Where | Past it |
 |---|---|---|---|
 | Queue | 1000 items or 2 MiB serialized | Client | Cut: the oldest `event` goes first, then the oldest `trace`, then `user_property`, then `session`, crashes last |
-| Flush | 30 seconds after the first unsent item (`flushInterval`), 50 unsent items, the app going to the background, a fatal Dart crash, the next launch | Client | Waits until then |
+| Flush | 30 seconds after the first unsent item (`flushInterval`), 50 unsent items (any, with `debugView`), the app going to the background, a fatal Dart crash, the next launch | Client | Waits until then |
 | Errors before `initialize` | The first 16 errors that reach `runGuarded` | Client | Printed only |
 | Native metadata refresh | At most every 250 ms | Client | Waits: the latest values reach the native side when the 250 ms timer fires |
 | Native report files | 30 days | Native (Android, iOS) | Deleted unsent at the next launch |
@@ -139,6 +139,7 @@ or `null`: they are stored empty.
 | `max_alerts_per_hour` | 30 | At least 0 |
 | `velocity_percent` | 1 | Above 0, at most 100 |
 | `velocity_min_sessions` | 100 | At least 1 |
+| `live_enabled` | `false` | `true` or `false` |
 
 ## Alerts
 
@@ -149,3 +150,11 @@ or `null`: they are stored empty.
 | Trace rule | `percentile` 50, 90 or 95; `threshold_ms` at least 0; `min_count` (default 20) at least 1; one rule per `kind`, `name` and `percentile` | Server | The `insert` fails |
 | Alerts in all | `max_alerts_per_hour` | Server | Not sent, logged as `capped` |
 | Time for the target to answer | 5 seconds, once: pg_net does not retry | Server | The log on the Settings page shows the error |
+
+## Live view
+
+| Limit | Value | Where | Past it |
+|---|---|---|---|
+| Message size | Your plan's [Realtime limit](https://supabase.com/docs/guides/realtime/limits), 256 KB on Free: one message per ingest call | Supabase | The Live page may miss that call. It is stored |
+| Items on the page | The latest 500, or with an install id the latest 500 of that install | Dashboard | The oldest leave the page |
+| Kept in `realtime.messages` | 3 days | Supabase | Deleted by Realtime |

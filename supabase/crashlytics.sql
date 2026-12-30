@@ -57,6 +57,11 @@
 -- Where pg_cron exists this script schedules it every 5 minutes as the job
 -- 'crashlytics_alerts'; elsewhere call it yourself.
 --
+-- Live view: with live_enabled, each call of crashlytics_ingest is also sent to
+-- the dashboard's Live page, through Supabase Realtime. Every message counts
+-- against your plan's Realtime quota, so turn it off when you are done testing:
+--   update crashlytics_settings set live_enabled = true;
+--
 -- Symbolication: `dart run supabase_crashlytics:symbolize`, with the service
 -- role key, reads crashlytics_unsymbolicated() and hands each readable trace
 -- to crashlytics_symbolicate(), which moves the crash to the issue of its new
@@ -250,6 +255,10 @@ alter table public.crashlytics_settings
   add column if not exists velocity_percent numeric not null default 1
     check (velocity_percent > 0 and velocity_percent <= 100),
   add column if not exists velocity_min_sessions integer not null default 100 check (velocity_min_sessions >= 1);
+
+-- Whether crashlytics_ingest broadcasts what it stores to the Live page.
+alter table public.crashlytics_settings
+  add column if not exists live_enabled boolean not null default false;
 
 create index if not exists crashlytics_crashes_issue_id_occurred_at_idx on public.crashlytics_crashes (issue_id, occurred_at);
 create index if not exists crashlytics_crashes_occurred_at_idx on public.crashlytics_crashes (occurred_at);
@@ -1157,6 +1166,7 @@ begin
       null;
     elsif not v_props ? r.name and (select count(*) from jsonb_object_keys(v_props)) >= 25 then
       v_rejected := v_rejected || jsonb_build_array(jsonb_build_object('index', r.n - 1, 'reason', 'user_property limit'));
+      v_ok[r.n::int] := false;
     else
       v_props := v_props || jsonb_build_object(r.name, r.value);
       v_accepted := v_accepted + 1;
@@ -1311,6 +1321,32 @@ begin
          app_build = v_app ->> 'build',
          properties = v_props
    where i.install_id = v_install;
+
+  -- The Live page (docs/contract.md, section 3.3). Not for a call of only
+  -- duplicates: they were broadcast when they were stored. Whatever fails here,
+  -- the batch is stored.
+  -- shortcut: one message per call, and one over the plan's payload limit (256
+  -- KB on Free) may not arrive; split it if the Live page misses large batches.
+  if v_accepted > 0 and (select s.live_enabled from public.crashlytics_settings s)
+     and to_regprocedure('realtime.send(jsonb,text,text,boolean)') is not null then
+    begin
+      perform realtime.send(
+        jsonb_build_object('install_id', v_install, 'platform', v_device -> 'platform', 'items', (
+          select jsonb_agg(jsonb_build_object(
+                   'id', i.e -> 'id', 'type', i.e -> 'type',
+                   -- Only what was checked: an unknown key can hold anything.
+                   'name', case i.e ->> 'type' when 'crash' then i.e -> 'exception_type'
+                                               when 'session' then null else i.e -> 'name' end,
+                   'params', case i.e ->> 'type' when 'event' then i.e -> 'params' end,
+                   'app_version', (case when jsonb_typeof(i.e -> 'app') = 'object' then i.e -> 'app' else v_app end) -> 'version',
+                   'at', public.crashlytics_at(i.e -> 'at')) order by i.n)
+            from jsonb_array_elements(v_items) with ordinality as i(e, n)
+           where v_ok[i.n::int])),
+        'items', 'crashlytics:live', true);
+    exception when others then
+      raise warning 'crashlytics: the live broadcast failed: %', sqlerrm;
+    end;
+  end if;
 
   return jsonb_build_object(
     'accepted', v_accepted,
@@ -1581,6 +1617,35 @@ begin
   perform cron.unschedule(jobid) from cron.job where jobname in ('crashlytics_prune', 'crashlytics_alerts');
   perform cron.schedule('crashlytics_prune', '17 3 * * *', 'select public.crashlytics_prune()');
   perform cron.schedule('crashlytics_alerts', '*/5 * * * *', 'select public.crashlytics_threshold_alerts()');
+end
+$install$;
+
+-- =============================================================================
+-- Live view
+-- =============================================================================
+
+-- Who may use the topic crashlytics:live: the admins. Only where Supabase
+-- Realtime is installed: plain Postgres has no realtime schema. The first policy
+-- lets them in; the restrictive ones keep everyone else out, also when the
+-- project has a policy that opens every topic to its users. Two of them, because
+-- a policy that calls crashlytics_is_admin() fails for a role that may not call
+-- it, on every topic: only authenticated may.
+do $install$
+begin
+  if to_regclass('realtime.messages') is null
+     or to_regprocedure('realtime.send(jsonb,text,text,boolean)') is null then
+    return;
+  end if;
+
+  drop policy if exists crashlytics_live_admins on realtime.messages;
+  create policy crashlytics_live_admins on realtime.messages for select to authenticated
+    using (topic = 'crashlytics:live' and (select public.crashlytics_is_admin()));
+  drop policy if exists crashlytics_live_only_admins on realtime.messages;
+  create policy crashlytics_live_only_admins on realtime.messages as restrictive to authenticated
+    using (topic <> 'crashlytics:live' or (select public.crashlytics_is_admin()));
+  drop policy if exists crashlytics_live_only_authenticated on realtime.messages;
+  create policy crashlytics_live_only_authenticated on realtime.messages as restrictive to public
+    using (topic <> 'crashlytics:live' or current_user = 'authenticated');
 end
 $install$;
 
@@ -2047,7 +2112,7 @@ end;
 $$;
 
 -- The settings, for every admin to read: a secret never goes in here.
--- {"retention_days": 90, "max_calls_per_minute": 60, "source_url_template": null}
+-- {"retention_days": 90, "max_calls_per_minute": 60, "source_url_template": null, "live_enabled": false}
 create or replace function public.crashlytics_dash_settings()
 returns jsonb
 language plpgsql
@@ -2058,16 +2123,17 @@ as $$
 begin
   perform public.crashlytics_require_admin();
   return (select jsonb_build_object('retention_days', s.retention_days, 'max_calls_per_minute', s.max_calls_per_minute,
-                                    'source_url_template', s.source_url_template)
+                                    'source_url_template', s.source_url_template, 'live_enabled', s.live_enabled)
             from public.crashlytics_settings s);
 end;
 $$;
 
 -- Changes the settings p_settings has, and returns them all as
 -- crashlytics_dash_settings does. Only source_url_template: retention_days
--- deletes data and max_calls_per_minute shapes ingest, so those two are
--- changed in SQL. '' clears it. 22023 for any other key, and for a template
--- that is not https, has no {path} or {line}, or has an unknown placeholder.
+-- deletes data, max_calls_per_minute shapes ingest and live_enabled uses the
+-- Realtime quota, so those are changed in SQL. '' clears it. 22023 for any other
+-- key, and for a template that is not https, has no {path} or {line}, or has an
+-- unknown placeholder.
 create or replace function public.crashlytics_dash_set_settings(p_settings jsonb)
 returns jsonb
 language plpgsql

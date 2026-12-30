@@ -88,7 +88,10 @@ carries the metadata of the run that hung.
 `crashlytics_prune` deletes the installs not seen for `retention_days`
 (default 90), with their user properties, the sessions, events, traces and
 crashes older than that, then the issues left with no crash, and the alerts
-older than that. An alert already sent stays in the channel or service that got
+older than that. With the [live view](dashboard.md#live-view) on, Supabase
+Realtime keeps a copy of what it sent, install ids and event parameters
+included, in `realtime.messages` for 3 days: neither this nor the script below
+deletes it. An alert already sent stays in the channel or service that got
 it: neither this nor the script below deletes it there. Where pg_cron is
 enabled it runs daily ([Database](database.md#retention)). An install that
 comes back after its row was deleted starts a new one, with no user properties

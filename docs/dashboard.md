@@ -7,7 +7,8 @@ and works with any Supabase project that ran `supabase/crashlytics.sql`. Its
 source is [`example/dashboard/`](https://github.com/Franklyn-R-Silva/supabase_crashlytics/tree/main/example/dashboard).
 
 It reads only through the `crashlytics_dash_*` functions
-([Dashboard SQL](dashboard-sql.md)), which answer only the signed-in users in
+([Dashboard SQL](dashboard-sql.md)) and the topic of the
+[live view](#live-view), which answer only the signed-in users in
 `crashlytics_admins`. Anyone can open the page; nobody but your admins sees
 your data.
 
@@ -44,10 +45,11 @@ your data.
 | Crashes | Issues by crashes or by users, filtered by status and searched by title, exception type or file. An issue's versions, devices and OS versions; its crashes, each with its stack trace as frames, [linked to your source](#source-links), or as raw text (the symbolicated one when there is one), custom keys and logs; its status and notes. |
 | Analytics | Events per day and by name, each event's parameters and their values, the star that marks a [key event](#key-events), and the user properties of the users with a session in the range. |
 | Performance | App start, HTTP requests, screens and custom traces with their p50, p90 and p95, HTTP errors and slow and frozen frames; for each trace, per day, app version, attribute and metric. |
+| Live | The items as they arrive, while the page is open: [Live view](#live-view). |
 | Settings | Where the frames of a crash link to: [Source links](#source-links). Where [alerts](#alerts) are sent, and the latest ones. |
 
-Every page but Settings reads the same range, whole UTC days and at most 400
-of them, and the same platform and app version filters. What each number
+Every page but Live and Settings reads the same range, whole UTC days and at
+most 400 of them, and the same platform and app version filters. What each number
 counts exactly is in [Dashboard SQL](dashboard-sql.md). "Users" are installs,
 and active users are installs with a session in the window, so installs with
 analytics off are not counted ([Analytics](analytics.md#consent)).
@@ -102,6 +104,48 @@ how many there were, and of how many users.
 
 The mark only changes what the dashboard shows: it also counts the events sent
 before it, and unmarking deletes nothing.
+
+## Live view
+
+The Live page shows what the database stores as it arrives, newest first: each
+item's kind, its name (of the event, the exception type or the trace), an
+event's parameters, the install, the platform, the app version and the time. It
+is off until you turn it on in the SQL editor:
+
+```sql
+update public.crashlytics_settings set live_enabled = true;
+```
+
+To follow one test device, as with Firebase's DebugView:
+
+1. Start the app with the debug view on:
+
+   ```dart
+   options: const CrashlyticsOptions(debugView: kDebugMode),
+   ```
+
+   It then sends every item right away, not within 30 seconds, and prints its
+   install id: `supabase_crashlytics: install id 8f1c…`.
+2. Open the Live page and paste the id into **Install id**.
+
+**Pause** freezes the list to read it; what arrives meanwhile shows when you
+resume. The page keeps the latest 500 items, or with an install id the latest
+500 of that install, and starts empty each time you open it. What is sent while
+the page is not connected does not show there, but it is stored.
+
+What to know:
+
+- **Turn it off when you are done**, with `live_enabled = false`. While it is on,
+  every ingest call of every install sends a Supabase Realtime message, whether
+  the page is open or not, and each counts against the
+  [Realtime quota](https://supabase.com/docs/guides/realtime/limits) of your
+  plan, as does each one an open page receives.
+- Supabase keeps each message in `realtime.messages` for 3 days.
+- Only admins can listen ([Security](security.md)). If Realtime was not there
+  when you ran `supabase/crashlytics.sql`, run it again: it makes the policies
+  that let them in.
+- `debugView` is for test devices: an install may call the database 60 times a
+  minute ([Limits](limits.md#per-call)), and past that its items wait.
 
 ## GitHub issues
 
@@ -306,7 +350,7 @@ PagerDuty or Jira.
 - **"This project's SQL is older than this page".** The hosted page is newer
   than the project's SQL. [Upgrade](database.md#upgrade) it; until then,
   frames show without links, no event can be marked as a key event, the
-  Overview has no engagement time, and there are no alerts.
+  Overview has no engagement time, and there are no alerts and no live view.
 - **Every page is empty.** The range is before your first data, or the
   platform or version filter matches nothing.
 - **No alert arrives.** The Settings page says when `pg_net` is not enabled, and
@@ -316,6 +360,11 @@ PagerDuty or Jira.
   crash velocity and slow traces, the page also says when no pg_cron job looks
   for them, and this lists the job:
   `select * from cron.job where jobname = 'crashlytics_alerts';`.
+- **Nothing arrives on the Live page.** Apps send in batches, within 30
+  seconds, unless `debugView` is on. The page says when the live view is off, and
+  when Realtime refuses it ("You do not have permissions to read from this
+  Channel topic"): run `supabase/crashlytics.sql` again. Keep the page open
+  before testing: Realtime can only take messages on a day someone connected.
 - **The magic link opens the wrong site.** The dashboard's address is not in
   the project's Redirect URLs.
 - **"This sign-in link can't be used here".** The link was opened in another

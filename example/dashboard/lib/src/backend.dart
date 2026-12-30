@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -113,6 +114,12 @@ abstract class Backend {
 
   /// Calls `crashlytics_dash_<name>` with [params] and returns its JSON object.
   Future<Map<String, dynamic>> dash(String name, Map<String, Object?> params);
+
+  /// What `crashlytics_ingest` stores while this is listened to, each
+  /// `{"install_id", "platform", "items": [...]}` (docs/contract.md, section
+  /// 3.3); null each time it connects, and an error when Realtime refuses or
+  /// loses the connection.
+  Stream<Map<String, dynamic>?> live();
 
   /// Lets go of the project, before connecting to another.
   Future<void> close();
@@ -252,6 +259,38 @@ class SupabaseBackend implements Backend {
     'crashlytics_dash_$name',
     params: params,
   );
+
+  @override
+  Stream<Map<String, dynamic>?> live() {
+    final client = _supabase.client;
+    late final RealtimeChannel channel;
+    late final StreamController<Map<String, dynamic>?> batches;
+    batches = StreamController(
+      onListen: () => channel = client
+          .channel(
+            'crashlytics:live',
+            opts: const RealtimeChannelConfig(private: true),
+          )
+          .onBroadcast(
+            event: 'items',
+            callback: (message) =>
+                batches.add(message['payload'] as Map<String, dynamic>),
+          )
+          .subscribe(
+            (status, error) => status == RealtimeSubscribeStatus.subscribed
+                ? batches.add(null)
+                : batches.addError(
+                    // Without a message of the server, only the connection fell.
+                    error == null || error is RealtimeCloseEvent
+                        ? 'The connection to Realtime was lost. If it does '
+                              'not come back in a moment, retry.'
+                        : error,
+                  ),
+          ),
+      onCancel: () => client.removeChannel(channel),
+    );
+    return batches.stream;
+  }
 
   @override
   Future<void> close() => _supabase.dispose();

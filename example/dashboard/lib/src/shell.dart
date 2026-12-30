@@ -8,6 +8,7 @@ import 'backend.dart';
 import 'brand.dart';
 import 'crashes.dart';
 import 'filter.dart';
+import 'live.dart';
 import 'overview.dart';
 import 'performance.dart';
 import 'settings.dart';
@@ -83,6 +84,7 @@ class _ShellState extends State<Shell> {
     (Icons.bug_report_outlined, 'Crashes'),
     (Icons.insights_outlined, 'Analytics'),
     (Icons.speed_outlined, 'Performance'),
+    (Icons.sensors_outlined, 'Live'),
     (Icons.settings_outlined, 'Settings'),
   ];
 
@@ -98,6 +100,7 @@ class _ShellState extends State<Shell> {
       ),
       2 => AnalyticsPage(backend: backend, filter: _filter),
       3 => PerformancePage(backend: backend, filter: _filter),
+      4 => LivePage(backend: backend),
       _ => SettingsPage(
         backend: backend,
         onSourceUrlTemplate: (template) =>
@@ -108,8 +111,8 @@ class _ShellState extends State<Shell> {
     final narrow = MediaQuery.sizeOf(context).width < 600;
     final content = Column(
       children: [
-        // The settings have no range.
-        if (page is! SettingsPage) ...[
+        // The settings and the live view have no range.
+        if (page is! SettingsPage && page is! LivePage) ...[
           FilterBar(
             filter: _filter,
             onChanged: (f) => setState(() => _filter = f),
@@ -165,13 +168,24 @@ class _ShellState extends State<Shell> {
               ],
             ),
       bottomNavigationBar: narrow
-          ? NavigationBar(
-              selectedIndex: _page,
-              onDestinationSelected: select,
-              destinations: [
-                for (final (icon, label) in _pages)
-                  NavigationDestination(icon: Icon(icon), label: label),
-              ],
+          ? NavigationBarTheme(
+              // At the default 12 px, Performance breaks in two on a phone.
+              data: NavigationBarThemeData(
+                labelTextStyle: WidgetStatePropertyAll(
+                  Theme.of(context).textTheme.labelSmall!.copyWith(
+                    fontSize: 10,
+                    letterSpacing: 0,
+                  ),
+                ),
+              ),
+              child: NavigationBar(
+                selectedIndex: _page,
+                onDestinationSelected: select,
+                destinations: [
+                  for (final (icon, label) in _pages)
+                    NavigationDestination(icon: Icon(icon), label: label),
+                ],
+              ),
             )
           : null,
     );

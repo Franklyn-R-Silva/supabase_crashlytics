@@ -198,7 +198,7 @@ begin
            public.crashlytics_alert_targets, public.crashlytics_alerts, public.crashlytics_trace_alerts;
   update public.crashlytics_settings
      set retention_days = 90, max_calls_per_minute = 1000000, dashboard_url = null, max_alerts_per_hour = 30,
-         velocity_percent = 1, velocity_min_sessions = 100;
+         velocity_percent = 1, velocity_min_sessions = 100, live_enabled = false;
 end
 $$;
 
@@ -2607,7 +2607,8 @@ end
 $$;
 alter table public.crashlytics_crashes drop column app_package, drop column app_revision;
 alter table public.crashlytics_settings drop column source_url_template, drop column key_events,
-  drop column dashboard_url, drop column max_alerts_per_hour, drop column velocity_percent, drop column velocity_min_sessions;
+  drop column dashboard_url, drop column max_alerts_per_hour, drop column velocity_percent, drop column velocity_min_sessions,
+  drop column live_enabled;
 alter table public.crashlytics_alert_targets
   drop constraint crashlytics_alert_targets_events_check, alter column events set default '{new,regressed}',
   add check (cardinality(events) > 0 and events <@ '{new,regressed}');
@@ -2627,6 +2628,7 @@ begin
   perform test.expect((select key_events from public.crashlytics_settings), '{}'::text[], 'key_events added, none yet');
   perform test.expect((select row(dashboard_url, max_alerts_per_hour, velocity_percent, velocity_min_sessions)::text
                          from public.crashlytics_settings), '(,30,1,100)', 'the settings of the alerts added');
+  perform test.expect((select live_enabled from public.crashlytics_settings), false, 'live_enabled added, off');
   -- A target keeps its events, and may have the new ones.
   perform test.target('later');
   perform test.expect((select string_agg(name || events::text, ' ' order by id) from public.crashlytics_alert_targets),
@@ -2687,5 +2689,159 @@ begin
 end
 $$;
 drop schema cron cascade;
+
+-- =============================================================================
+-- Live view
+-- =============================================================================
+
+\echo '== without Realtime, live_enabled changes nothing'
+do $$
+begin
+  perform test.reset();
+  update public.crashlytics_settings set live_enabled = true;
+  perform test.expect(test.ingest(jsonb_build_array(test.item('event'))), test.answer(1, 0), 'the answer');
+end
+$$;
+
+-- Realtime's schema, cut down to what the script touches: the messages, which
+-- Realtime reads as the user who joins a topic, and send, which raises when the
+-- setting test.realtime is 'down'.
+create schema realtime;
+grant usage on schema realtime to anon, authenticated, service_role;
+create table realtime.messages (id bigint generated always as identity primary key, topic text not null,
+                                event text, payload jsonb, private boolean);
+alter table realtime.messages enable row level security;
+grant select, insert on realtime.messages to anon, authenticated, service_role;
+create function realtime.send(payload jsonb, event text, topic text, private boolean default true)
+returns void language plpgsql as $$
+begin
+  if current_setting('test.realtime', true) = 'down' then
+    raise exception 'realtime is down';
+  end if;
+  insert into realtime.messages (topic, event, payload, private) values (send.topic, send.event, send.payload, send.private);
+end
+$$;
+\ir ../crashlytics.sql
+\ir ../crashlytics.sql
+
+\echo '== with live_enabled off, ingest sends nothing'
+do $$
+begin
+  perform test.reset();
+  perform test.ingest(jsonb_build_array(test.item('session'), test.item('event'), test.item('crash')));
+  perform test.expect((select count(*) from realtime.messages), 0::bigint, 'the messages');
+end
+$$;
+
+\echo '== with live_enabled on, each call sends one private message with the items it stored, and duplicates send none'
+do $$
+declare
+  v_at text := '2026-03-01T10:30:00.5Z';
+  v_batch jsonb := jsonb_build_array(
+    -- Keys a session does not have are ignored, so nothing checks them.
+    test.item('session', jsonb_build_object('id', md5('s')::uuid, 'at', v_at, 'name', 1, 'params', 'x')),
+    test.item('event', jsonb_build_object('id', md5('e')::uuid, 'at', v_at, 'user_id', 'u-42')),
+    test.item('event', '{"name": "not a name"}'),
+    test.item('user_property', jsonb_build_object('id', md5('p')::uuid, 'at', v_at)),
+    test.item('crash', jsonb_build_object('id', md5('c')::uuid, 'at', v_at, 'app', '{"version": "1.3.0"}'::jsonb)),
+    test.item('trace', jsonb_build_object('id', md5('t')::uuid, 'at', v_at)));
+begin
+  perform test.reset();
+  update public.crashlytics_settings set live_enabled = true;
+  -- As the app calls it.
+  perform test.act_as('anon');
+  perform test.ingest(v_batch);
+  perform test.act_as('postgres');
+  perform test.expect((select jsonb_agg(jsonb_build_object('topic', m.topic, 'event', m.event, 'private', m.private)) from realtime.messages m),
+                      '[{"topic": "crashlytics:live", "event": "items", "private": true}]', 'the message');
+  perform test.expect((select jsonb_agg(e - 'at' order by n) from realtime.messages m, jsonb_array_elements(m.payload -> 'items') with ordinality as x(e, n)),
+    jsonb_build_array(
+      jsonb_build_object('id', md5('s')::uuid, 'type', 'session', 'name', null, 'params', null, 'app_version', '1.4.0'),
+      jsonb_build_object('id', md5('e')::uuid, 'type', 'event', 'name', 'purchase', 'app_version', '1.4.0',
+                         'params', '{"value": 9.9, "currency": "BRL", "first": true}'::jsonb),
+      jsonb_build_object('id', md5('p')::uuid, 'type', 'user_property', 'name', 'plan', 'params', null, 'app_version', '1.4.0'),
+      jsonb_build_object('id', md5('c')::uuid, 'type', 'crash', 'name', 'StateError', 'params', null, 'app_version', '1.3.0'),
+      jsonb_build_object('id', md5('t')::uuid, 'type', 'trace', 'name', 'GET api.example.com/items/*', 'params', null,
+                         'app_version', '1.4.0')), 'the items: not the invalid one, and no user_id');
+  perform test.expect((select array_agg(distinct (e ->> 'at')::timestamptz) from realtime.messages m, jsonb_array_elements(m.payload -> 'items') e),
+                      array[v_at::timestamptz], 'when they happened');
+  perform test.expect((select payload - 'items' from realtime.messages),
+                      jsonb_build_object('install_id', test.install(), 'platform', 'android'), 'the install and its platform');
+
+  perform test.ingest(v_batch);
+  perform test.expect((select count(*) from realtime.messages), 1::bigint, 'after the same batch again');
+end
+$$;
+
+\echo '== a user property over the limit is not sent'
+do $$
+begin
+  truncate realtime.messages;
+  perform test.reset();
+  update public.crashlytics_settings set live_enabled = true;
+  perform test.ingest((select jsonb_agg(test.item('user_property', jsonb_build_object('name', 'p' || n))) from generate_series(1, 27) n));
+  perform test.expect((select jsonb_array_length(payload -> 'items') from realtime.messages), 25, 'the items');
+end
+$$;
+
+\echo '== a broadcast that fails loses nothing'
+do $$
+begin
+  truncate realtime.messages;
+  perform test.reset();
+  update public.crashlytics_settings set live_enabled = true;
+  perform set_config('test.realtime', 'down', true);
+  perform test.expect(test.ingest(jsonb_build_array(test.item('event'))), test.answer(1, 0), 'the answer');
+  perform test.expect((select count(*) from public.crashlytics_events), 1::bigint, 'the event');
+end
+$$;
+
+\echo '== only an admin reads the topic, whatever other policy the project has; the other topics are left alone'
+-- A role of the project's own, which a JWT can name.
+\if :create_roles
+create role shopper nologin;
+\endif
+grant usage on schema realtime to shopper;
+grant select on realtime.messages to shopper;
+do $$
+declare
+  v_role text;
+  v_sql text := 'select string_agg(topic, '' '' order by topic) from realtime.messages';
+  v_topics text;
+begin
+  truncate realtime.messages;
+  delete from public.crashlytics_admins;
+  insert into public.crashlytics_admins (user_id) values (md5('alice')::uuid);
+  perform realtime.send('{}', 'items', 'crashlytics:live', true);
+  perform realtime.send('{}', 'text', 'chat', true);
+
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  execute v_sql into v_topics;
+  perform test.expect(v_topics, 'crashlytics:live', 'an admin');
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  execute v_sql into v_topics;
+  perform test.expect(v_topics, null, 'a user who is not an admin');
+  perform test.act_as('postgres');
+
+  create policy everything on realtime.messages for all to public using (true) with check (true);
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  execute v_sql into v_topics;
+  perform test.expect(v_topics, 'chat crashlytics:live', 'an admin, with a policy for everyone');
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  execute v_sql into v_topics;
+  perform test.expect(v_topics, 'chat', 'a user who is not an admin, with a policy for everyone');
+  foreach v_role in array array['anon', 'shopper'] loop
+    perform test.act_as(v_role);
+    execute v_sql into v_topics;
+    perform test.expect(v_topics, 'chat', format('%s, with a policy for everyone', v_role));
+  end loop;
+
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  perform test.expect_error('insert into realtime.messages (topic) values (''crashlytics:live'')', '42501');
+  insert into realtime.messages (topic) values ('chat');
+  perform test.act_as('postgres');
+end
+$$;
+drop schema realtime cascade;
 
 \echo 'All SQL tests passed.'
